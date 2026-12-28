@@ -347,7 +347,7 @@ public final class SyncClient {
         boolean account = "account".equals(cfg.type);
         String target = account ? accountSyncUrl(c) : endpoint(cfg);
         if (target.length() == 0) {
-            throw new SyncIOException(account ? "请先登录账号并填写账号服务地址" : "同步地址为空");
+            throw new SyncIOException(account ? "请先登录账号" : "同步地址为空");
         }
         if (account && AccountStore.sessionToken(c).length() == 0) {
             throw new SyncIOException(AccountStore.MSG_SESSION_EXPIRED);
