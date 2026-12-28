@@ -1,0 +1,21 @@
+[Unit]
+Description=Nomi account & cloud sync server
+After=network.target
+
+[Service]
+Type=simple
+User=nomi
+Group=nomi
+WorkingDirectory=/opt/nomi
+EnvironmentFile=/etc/nomi/nomi.env
+ExecStart=/usr/bin/python3 /opt/nomi/server/nomi_server.py
+Restart=always
+RestartSec=3
+# 安全加固（SQLite 数据目录 /var/lib/nomi 需要可写）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/nomi
+
+[Install]
+WantedBy=multi-user.target

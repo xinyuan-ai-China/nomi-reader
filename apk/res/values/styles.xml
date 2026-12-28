@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0A0B1C</item>
+        <item name="android:colorBackground">#0A0B1C</item>
+        <item name="android:textColorPrimary">#F2F0FC</item>
+        <item name="android:textColorSecondary">#9694BA</item>
+        <item name="android:colorAccent">#F2D6A6</item>
+        <item name="android:statusBarColor">#0A0B1C</item>
+        <item name="android:navigationBarColor">#0A0B1C</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!-- 开屏页：深夜靛紫底，避免启动瞬间白屏 -->
+    <style name="SplashTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0A0B1C</item>
+        <item name="android:colorBackground">#0A0B1C</item>
+        <item name="android:textColorPrimary">#F2F0FC</item>
+        <item name="android:colorAccent">#F2D6A6</item>
+        <item name="android:statusBarColor">#0A0B1C</item>
+        <item name="android:navigationBarColor">#0A0B1C</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

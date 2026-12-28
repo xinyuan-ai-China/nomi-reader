@@ -1,0 +1,17 @@
+services:
+  nomi-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: nomi-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # 只监听本机回环，由宿主机 Nginx / Caddy 提供 HTTPS 反向代理
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - nomi_data:/data
+
+volumes:
+  nomi_data:
