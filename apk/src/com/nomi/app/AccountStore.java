@@ -1,0 +1,671 @@
+package com.nomi.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Server-backed account store for 诺眠.
+ *
+ * <p>Accounts live on a user-configured account service (self-hosted 诺眠 account server, see
+ * docs/account-sync-api.md). This class only persists the server address, the current session token
+ * and a cached copy of the current user object in SharedPreferences ({@code nomi_account});
+ * passwords are never stored locally. Legacy local-only accounts / password hashes from older
+ * versions are ignored and purged; they can no longer be used to log in.
+ *
+ * <p>All network methods here are blocking and must be called off the main thread. They throw
+ * {@link ApiException} with a user-presentable Chinese message. Storage-only helpers
+ * ({@link #current(Context)}, {@link #serverUrl(Context)}, ...) are cheap and safe on the main thread.
+ */
+public final class AccountStore {
+
+    private static final String NAME = "nomi_account";
+    private static final String KEY_SERVER = "server_url";
+    private static final String KEY_TOKEN = "session_token";
+    private static final String KEY_USER = "user";
+    // Legacy local-only keys from older versions; never used as credentials again.
+    private static final String LEGACY_ACCOUNTS = "accounts";
+    private static final String LEGACY_CURRENT = "current_uid";
+
+    private static final int CONNECT_TIMEOUT_MS = 12000;
+    private static final int READ_TIMEOUT_MS = 20000;
+    private static final int LOGOUT_TIMEOUT_MS = 5000;
+    private static final int MAX_RESPONSE_BYTES = 512 * 1024;
+
+    /** Verification-code purposes accepted by POST /api/v1/auth/email-code. */
+    public static final String PURPOSE_REGISTER = "register";
+    public static final String PURPOSE_RESET = "reset";
+    public static final String PURPOSE_CHANGE_EMAIL = "change_email";
+    public static final String PURPOSE_DELETE = "delete";
+    /** Passwordless email-code login / auto-register. */
+    public static final String PURPOSE_LOGIN = "login";
+
+    /** Unified message shown whenever the server rejects the cached session (HTTP 401). */
+    public static final String MSG_SESSION_EXPIRED = "登录已失效，请重新登录";
+
+    private static final String MSG_NETWORK = "无法连接账号服务器，请检查服务地址和网络";
+    private static final String MSG_TIMEOUT = "连接账号服务器超时，请检查网络后重试";
+    private static final String MSG_BAD_URL = "账号服务地址格式不正确，请检查后重试";
+    private static final String MSG_BAD_RESPONSE = "账号服务器返回了无法识别的内容，请稍后重试";
+    private static final String MSG_NO_SERVER = "请先填写账号服务地址";
+
+    private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    private static final Pattern CODE = Pattern.compile("^\\d{6}$");
+
+    /** Cached profile of the signed-in account; an empty instance means "not logged in". */
+    public static class Profile {
+        public boolean loggedIn = false;
+        public String uid = "";
+        public String nickname = "";
+        public String email = "";
+        public String signature = "";
+        public long createdAt = 0L;
+        public boolean emailVerified = false;
+        public long updatedAt = 0L;
+    }
+
+    /** Result of sending an email verification code. */
+    public static class CodeResult {
+        public int expiresIn = 600;
+        /** Only present when the server runs in development mode without SMTP; empty otherwise. */
+        public String devCode = "";
+    }
+
+    /** Checked failure with a Chinese message that can be shown to the user directly. */
+    public static class ApiException extends Exception {
+        /** HTTP status code, or 0 for validation / local / network failures. */
+        public final int status;
+        /** Machine-readable error code from the server (may be empty). */
+        public final String code;
+
+        public ApiException(int status, String code, String message) {
+            super(message);
+            this.status = status;
+            this.code = code == null ? "" : code;
+        }
+
+        public boolean isSessionExpired() {
+            return status == 401;
+        }
+    }
+
+    private AccountStore() {
+    }
+
+    private static SharedPreferences sp(Context c) {
+        return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    private static String str(JSONObject o, String key) {
+        if (o == null || o.isNull(key)) {
+            return "";
+        }
+        return o.optString(key, "");
+    }
+
+    private static Profile toProfile(JSONObject o) {
+        Profile p = new Profile();
+        p.loggedIn = true;
+        p.uid = str(o, "id");
+        if (p.uid.length() == 0) {
+            p.uid = str(o, "uid");
+        }
+        p.nickname = str(o, "nickname");
+        p.email = str(o, "email");
+        p.signature = str(o, "signature");
+        p.emailVerified = o != null && o.optBoolean("emailVerified", false);
+        p.createdAt = o == null ? 0L : o.optLong("createdAt", 0L);
+        p.updatedAt = o == null ? 0L : o.optLong("updatedAt", 0L);
+        return p;
+    }
+
+    private static void purgeLegacy(SharedPreferences p) {
+        try {
+            if (p.contains(LEGACY_ACCOUNTS) || p.contains(LEGACY_CURRENT)) {
+                p.edit().remove(LEGACY_ACCOUNTS).remove(LEGACY_CURRENT).apply();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------ local session state
+
+    /**
+     * Cached signed-in profile. Returns a logged-in Profile only when a session token is stored;
+     * otherwise an empty Profile (loggedIn = false). Legacy local accounts are never returned.
+     */
+    public static synchronized Profile current(Context c) {
+        SharedPreferences p = sp(c);
+        String token = p.getString(KEY_TOKEN, "");
+        if (token == null || token.length() == 0) {
+            purgeLegacy(p);
+            return new Profile();
+        }
+        String raw = p.getString(KEY_USER, "");
+        if (raw != null && raw.length() > 0) {
+            try {
+                JSONObject u = new JSONObject(raw);
+                return toProfile(u);
+            } catch (Throwable ignored) {
+            }
+        }
+        // Token exists but the cached user object is missing/corrupt: still logged in.
+        Profile out = new Profile();
+        out.loggedIn = true;
+        return out;
+    }
+
+    /** Normalized account server base URL (empty when not configured yet). */
+    public static synchronized String serverUrl(Context c) {
+        String u = sp(c).getString(KEY_SERVER, "");
+        return u == null ? "" : u.trim();
+    }
+
+    /**
+     * Validates and normalizes an account server URL: trims whitespace, removes trailing slashes and
+     * requires an http:// or https:// scheme with a host. http:// is allowed for local/LAN servers.
+     *
+     * @throws IllegalArgumentException with a Chinese message when the address is not usable
+     */
+    public static String normalizeServerUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.length() == 0) {
+            throw new IllegalArgumentException(MSG_NO_SERVER);
+        }
+        for (int i = 0; i < u.length(); i++) {
+            if (Character.isWhitespace(u.charAt(i))) {
+                throw new IllegalArgumentException("账号服务地址不能包含空格");
+            }
+        }
+        while (u.endsWith("/")) {
+            u = u.substring(0, u.length() - 1);
+        }
+        String lower = u.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            throw new IllegalArgumentException("账号服务地址需以 http:// 或 https:// 开头");
+        }
+        if (u.indexOf('?') >= 0 || u.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("账号服务地址不能包含 ? 或 #");
+        }
+        try {
+            URL url = new URL(u);
+            String host = url.getHost();
+            if (host == null || host.length() == 0) {
+                throw new IllegalArgumentException(MSG_BAD_URL);
+            }
+        } catch (MalformedURLException e) {
+            throw new IllegalArgumentException(MSG_BAD_URL);
+        }
+        return u;
+    }
+
+    /**
+     * Persists the normalized account server URL. Changing to a different server drops any cached
+     * session so a token is never sent to a server it was not issued by.
+     *
+     * @throws IllegalArgumentException when the address is invalid (nothing is saved)
+     */
+    public static synchronized void setServerUrl(Context c, String raw) {
+        String u = normalizeServerUrl(raw);
+        SharedPreferences p = sp(c);
+        String old = p.getString(KEY_SERVER, "");
+        boolean changed = old == null || !u.equals(old.trim());
+        SharedPreferences.Editor e = p.edit().putString(KEY_SERVER, u);
+        if (changed) {
+            e.remove(KEY_TOKEN).remove(KEY_USER);
+        }
+        e.apply();
+    }
+
+    /** Current session token (empty when logged out). For SyncClient's account transport. */
+    public static synchronized String sessionToken(Context c) {
+        String t = sp(c).getString(KEY_TOKEN, "");
+        return t == null ? "" : t;
+    }
+
+    /** True when a session token is stored. */
+    public static boolean isLoggedIn(Context c) {
+        return sessionToken(c).length() > 0;
+    }
+
+    /** Clears the cached session (token + user) but keeps the configured server URL. */
+    public static synchronized void invalidateSession(Context c) {
+        sp(c).edit().remove(KEY_TOKEN).remove(KEY_USER).apply();
+    }
+
+    private static Profile saveSession(Context c, String token, JSONObject user) throws ApiException {
+        if (token == null || token.length() == 0 || user == null) {
+            throw new ApiException(200, "bad_response", "账号服务器返回的数据不完整，请检查服务端版本");
+        }
+        sp(c).edit().putString(KEY_TOKEN, token).putString(KEY_USER, user.toString()).apply();
+        return toProfile(user);
+    }
+
+    private static Profile saveUser(Context c, JSONObject user) throws ApiException {
+        if (user == null) {
+            throw new ApiException(200, "bad_response", "账号服务器返回的数据不完整，请检查服务端版本");
+        }
+        sp(c).edit().putString(KEY_USER, user.toString()).apply();
+        return toProfile(user);
+    }
+
+    // ------------------------------------------------------------------ validation helpers
+
+    private static String normEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static void validateEmail(String mail) throws ApiException {
+        if (mail == null || mail.length() == 0) {
+            throw new ApiException(0, "invalid_email", "请填写邮箱");
+        }
+        if (!EMAIL.matcher(mail).matches()) {
+            throw new ApiException(0, "invalid_email", "请填写正确的邮箱地址");
+        }
+    }
+
+    private static void validateCode(String code) throws ApiException {
+        if (code == null || !CODE.matcher(code).matches()) {
+            throw new ApiException(0, "invalid_code", "请输入 6 位数字验证码");
+        }
+    }
+
+    private static void validatePassword(String password) throws ApiException {
+        if (password == null || password.length() < 6) {
+            throw new ApiException(0, "invalid_password", "密码至少需要 6 位");
+        }
+    }
+
+    private static void validateNickname(String nickname) throws ApiException {
+        String nick = nickname == null ? "" : nickname.trim();
+        if (nick.length() == 0) {
+            throw new ApiException(0, "invalid_nickname", "请填写昵称");
+        }
+        if (nick.length() > 30) {
+            throw new ApiException(0, "invalid_nickname", "昵称不能超过 30 个字符");
+        }
+    }
+
+    private static void put(JSONObject o, String key, Object value) throws ApiException {
+        try {
+            o.put(key, value);
+        } catch (JSONException e) {
+            throw new ApiException(0, "json_error", "请求数据构造失败，请重试");
+        }
+    }
+
+    // ------------------------------------------------------------------ account API (blocking)
+
+    /** Sends a 6-digit email verification code for the given purpose. Blocking. */
+    public static CodeResult sendEmailCode(Context c, String email, String purpose) throws ApiException {
+        String mail = normEmail(email);
+        if (!PURPOSE_REGISTER.equals(purpose) && !PURPOSE_RESET.equals(purpose)
+                && !PURPOSE_LOGIN.equals(purpose)
+                && !PURPOSE_CHANGE_EMAIL.equals(purpose) && !PURPOSE_DELETE.equals(purpose)) {
+            throw new ApiException(0, "invalid_purpose", "不支持的验证码用途");
+        }
+        validateEmail(mail);
+        boolean auth = PURPOSE_CHANGE_EMAIL.equals(purpose) || PURPOSE_DELETE.equals(purpose);
+        JSONObject body = new JSONObject();
+        put(body, "email", mail);
+        put(body, "purpose", purpose);
+        JSONObject r = apiRequest(c, "POST", "/auth/email-code", body, auth, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        CodeResult out = new CodeResult();
+        out.expiresIn = r.optInt("expiresIn", 600);
+        out.devCode = str(r, "devCode");
+        return out;
+    }
+
+    /** Registers a new account (email + code + password + nickname) and stores the returned session. Blocking. */
+    public static Profile register(Context c, String nickname, String email, String code, String password) throws ApiException {
+        String nick = nickname == null ? "" : nickname.trim();
+        String mail = normEmail(email);
+        String cd = code == null ? "" : code.trim();
+        String pw = password == null ? "" : password;
+        validateNickname(nick);
+        validateEmail(mail);
+        validateCode(cd);
+        validatePassword(pw);
+        JSONObject body = new JSONObject();
+        put(body, "nickname", nick);
+        put(body, "email", mail);
+        put(body, "code", cd);
+        put(body, "password", pw);
+        JSONObject r = apiRequest(c, "POST", "/auth/register", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
+    }
+
+    /**
+     * Passwordless login / register: verify the 6-digit email code sent with PURPOSE_LOGIN.
+     * Existing email logs in; a new email is registered automatically (optional nickname) and logged in.
+     * Blocking.
+     */
+    public static Profile loginWithCode(Context c, String email, String code, String nickname) throws ApiException {
+        String mail = normEmail(email);
+        String cd = code == null ? "" : code.trim();
+        String nick = nickname == null ? "" : nickname.trim();
+        validateEmail(mail);
+        validateCode(cd);
+        if (nick.length() > 30) {
+            throw new ApiException(0, "invalid_nickname", "昵称不能超过 30 个字符");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "email", mail);
+        put(body, "code", cd);
+        if (nick.length() > 0) {
+            put(body, "nickname", nick);
+        }
+        JSONObject r = apiRequest(c, "POST", "/auth/login-code", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
+    }
+
+    /** Logs in with email + password and stores the returned session. Blocking. */
+    public static Profile login(Context c, String email, String password) throws ApiException {
+        String mail = normEmail(email);
+        String pw = password == null ? "" : password;
+        validateEmail(mail);
+        if (pw.length() == 0) {
+            throw new ApiException(0, "invalid_password", "请输入密码");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "email", mail);
+        put(body, "password", pw);
+        JSONObject r = apiRequest(c, "POST", "/auth/login", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
+    }
+
+    /**
+     * Best-effort server-side token revocation followed by clearing the local session. Never throws
+     * and always clears local state, even when the server is unreachable.
+     */
+    public static void logout(Context c) {
+        try {
+            String token = sessionToken(c);
+            if (token.length() > 0) {
+                apiRequest(c, "POST", "/auth/logout", null, true, false, LOGOUT_TIMEOUT_MS, LOGOUT_TIMEOUT_MS);
+            }
+        } catch (Throwable ignored) {
+            // Best effort only: local logout always succeeds.
+        } finally {
+            invalidateSession(c);
+        }
+    }
+
+    /**
+     * Fetches the current user (GET /auth/me), refreshes the cached profile and returns it. Blocking.
+     * A 401 response clears the cached session before throwing.
+     */
+    public static Profile refresh(Context c) throws ApiException {
+        JSONObject r = apiRequest(c, "GET", "/auth/me", null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveUser(c, r.optJSONObject("user"));
+    }
+
+    /**
+     * Updates nickname / signature (POST /account; the server also accepts PATCH /account, but
+     * plain HttpURLConnection on the JVM rejects the PATCH method, so POST is used universally).
+     * Blocking.
+     */
+    public static Profile updateProfile(Context c, String nickname, String signature) throws ApiException {
+        String nick = nickname == null ? "" : nickname.trim();
+        String sig = signature == null ? "" : signature.trim();
+        validateNickname(nick);
+        if (sig.length() > 100) {
+            throw new ApiException(0, "invalid_signature", "个性签名最多 100 个字符");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "nickname", nick);
+        put(body, "signature", sig);
+        JSONObject r = apiRequest(c, "POST", "/account", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveUser(c, r.optJSONObject("user"));
+    }
+
+    /** Changes the password (POST /account/password). The current session stays valid. Blocking. */
+    public static void changePassword(Context c, String currentPassword, String newPassword) throws ApiException {
+        String cur = currentPassword == null ? "" : currentPassword;
+        String nw = newPassword == null ? "" : newPassword;
+        if (cur.length() == 0) {
+            throw new ApiException(0, "invalid_password", "请输入当前密码");
+        }
+        validatePassword(nw);
+        JSONObject body = new JSONObject();
+        put(body, "currentPassword", cur);
+        put(body, "newPassword", nw);
+        apiRequest(c, "POST", "/account/password", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    /** Changes the account email after verifying a code sent to the new address (POST /account/email). Blocking. */
+    public static Profile changeEmail(Context c, String newEmail, String code) throws ApiException {
+        String mail = normEmail(newEmail);
+        String cd = code == null ? "" : code.trim();
+        validateEmail(mail);
+        validateCode(cd);
+        JSONObject body = new JSONObject();
+        put(body, "newEmail", mail);
+        put(body, "code", cd);
+        JSONObject r = apiRequest(c, "POST", "/account/email", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return saveUser(c, r.optJSONObject("user"));
+    }
+
+    /** Resets a forgotten password with an email code (POST /auth/password/reset). Clears local session. Blocking. */
+    public static void resetPassword(Context c, String email, String code, String newPassword) throws ApiException {
+        String mail = normEmail(email);
+        String cd = code == null ? "" : code.trim();
+        String pw = newPassword == null ? "" : newPassword;
+        validateEmail(mail);
+        validateCode(cd);
+        validatePassword(pw);
+        JSONObject body = new JSONObject();
+        put(body, "email", mail);
+        put(body, "code", cd);
+        put(body, "newPassword", pw);
+        apiRequest(c, "POST", "/auth/password/reset", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        // The server revokes every session of this user after a reset.
+        invalidateSession(c);
+    }
+
+    /**
+     * Permanently deletes the cloud account, all sessions and cloud sync data (DELETE /account).
+     * Clears the local session on success. Blocking.
+     */
+    public static void deleteAccount(Context c, String password, String code) throws ApiException {
+        String pw = password == null ? "" : password;
+        String cd = code == null ? "" : code.trim();
+        if (pw.length() == 0) {
+            throw new ApiException(0, "invalid_password", "请输入当前密码");
+        }
+        validateCode(cd);
+        JSONObject body = new JSONObject();
+        put(body, "password", pw);
+        put(body, "code", cd);
+        apiRequest(c, "DELETE", "/account", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        invalidateSession(c);
+    }
+
+    // ------------------------------------------------------------------ HTTP plumbing
+
+    /**
+     * Performs one JSON request against {@code {server}/api/v1 + path}. Handles UTF-8 bodies,
+     * non-2xx JSON errors ({@code error} / {@code code}), 401 session invalidation for authenticated
+     * calls and maps transport failures to friendly Chinese messages.
+     */
+    private static JSONObject apiRequest(Context c, String method, String path, JSONObject body, boolean auth,
+                                         boolean clearOn401, int connectTimeout, int readTimeout) throws ApiException {
+        String base = serverUrl(c);
+        if (base.length() == 0) {
+            throw new ApiException(0, "no_server", MSG_NO_SERVER);
+        }
+        String token = "";
+        if (auth) {
+            token = sessionToken(c);
+            if (token.length() == 0) {
+                invalidateSession(c);
+                throw new ApiException(401, "unauthorized", MSG_SESSION_EXPIRED);
+            }
+        }
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String target = base + "/api/v1" + path;
+
+        byte[] payload = null;
+        if (body != null) {
+            try {
+                payload = body.toString().getBytes("UTF-8");
+            } catch (Exception e) {
+                throw new ApiException(0, "json_error", "请求数据构造失败，请重试");
+            }
+        }
+
+        HttpURLConnection conn = null;
+        int code = 0;
+        String respBody = "";
+        try {
+            conn = (HttpURLConnection) new URL(target).openConnection();
+            conn.setConnectTimeout(connectTimeout);
+            conn.setReadTimeout(readTimeout);
+            conn.setRequestMethod(method);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Accept-Charset", "UTF-8");
+            if (auth) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            if (payload != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                // Do NOT use setFixedLengthStreamingMode here: on a 401 response the JDK (and some
+                // Android HttpURLConnection implementations) cannot expose the error body in
+                // streaming mode (HttpRetryException / getErrorStream() == null), which would hide
+                // the server's "邮箱或密码不正确" message. Auth request bodies are tiny, so buffering
+                // the request is cheaper and more reliable.
+                OutputStream os = conn.getOutputStream();
+                try {
+                    os.write(payload);
+                    os.flush();
+                } finally {
+                    try {
+                        os.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            code = conn.getResponseCode();
+            InputStream in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            if (in != null) {
+                try {
+                    respBody = new String(readAll(in, MAX_RESPONSE_BYTES), "UTF-8");
+                } finally {
+                    try {
+                        in.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        } catch (SocketTimeoutException e) {
+            throw new ApiException(0, "timeout", MSG_TIMEOUT);
+        } catch (MalformedURLException e) {
+            throw new ApiException(0, "bad_url", MSG_BAD_URL);
+        } catch (UnknownHostException e) {
+            throw new ApiException(0, "network", MSG_NETWORK);
+        } catch (IOException e) {
+            throw new ApiException(0, "network", MSG_NETWORK);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(0, "bad_url", MSG_BAD_URL);
+        } catch (Throwable t) {
+            throw new ApiException(0, "network", MSG_NETWORK);
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        JSONObject json = null;
+        boolean parsed = false;
+        if (respBody != null && respBody.trim().length() > 0) {
+            try {
+                json = new JSONObject(respBody);
+                parsed = true;
+            } catch (Throwable ignored) {
+                json = null;
+                parsed = false;
+            }
+        }
+
+        if (code >= 200 && code < 300) {
+            if (!parsed) {
+                throw new ApiException(code, "bad_response", MSG_BAD_RESPONSE);
+            }
+            if (!json.optBoolean("ok", true)) {
+                String err = str(json, "error");
+                throw new ApiException(code, str(json, "code"), err.length() > 0 ? err : "操作失败，请稍后重试");
+            }
+            return json;
+        }
+
+        String err = json != null ? str(json, "error") : "";
+        String errCode = json != null ? str(json, "code") : "";
+        if (code == 401 && auth && clearOn401) {
+            invalidateSession(c);
+            throw new ApiException(401, errCode.length() > 0 ? errCode : "unauthorized", MSG_SESSION_EXPIRED);
+        }
+        if (err.length() == 0) {
+            err = fallbackError(code);
+        }
+        throw new ApiException(code, errCode, err);
+    }
+
+    private static String fallbackError(int code) {
+        switch (code) {
+            case 400:
+                return "请求参数有误，请检查后重试";
+            case 401:
+                return MSG_SESSION_EXPIRED;
+            case 403:
+                return "没有权限执行此操作";
+            case 404:
+                return "请求的服务不存在，请检查账号服务地址";
+            case 409:
+                return "操作冲突，请刷新后重试";
+            case 429:
+                return "请求过于频繁，请稍后再试";
+            case 500:
+                return "账号服务器出错了，请稍后重试";
+            case 503:
+                return "邮件服务未配置或暂不可用，请联系服务管理员";
+            default:
+                return code >= 500 ? "账号服务器出错了，请稍后重试" : "请求失败（HTTP " + code + "）";
+        }
+    }
+
+    private static byte[] readAll(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        int total = 0;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > max) {
+                throw new IOException("响应数据过大");
+            }
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+}

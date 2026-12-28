@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">诺眠</string>
+    <string name="channel_playback">朗读播放</string>
+    <string name="channel_desc">后台朗读与助眠氛围的控制通知</string>
+    <string name="source_url">https://github.com/xinyuan-ai-China/nomi-reader</string>
+    <string name="about_license">诺眠（Nomi）以 GNU AGPL-3.0 许可开源发布，可免费下载使用。完整源码见项目仓库。</string>
+</resources>

@@ -1,0 +1,503 @@
+package com.nomi.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Local-only preferences (API keys never leave the device except to the user-configured endpoints). */
+public final class Prefs {
+
+    private static final String NAME = "nomi";
+
+    private Prefs() {
+    }
+
+    public static SharedPreferences sp(Context c) {
+        return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    // ---------- reading / playback ----------
+    public static float fontSize(Context c) {
+        return sp(c).getFloat("font_size", 18f);
+    }
+
+    public static void setFontSize(Context c, float v) {
+        sp(c).edit().putFloat("font_size", v).apply();
+    }
+
+    public static String lastMode(Context c) {
+        return sp(c).getString("last_mode", ScriptBuilder.MODE_READ);
+    }
+
+    public static void setLastMode(Context c, String mode) {
+        sp(c).edit().putString("last_mode", mode).apply();
+    }
+
+    // ---------- ambience ----------
+    public static boolean ambEnabled(Context c) {
+        return sp(c).getBoolean("amb_enabled", false);
+    }
+
+    public static void setAmbEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean("amb_enabled", v).apply();
+    }
+
+    public static String ambTrack(Context c) {
+        return sp(c).getString("amb_track", "rain");
+    }
+
+    public static void setAmbTrack(Context c, String id) {
+        sp(c).edit().putString("amb_track", id).apply();
+    }
+
+    public static int ambVolume(Context c) {
+        return sp(c).getInt("amb_volume", 25);
+    }
+
+    public static void setAmbVolume(Context c, int v) {
+        sp(c).edit().putInt("amb_volume", Math.max(0, Math.min(100, v))).apply();
+    }
+
+    // ---------- sleep timer / ambience extras ----------
+    public static boolean sleepChapterEnd(Context c) {
+        return sp(c).getBoolean("sleep_chapter_end", false);
+    }
+
+    public static void setSleepChapterEnd(Context c, boolean v) {
+        sp(c).edit().putBoolean("sleep_chapter_end", v).apply();
+    }
+
+    // ---------- music player / separate volumes (v0.6.0) ----------
+    /** Whether the imported-music layer starts automatically together with narration. */
+    public static boolean musicEnabled(Context c) {
+        return sp(c).getBoolean("music_enabled", false);
+    }
+
+    public static void setMusicEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean("music_enabled", v).apply();
+    }
+
+    /** File name (inside filesDir/music) of the last selected music track. */
+    public static String musicTrack(Context c) {
+        return sp(c).getString("music_track", "");
+    }
+
+    public static void setMusicTrack(Context c, String name) {
+        sp(c).edit().putString("music_track", name == null ? "" : name).apply();
+    }
+
+    /** Volume of the imported-music layer, 0..100 (independent from noise and narration). */
+    public static int musicVolume(Context c) {
+        return Math.max(0, Math.min(100, sp(c).getInt("music_volume", 60)));
+    }
+
+    public static void setMusicVolume(Context c, int v) {
+        sp(c).edit().putInt("music_volume", Math.max(0, Math.min(100, v))).apply();
+    }
+
+    /** Volume of narration (TTS) itself, 0..100; scales every voice engine. */
+    public static int narrationVolume(Context c) {
+        return Math.max(0, Math.min(100, sp(c).getInt("narration_volume", 100)));
+    }
+
+    public static void setNarrationVolume(Context c, int v) {
+        sp(c).edit().putInt("narration_volume", Math.max(0, Math.min(100, v))).apply();
+    }
+
+    // ---------- per-song LRC offset (seconds; positive = lyrics later, negative = earlier) ----------
+    public static float lrcOffsetSec(Context c, String fileName) {
+        if (c == null || fileName == null || fileName.length() == 0) {
+            return 0f;
+        }
+        try {
+            float v = sp(c).getFloat("lrc_offset_" + fileName, 0f);
+            return Math.max(-30f, Math.min(30f, v));
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    public static void setLrcOffsetSec(Context c, String fileName, float sec) {
+        if (c == null || fileName == null || fileName.length() == 0) {
+            return;
+        }
+        float v = Math.max(-30f, Math.min(30f, sec));
+        v = Math.round(v * 10f) / 10f;
+        sp(c).edit().putFloat("lrc_offset_" + fileName, v).apply();
+    }
+
+    /** Remove saved lyric offset (used when deleting a song's .lrc). */
+    public static void clearLrcOffset(Context c, String fileName) {
+        if (c == null || fileName == null || fileName.length() == 0) {
+            return;
+        }
+        sp(c).edit().remove("lrc_offset_" + fileName).apply();
+    }
+
+    // ---------- sound protection / volume balance (v0.9.3) ----------
+    /**
+     * 「平衡音量」开关（默认关闭）：只有开启后才检测本应用各音频层音量（朗读 / 纯音乐 / 白噪声）并为后续
+     * 自动平衡音量积累数据；关闭时完全跳过本应用音量检测，节省电量。
+     */
+    public static boolean balanceVolume(Context c) {
+        return sp(c).getBoolean("balance_volume", false);
+    }
+
+    public static void setBalanceVolume(Context c, boolean v) {
+        sp(c).edit().putBoolean("balance_volume", v).apply();
+    }
+
+    // ---------- built-in update check (GitHub Releases, v0.6.0) ----------
+    public static long updateLastCheck(Context c) {
+        return sp(c).getLong("update_last_check", 0L);
+    }
+
+    public static void setUpdateLastCheck(Context c, long ms) {
+        sp(c).edit().putLong("update_last_check", ms).apply();
+    }
+
+    /** Latest version the user chose to skip (remembers "稍后" for automatic prompts). */
+    public static String updateSkipVersion(Context c) {
+        return sp(c).getString("update_skip_version", "");
+    }
+
+    public static void setUpdateSkipVersion(Context c, String version) {
+        sp(c).edit().putString("update_skip_version", version == null ? "" : version).apply();
+    }
+
+    // ---------- TTS providers ----------
+    public static List<TtsProviders.Provider> providers(Context c) {
+        List<TtsProviders.Provider> out = new ArrayList<>();
+        String raw = sp(c).getString("providers", "");
+        if (raw != null && raw.length() > 0) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    out.add(TtsProviders.Provider.fromJson(arr.getJSONObject(i)));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        boolean hasSystem = false;
+        boolean hasBuiltin = false;
+        for (TtsProviders.Provider p : out) {
+            if ("system".equals(p.id)) {
+                hasSystem = true;
+            } else if ("builtin".equals(p.id)) {
+                hasBuiltin = true;
+            }
+        }
+        if (!hasSystem) {
+            out.add(0, TtsProviders.systemProvider());
+        }
+        if (!hasBuiltin) {
+            int at = 0;
+            for (int i = 0; i < out.size(); i++) {
+                if ("system".equals(out.get(i).id)) {
+                    at = i + 1;
+                    break;
+                }
+            }
+            out.add(at, TtsProviders.builtinProvider());
+        }
+        return out;
+    }
+
+    public static void saveProviders(Context c, List<TtsProviders.Provider> list) {
+        JSONArray arr = new JSONArray();
+        for (TtsProviders.Provider p : list) {
+            arr.put(p.toJson());
+        }
+        sp(c).edit().putString("providers", arr.toString()).apply();
+    }
+
+    public static String activeProviderId(Context c) {
+        // v0.9.3: default to the built-in Chinese offline voice (phonetic Chinese, works without
+        // a system TTS engine); users can still pick any system / cloud engine in settings.
+        return sp(c).getString("active_provider", "builtin");
+    }
+
+    public static void setActiveProviderId(Context c, String id) {
+        sp(c).edit().putString("active_provider", id).apply();
+    }
+
+    public static TtsProviders.Provider activeProvider(Context c) {
+        List<TtsProviders.Provider> list = providers(c);
+        String id = activeProviderId(c);
+        for (TtsProviders.Provider p : list) {
+            if (p.id.equals(id)) {
+                return p;
+            }
+        }
+        return list.get(0);
+    }
+
+    // ---------- playback speed & voice tone (v0.5.0, widened for Kokoro v1.1-zh) ----------
+    /** Narration speed range: 0.25x (very slow) .. 4.0x (very fast). */
+    public static final float SPEED_MIN = 0.25f;
+    public static final float SPEED_MAX = 4.00f;
+    /** Voice pitch range: 0.30x (very deep) .. 3.00x (very high) — about 3.3 octaves (10x). */
+    public static final float PITCH_MIN = 0.30f;
+    public static final float PITCH_MAX = 3.00f;
+
+    /** Global narration speed multiplier, 0.25 .. 4.0 (applied on top of mode / emotion / character rate). */
+    public static float playbackSpeed(Context c) {
+        return clamp(sp(c).getFloat("playback_speed", 1.0f), SPEED_MIN, SPEED_MAX);
+    }
+
+    public static void setPlaybackSpeed(Context c, float v) {
+        sp(c).edit().putFloat("playback_speed", clamp(v, SPEED_MIN, SPEED_MAX)).apply();
+    }
+
+    /** Global voice tone multiplier applied to pitch, 0.30 .. 3.00 (wide range: deep male/elder ~ low, bright female/child ~ high). */
+    public static float voicePitch(Context c) {
+        return clamp(sp(c).getFloat("voice_pitch", 1.0f), PITCH_MIN, PITCH_MAX);
+    }
+
+    public static void setVoicePitch(Context c, float v) {
+        sp(c).edit().putFloat("voice_pitch", clamp(v, PITCH_MIN, PITCH_MAX)).apply();
+    }
+
+    // ---------- v2: narrator voice chosen in the 音色与语速 panel (internal 0..7, never shown in UI) ----------
+    public static String narratorVoice(Context c) {
+        return sp(c).getString("narrator_voice", "");
+    }
+
+    public static boolean hasNarratorVoice(Context c) {
+        String v = narratorVoice(c);
+        return v != null && v.length() > 0;
+    }
+
+    public static void setNarratorVoice(Context c, String voice) {
+        sp(c).edit().putString("narrator_voice", voice == null ? "" : voice).apply();
+    }
+
+    // ---------- pure music playback mode (v0.9.0) ----------
+    /** "loop_all" (default) | "loop_one" | "order" | "shuffle". */
+    public static String musicPlayMode(Context c) {
+        return sp(c).getString("music_play_mode", "loop_all");
+    }
+
+    public static void setMusicPlayMode(Context c, String mode) {
+        sp(c).edit().putString("music_play_mode", mode == null ? "loop_all" : mode).apply();
+    }
+
+    // ---------- last playback target (lets the player console resume after the service stopped) ----------
+    public static String lastBookId(Context c) {
+        return sp(c).getString("last_book_id", "");
+    }
+
+    public static int lastPlayChapter(Context c) {
+        return Math.max(0, sp(c).getInt("last_play_chapter", 0));
+    }
+
+    public static int lastPlaySeg(Context c) {
+        return Math.max(0, sp(c).getInt("last_play_seg", 0));
+    }
+
+    public static String lastPlayMode(Context c) {
+        return sp(c).getString("last_play_mode", ScriptBuilder.MODE_READ);
+    }
+
+    public static void setLastPlay(Context c, String bookId, int chapter, int seg, String mode) {
+        sp(c).edit()
+                .putString("last_book_id", bookId == null ? "" : bookId)
+                .putInt("last_play_chapter", Math.max(0, chapter))
+                .putInt("last_play_seg", Math.max(0, seg))
+                .putString("last_play_mode", mode == null ? ScriptBuilder.MODE_READ : mode)
+                .apply();
+    }
+
+    // ---------- sleep timer behaviour ----------
+    /** false: timer stops playback and asks whether to restart; true: timer exits the app. */
+    public static boolean timerExit(Context c) {
+        return sp(c).getBoolean("timer_exit", false);
+    }
+
+    public static void setTimerExit(Context c, boolean v) {
+        sp(c).edit().putBoolean("timer_exit", v).apply();
+    }
+
+    /** Upper bound for the sleep timer, matching the custom 1–480 minute input in the timer sheet. */
+    public static final int TIMER_MAX_MINUTES = 480;
+
+    public static int timerLastMinutes(Context c) {
+        return Math.max(1, Math.min(TIMER_MAX_MINUTES, sp(c).getInt("timer_last_minutes", 15)));
+    }
+
+    public static void setTimerLastMinutes(Context c, int minutes) {
+        sp(c).edit().putInt("timer_last_minutes", Math.max(1, Math.min(TIMER_MAX_MINUTES, minutes))).apply();
+    }
+
+    /** Set when a "stop playback" timer fires so the next resumed activity asks whether to restart it. */
+    public static boolean pendingRepeat(Context c) {
+        return sp(c).getBoolean("timer_pending_repeat", false);
+    }
+
+    public static void setPendingRepeat(Context c, boolean v) {
+        sp(c).edit().putBoolean("timer_pending_repeat", v).apply();
+    }
+
+    /** Set when an "exit app" timer fires so background activities close themselves on next resume. */
+    public static boolean timerExitPending(Context c) {
+        return sp(c).getBoolean("timer_exit_pending", false);
+    }
+
+    public static void setTimerExitPending(Context c, boolean v) {
+        sp(c).edit().putBoolean("timer_exit_pending", v).apply();
+    }
+
+    // ---------- reading typography (pure reading mode except fontSize, which reuses font_size) ----------
+    /** Line spacing multiplier, 1.2 .. 2.4. */
+    public static float readLineSpacing(Context c) {
+        return clamp(sp(c).getFloat("read_line_spacing", 1.75f), 1.2f, 2.4f);
+    }
+
+    public static void setReadLineSpacing(Context c, float v) {
+        sp(c).edit().putFloat("read_line_spacing", clamp(v, 1.2f, 2.4f)).apply();
+    }
+
+    /** Paragraph spacing in dp, 0 .. 36. */
+    public static float readParaSpacing(Context c) {
+        return clamp(sp(c).getFloat("read_para_spacing", 14f), 0f, 36f);
+    }
+
+    public static void setReadParaSpacing(Context c, float v) {
+        sp(c).edit().putFloat("read_para_spacing", clamp(v, 0f, 36f)).apply();
+    }
+
+    /** Reading theme: ink | night | paper | sepia | green. */
+    public static String readTheme(Context c) {
+        return sp(c).getString("read_theme", "ink");
+    }
+
+    public static void setReadTheme(Context c, String theme) {
+        sp(c).edit().putString("read_theme", theme == null ? "ink" : theme).apply();
+    }
+
+    /** Reading font: serif | sans. */
+    public static String readFont(Context c) {
+        return sp(c).getString("read_font", "serif");
+    }
+
+    public static void setReadFont(Context c, String font) {
+        sp(c).edit().putString("read_font", font == null ? "serif" : font).apply();
+    }
+
+    /** First-line indent of Chinese paragraphs. */
+    public static boolean readIndent(Context c) {
+        return sp(c).getBoolean("read_indent", true);
+    }
+
+    public static void setReadIndent(Context c, boolean v) {
+        sp(c).edit().putBoolean("read_indent", v).apply();
+    }
+
+    /** True: paginated reading with simulated paper page-turn (default). False: continuous scroll. */
+    public static boolean readPaged(Context c) {
+        return sp(c).getBoolean("read_paged", true);
+    }
+
+    public static void setReadPaged(Context c, boolean v) {
+        sp(c).edit().putBoolean("read_paged", v).apply();
+    }
+
+    /** Page margins in dp, 12 .. 40. */
+    public static float readMargin(Context c) {
+        return clamp(sp(c).getFloat("read_margin", 22f), 12f, 40f);
+    }
+
+    public static void setReadMargin(Context c, float v) {
+        sp(c).edit().putFloat("read_margin", clamp(v, 12f, 40f)).apply();
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        if (Float.isNaN(v)) {
+            return lo;
+        }
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    // ---------- LLM (OpenAI-compatible chat completions) ----------
+    public static String llmBase(Context c) {
+        return sp(c).getString("llm_base", "https://api.openai.com/v1");
+    }
+
+    public static String llmKey(Context c) {
+        return sp(c).getString("llm_key", "");
+    }
+
+    public static String llmModel(Context c) {
+        return sp(c).getString("llm_model", "gpt-4o-mini");
+    }
+
+    public static void setLlm(Context c, String base, String key, String model) {
+        sp(c).edit()
+                .putString("llm_base", base == null ? "" : base.trim())
+                .putString("llm_key", key == null ? "" : key.trim())
+                .putString("llm_model", model == null ? "" : model.trim())
+                .apply();
+    }
+
+    /** 入睡自动渐弱（默认 true）：睡眠定时到点前 8 秒把音量淡出；关闭则直接停止。 */
+    public static boolean sleepFade(Context c) {
+        return sp(c).getBoolean("sleep_fade", true);
+    }
+
+    public static void setSleepFade(Context c, boolean v) {
+        sp(c).edit().putBoolean("sleep_fade", v).apply();
+    }
+
+    /** 朗读时显示原文（默认 true）：播放页歌词层显示当前章节的原文句子。 */
+    public static boolean showOriginalText(Context c) {
+        return sp(c).getBoolean("show_text", true);
+    }
+
+    public static void setShowOriginalText(Context c, boolean v) {
+        sp(c).edit().putBoolean("show_text", v).apply();
+    }
+
+    // ---------- 本月聆听时长统计（真实播放毫秒，仅保存在本机） ----------
+    private static String listenKey(Context c) {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        return String.format(java.util.Locale.US, "listen_ms_%04d-%02d",
+                cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1);
+    }
+
+    public static long listenMsThisMonth(Context c) {
+        return Math.max(0L, sp(c).getLong(listenKey(c), 0L));
+    }
+
+    public static void addListenMs(Context c, long deltaMs) {
+        if (c == null || deltaMs <= 0) {
+            return;
+        }
+        String k = listenKey(c);
+        sp(c).edit().putLong(k, Math.max(0L, sp(c).getLong(k, 0L) + deltaMs)).apply();
+    }
+
+    public static String listenMsThisMonthLabel(Context c) {
+        long ms = listenMsThisMonth(c);
+        long mins = ms / 60000L;
+        if (mins <= 0) {
+            return "0 分钟";
+        }
+        if (mins < 60) {
+            return mins + " 分钟";
+        }
+        return (mins / 60) + " 小时 " + (mins % 60) + " 分";
+    }
+
+    public static LlmClient.LlmConfig llm(Context c) {
+        LlmClient.LlmConfig cfg = new LlmClient.LlmConfig();
+        cfg.baseUrl = llmBase(c);
+        cfg.apiKey = llmKey(c);
+        cfg.model = llmModel(c);
+        return cfg;
+    }
+}

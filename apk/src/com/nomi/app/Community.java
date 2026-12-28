@@ -1,0 +1,1967 @@
+package com.nomi.app;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.io.FileOutputStream;
+import java.net.URLDecoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * v2 新能力的本地数据层：发现页联网检索与收藏、评论 / 评分 / 点赞 / 回复、
+ * 发布资源（草稿 / 审核中 / 已发布 / 已下架）、集锦（句子 · 章节 · 混音配方）与 AI 音乐记录。
+ * 全部数据默认只保存在本机 filesDir/community.json。
+ */
+public final class Community {
+
+    private static JSONObject root = null;
+
+    private Community() {
+    }
+
+    // ---------------------------------------------------------------- models
+
+    public static class Resource {
+        public String id = "";
+        public String title = "";
+        public String author = "";
+        public String type = "公版书"; // 公版书 / 网页文章 / 音频
+        public String source = ""; // 来源站点
+        public String license = ""; // 授权类型
+        public String desc = "";
+        public String downloadUrl = "";
+        public String previewUrl = "";
+        /** Optional real cover image URL fetched when adding a book to the local shelf. */
+        public String coverUrl = "";
+        public double rating = 0;
+        public int ratingsCount = 0;
+        public boolean localPublish = false;
+        public boolean mine = false;
+    }
+
+    public static class Comment {
+        public String id = "";
+        public String author = "";
+        public String text = "";
+        public String replyTo = "";
+        public int rating = 5;
+        public long time = 0L;
+        public int likes = 0;
+        public boolean liked = false;
+        public boolean mine = false;
+    }
+
+    public static class Publication {
+        public String id = "";
+        public String type = "书籍"; // 书籍 / 音频 / 歌单
+        public String title = "";
+        public String author = "";
+        public String source = "";
+        public String desc = "";
+        public String tags = "";
+        public String fileName = "";
+        public String filePath = "";
+        public long fileSize = 0L;
+        public String status = "draft"; // draft / review / published / offline
+        public long createdAt = 0L;
+        public long updatedAt = 0L;
+        public int plays = 0;
+    }
+
+    public static class CollectionItem {
+        public String id = "";
+        public String kind = "sentence"; // sentence / chapter / mix
+        public String text = "";
+        public String bookId = "";
+        public String bookTitle = "";
+        public int chapter = 0;
+        public int seg = 0;
+        public String colorKey = "";
+        public String album = "默认合集";
+        public String recipeMusic = "";
+        public int musicVol = 60;
+        public String recipeNoise = "rain";
+        public int noiseVol = 40;
+        public int narrVol = 100;
+        public int likes = 0;
+        public boolean liked = false;
+        public long createdAt = 0L;
+    }
+
+    public static class AiTrack {
+        public String id = "";
+        public String name = "";
+        public String prompt = "";
+        public String tags = "";
+        public String instrument = "钢琴";
+        public int bpm = 60;
+        public int durationSec = 120;
+        public String filePath = "";
+        public long createdAt = 0L;
+        public boolean inMix = false;
+    }
+
+    public interface SearchDone {
+        void onDone(List<Resource> list, boolean online, String note);
+    }
+
+    // ---------------------------------------------------------------- persistence
+
+    private static synchronized JSONObject data(Context c) {
+        if (root != null) {
+            return root;
+        }
+        try {
+            File f = new File(c.getApplicationContext().getFilesDir(), "community.json");
+            if (f.exists()) {
+                String raw = Library.readText(f);
+                if (raw != null && raw.trim().length() > 0) {
+                    root = new JSONObject(raw);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (root == null) {
+            root = new JSONObject();
+        }
+        return root;
+    }
+
+    private static synchronized void save(Context c) {
+        try {
+            File f = new File(c.getApplicationContext().getFilesDir(), "community.json");
+            Library.writeText(f, data(c).toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static synchronized void resetCache() {
+        root = null;
+    }
+
+    private static JSONArray arr(JSONObject o, String key) {
+        JSONArray a = o.optJSONArray(key);
+        if (a == null) {
+            a = new JSONArray();
+            try {
+                o.put(key, a);
+            } catch (Throwable ignored) {
+            }
+        }
+        return a;
+    }
+
+    private static JSONObject obj(JSONObject o, String key) {
+        JSONObject x = o.optJSONObject(key);
+        if (x == null) {
+            x = new JSONObject();
+            try {
+                o.put(key, x);
+            } catch (Throwable ignored) {
+            }
+        }
+        return x;
+    }
+
+    private static String s(JSONObject o, String k) {
+        return o == null ? "" : o.optString(k, "");
+    }
+
+    // ---------------------------------------------------------------- discover catalog & search
+
+    private static Resource offline(String id, String title, String author, String type, String source,
+                                    String license, String desc, String url) {
+        Resource r = new Resource();
+        r.id = id;
+        r.title = title;
+        r.author = author;
+        r.type = type;
+        r.source = source;
+        r.license = license;
+        r.desc = desc;
+        r.downloadUrl = url;
+        r.rating = 4.6;
+        r.ratingsCount = 128;
+        return r;
+    }
+
+    /** 中文热搜标签 → 古腾堡目录可命中的英文关键词；用于本地目录匹配与联网检索。 */
+    public static String mapQuery(String q) {
+        if (q == null) {
+            return "";
+        }
+        String t = q.trim();
+        if ("睡前短篇".equals(t)) {
+            return "short stories";
+        }
+        if ("公版名著".equals(t)) {
+            return "classic novel";
+        }
+        if ("童话".equals(t)) {
+            return "fairy tales";
+        }
+        if ("悬疑".equals(t)) {
+            return "sherlock holmes";
+        }
+        if ("诗歌".equals(t)) {
+            return "poems";
+        }
+        if ("英文原版".equals(t)) {
+            return "english";
+        }
+        return t;
+    }
+
+    public static List<Resource> curated() {
+        List<Resource> list = new ArrayList<>();
+        list.add(offline("pg-24264", "红楼梦（Dream of the Red Chamber）", "曹雪芹", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "classic novel · 中国古典四大名著之一，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/24264/pg24264.txt"));
+        list.add(offline("pg-132", "孙子兵法（The Art of War）", "孙武", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "classic · 英文译本，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/132/pg132.txt"));
+        list.add(offline("pg-216", "道德经（Tao Te Ching）", "老子", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "classic · 英文译本，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/216/pg216.txt"));
+        list.add(offline("pg-1345", "傲慢与偏见（Pride and Prejudice）", "简·奥斯汀", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "english classic novel · 英文原版，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/1345/pg1345.txt"));
+        list.add(offline("pg-11", "爱丽丝梦游仙境（Alice's Adventures in Wonderland）", "刘易斯·卡罗尔", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "fairy tales · english fantasy · 英文原版童话，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/11/pg11.txt"));
+        list.add(offline("pg-1661", "福尔摩斯探案集（The Adventures of Sherlock Holmes）", "阿瑟·柯南·道尔", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "sherlock holmes · short stories · 英文原版悬疑短篇集。", "https://www.gutenberg.org/cache/epub/1661/pg1661.txt"));
+        list.add(offline("pg-2591", "格林童话（Grimm's Fairy Tales）", "格林兄弟", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "fairy tales · short stories · 英文译本童话集。", "https://www.gutenberg.org/cache/epub/2591/pg2591.txt"));
+        list.add(offline("pg-205", "瓦尔登湖（Walden）", "亨利·戴维·梭罗", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "english · 自然随笔，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/205/pg205.txt"));
+        list.add(offline("pg-11339", "伊索寓言（Aesop's Fables）", "伊索", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "fairy tales · short stories · 英文译本寓言集。", "https://www.gutenberg.org/cache/epub/11339/pg11339.txt"));
+        list.add(offline("pg-1952", "黄色墙纸（The Yellow Wallpaper）", "夏洛特·珀金斯·吉尔曼", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "short stories · english · 英文短篇，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/1952/pg1952.txt"));
+        list.add(offline("pg-1322", "草叶集（Leaves of Grass）", "沃尔特·惠特曼", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "poems · english · 英文诗集，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/1322/pg1322.txt"));
+        list.add(offline("pg-2680", "沉思录（Meditations）", "马可·奥勒留", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "classic · english · 英文译本，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/2680/pg2680.txt"));
+        list.add(offline("pg-514", "小妇人（Little Women）", "路易莎·梅·奥尔科特", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "classic novel · english · 英文原版小说。", "https://www.gutenberg.org/cache/epub/514/pg514.txt"));
+        list.add(offline("pg-120", "金银岛（Treasure Island）", "罗伯特·路易斯·史蒂文森", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "english · 冒险小说英文原版，古腾堡计划公开电子文本。", "https://www.gutenberg.org/cache/epub/120/pg120.txt"));
+        list.add(offline("pg-17396", "秘密花园（The Secret Garden）", "弗朗西丝·霍奇森·伯内特", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "english · classic novel · 英文原版小说。", "https://www.gutenberg.org/cache/epub/17396/pg17396.txt"));
+        list.add(offline("pg-1065", "乌鸦与诗集（The Raven）", "埃德加·爱伦·坡", "公版书", "古腾堡计划",
+                "公版书 · Public Domain", "poems · short stories · english · 英文诗歌与短篇。", "https://www.gutenberg.org/cache/epub/1065/pg1065.txt"));
+        return list;
+    }
+
+    /** 发现页检索：本地已发布内容 + 离线精选公版书 + 多个免费公开来源（书本与音乐，并行请求，互不阻塞）。 */
+    public static void search(final Context c, final String query, final SearchDone done) {
+        final Handler h = new Handler(Looper.getMainLooper());
+        final String q = query == null ? "" : query.trim();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<Resource> out = new ArrayList<>();
+                // 1) locally published items (mine or from this device's published list)
+                for (Publication p : publications(c)) {
+                    if (!"published".equals(p.status)) {
+                        continue;
+                    }
+                    if (q.length() > 0 && !(p.title + " " + p.author + " " + p.tags + " " + p.desc).toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
+                        continue;
+                    }
+                    Resource r = new Resource();
+                    r.id = "pub-" + p.id;
+                    r.title = p.title;
+                    r.author = p.author;
+                    r.type = "音频".equals(p.type) ? "音频" : "公版书";
+                    r.source = "诺眠用户发布";
+                    r.license = "用户声明合法授权";
+                    r.desc = p.desc;
+                    r.localPublish = true;
+                    r.mine = true;
+                    r.rating = 4.8;
+                    r.ratingsCount = Math.max(1, comments(c, r.id).size());
+                    out.add(r);
+                }
+                // 2) curated offline catalog (always available)
+                String mapped = mapQuery(q).toLowerCase(Locale.ROOT);
+                String ql = q.toLowerCase(Locale.ROOT);
+                List<Resource> base = curated();
+                for (Resource r : base) {
+                    String hay = (r.title + " " + r.author + " " + r.desc).toLowerCase(Locale.ROOT);
+                    boolean hit = q.length() == 0 || hay.contains(ql);
+                    if (!hit && mapped.length() > 0) {
+                        for (String kw : mapped.split(" ")) {
+                            if (kw.length() > 2 && hay.contains(kw)) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hit) {
+                        addIfAbsent(out, r);
+                    }
+                }
+                // 3) online: multiple free public sources in parallel (books + music)
+                final String bookQ = q.length() == 0 ? "classic literature" : mapQuery(q);
+                final String zhQ = mapQueryZh(q);
+                final String musicQ = mapQueryMusic(q);
+                final List<Resource> guten = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> wiki = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> openverse = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> commons = Collections.synchronizedList(new ArrayList<Resource>());
+                final java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger(0);
+                Thread[] workers = new Thread[]{
+                        sourceThread("gutenberg", new Runnable() {
+                            @Override
+                            public void run() {
+                                if (searchGutenberg(bookQ, guten)) {
+                                    ok.incrementAndGet();
+                                }
+                            }
+                        }),
+                        sourceThread("wikisource", new Runnable() {
+                            @Override
+                            public void run() {
+                                if (searchWikisource(zhQ, wiki)) {
+                                    ok.incrementAndGet();
+                                }
+                            }
+                        }),
+                        sourceThread("openverse", new Runnable() {
+                            @Override
+                            public void run() {
+                                if (searchOpenverse(musicQ, openverse)) {
+                                    ok.incrementAndGet();
+                                }
+                            }
+                        }),
+                        sourceThread("commons", new Runnable() {
+                            @Override
+                            public void run() {
+                                if (searchCommonsAudio(musicQ, commons)) {
+                                    ok.incrementAndGet();
+                                }
+                            }
+                        })
+                };
+                for (Thread t : workers) {
+                    t.start();
+                }
+                long deadline = System.currentTimeMillis() + 7500L;
+                for (Thread t : workers) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) {
+                        break;
+                    }
+                    try {
+                        t.join(left);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                List<List<Resource>> groups = new ArrayList<>();
+                groups.add(guten);
+                groups.add(wiki);
+                groups.add(openverse);
+                groups.add(commons);
+                for (List<Resource> g : groups) {
+                    List<Resource> copy;
+                    synchronized (g) {
+                        copy = new ArrayList<>(g);
+                    }
+                    for (Resource r : copy) {
+                        addIfAbsent(out, r);
+                    }
+                }
+                if (ok.get() == 0) {
+                    // Some networks return an empty body / slow handshake; still show curated books offline.
+                    ok.set(0);
+                }
+                Collections.sort(out, new Comparator<Resource>() {
+                    @Override
+                    public int compare(Resource a, Resource b) {
+                        int pa = a.localPublish ? 0 : ("音频".equals(a.type) ? 2 : 1);
+                        int pb = b.localPublish ? 0 : ("音频".equals(b.type) ? 2 : 1);
+                        return pa - pb;
+                    }
+                });
+                boolean online = ok.get() > 0;
+                String note = online
+                        ? "已联网检索古腾堡计划 / 维基文库 / Openverse / 维基共享资源等免费公开来源 · 找到 " + out.size() + " 条结果"
+                        : "当前无法联网检索，展示本地目录与离线公版书推荐 · " + out.size() + " 条结果";
+                final List<Resource> fin = out;
+                final boolean on = online;
+                final String fnote = note;
+                h.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (done != null) {
+                            done.onDone(fin, on, fnote);
+                        }
+                    }
+                });
+            }
+        }, "nomi-discover").start();
+    }
+
+    private static Thread sourceThread(String name, final Runnable body) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    body.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "nomi-src-" + name);
+        t.setDaemon(true);
+        return t;
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(s == null ? "" : s, "UTF-8").replace("+", "%20");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String stripHtml(String s) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.replaceAll("(?s)<[^>]*>", " ");
+        t = t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
+        return t.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String clip(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.trim();
+        return t.length() <= max ? t : t.substring(0, max) + "…";
+    }
+
+    private static String fmtAudioDuration(int seconds) {
+        int s = Math.max(0, seconds);
+        return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
+    }
+
+    private static boolean hasCjk(String s) {
+        if (s == null) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 中文热搜标签 / 英文关键词 → 维基文库可命中的中文关键词。 */
+    public static String mapQueryZh(String q) {
+        String t = q == null ? "" : q.trim();
+        if (t.length() == 0) {
+            return "经典";
+        }
+        if ("睡前短篇".equals(t)) {
+            return "故事";
+        }
+        if ("公版名著".equals(t)) {
+            return "名著";
+        }
+        if ("童话".equals(t)) {
+            return "童话";
+        }
+        if ("悬疑".equals(t)) {
+            return "侦探";
+        }
+        if ("诗歌".equals(t)) {
+            return "诗";
+        }
+        if ("英文原版".equals(t)) {
+            return "English";
+        }
+        if (hasCjk(t)) {
+            return t;
+        }
+        String l = t.toLowerCase(Locale.ROOT);
+        if (l.contains("short stories") || l.contains("story")) {
+            return "故事";
+        }
+        if (l.contains("classic")) {
+            return "名著";
+        }
+        if (l.contains("fairy")) {
+            return "童话";
+        }
+        if (l.contains("sherlock") || l.contains("mystery")) {
+            return "侦探";
+        }
+        if (l.contains("poem") || l.contains("poetry")) {
+            return "诗";
+        }
+        if (l.contains("english")) {
+            return "English";
+        }
+        return t;
+    }
+
+    /** 中文关键词 / 热搜标签 → 音乐来源（Openverse / 维基共享资源）可命中的关键词。 */
+    public static String mapQueryMusic(String q) {
+        String t = q == null ? "" : q.trim();
+        if (t.length() == 0) {
+            return "classical music";
+        }
+        if ("睡前短篇".equals(t)) {
+            return "sleep piano";
+        }
+        if ("公版名著".equals(t)) {
+            return "classical";
+        }
+        if ("童话".equals(t)) {
+            return "fairytale music";
+        }
+        if ("悬疑".equals(t)) {
+            return "mystery ambient";
+        }
+        if ("诗歌".equals(t)) {
+            return "poetry piano";
+        }
+        if ("英文原版".equals(t)) {
+            return "classical";
+        }
+        if (t.contains("古典")) {
+            return "classical";
+        }
+        if (t.contains("钢琴")) {
+            return "piano";
+        }
+        if (t.contains("轻音乐")) {
+            return "relaxing instrumental";
+        }
+        if (t.contains("助眠") || t.contains("睡眠") || t.contains("哄睡")) {
+            return "sleep";
+        }
+        if (t.contains("吉他")) {
+            return "guitar";
+        }
+        if (t.contains("爵士")) {
+            return "jazz";
+        }
+        if (t.contains("自然") || t.contains("雨")) {
+            return "nature rain";
+        }
+        if (t.contains("纯音乐") || t.contains("器乐")) {
+            return "instrumental";
+        }
+        return t;
+    }
+
+    // ---- source 1: Project Gutenberg OPDS search (direct gutenberg.org, reliable plain-text URL)
+    private static boolean searchGutenberg(String q, List<Resource> out) {
+        String body = httpGet("https://www.gutenberg.org/ebooks/search.opds/?query=" + enc(q), 6000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            int from = 0;
+            int added = 0;
+            while (added < 10) {
+                int s = body.indexOf("<entry", from);
+                if (s < 0) {
+                    break;
+                }
+                int e = body.indexOf("</entry>", s);
+                if (e < 0) {
+                    break;
+                }
+                String entry = body.substring(s, e);
+                from = e + 8;
+                String idTag = xmlTag(entry, "id");
+                int slash = idTag.lastIndexOf("/ebooks/");
+                if (slash < 0) {
+                    continue;
+                }
+                String digits = idTag.substring(slash + 8).replaceAll("[^0-9].*$", "");
+                if (digits.length() == 0) {
+                    continue;
+                }
+                String title = xmlTag(entry, "title");
+                if (title.length() == 0) {
+                    title = "未命名";
+                }
+                String author = "";
+                int a0 = entry.indexOf("<author");
+                int a1 = entry.indexOf("</author>", Math.max(0, a0));
+                if (a0 >= 0 && a1 > a0) {
+                    author = xmlTag(entry.substring(a0, a1), "name");
+                }
+                String lang = xmlTag(entry, "language");
+                String summary = xmlTag(entry, "summary");
+                Resource r = new Resource();
+                r.id = "pg-" + digits;
+                r.title = title;
+                r.author = author;
+                r.type = "公版书";
+                r.source = "古腾堡计划 · gutenberg.org";
+                r.license = "公版书 · Public Domain";
+                r.desc = "古腾堡计划公开电子文本" + (lang.length() > 0 ? " · " + lang : "")
+                        + (summary.length() > 0 ? " · " + clip(summary, 70) : "");
+                // Plain UTF-8 text is served at this canonical cache path for every Gutenberg ebook id.
+                r.downloadUrl = "https://www.gutenberg.org/cache/epub/" + digits + "/pg" + digits + ".txt";
+                r.coverUrl = "https://www.gutenberg.org/cache/epub/" + digits + "/pg" + digits + ".cover.medium.jpg";
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String xmlTag(String xml, String tag) {
+        if (xml == null || tag == null) {
+            return "";
+        }
+        try {
+            Pattern p = Pattern.compile("<" + tag + "(?:\\s[^>]*)?>(.*?)</" + tag + ">", Pattern.DOTALL);
+            Matcher m = p.matcher(xml);
+            if (!m.find()) {
+                return "";
+            }
+            String v = m.group(1);
+            int c0 = v.indexOf("<![CDATA[");
+            if (c0 >= 0) {
+                int c1 = v.indexOf("]]>", c0);
+                if (c1 > c0) {
+                    v = v.substring(c0 + 9, c1);
+                }
+            }
+            v = decodeXml(v);
+            return v.replaceAll("\\s+", " ").trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String decodeXml(String v) {
+        if (v == null) {
+            return "";
+        }
+        String t = v.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+        try {
+            Matcher m = Pattern.compile("&#(x?)([0-9a-fA-F]+);").matcher(t);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                int cp;
+                if ("x".equals(m.group(1))) {
+                    cp = Integer.parseInt(m.group(2), 16);
+                } else {
+                    cp = Integer.parseInt(m.group(2));
+                }
+                m.appendReplacement(sb, Matcher.quoteReplacement(new String(Character.toChars(cp))));
+            }
+            m.appendTail(sb);
+            return sb.toString();
+        } catch (Throwable t2) {
+            return t;
+        }
+    }
+
+    // ---- source 2: Chinese Wikisource (whole-book aggregation over subpages)
+    private static boolean searchWikisource(String q, List<Resource> out) {
+        String url = "https://zh.wikisource.org/w/api.php?action=query&list=search&srnamespace=0"
+                + "&srlimit=10&format=json&utf8=1&srprop=snippet%7Csize&srsearch=" + enc(q);
+        String body = httpGet(url, 5000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONObject qo = json.optJSONObject("query");
+            JSONArray arr = qo == null ? null : qo.optJSONArray("search");
+            if (arr == null) {
+                return true;
+            }
+            Set<String> seenRoots = new HashSet<>();
+            int added = 0;
+            for (int i = 0; i < arr.length() && added < 8; i++) {
+                JSONObject s = arr.optJSONObject(i);
+                if (s == null) {
+                    continue;
+                }
+                String pageTitle = s.optString("title", "").trim();
+                if (pageTitle.length() == 0) {
+                    continue;
+                }
+                // "三國演義/第001回" → root "三國演義": one result aggregates all chapters/subpages
+                int slash = pageTitle.indexOf('/');
+                String root = slash > 0 ? pageTitle.substring(0, slash) : pageTitle;
+                if (root.length() == 0 || !seenRoots.add(root)) {
+                    continue;
+                }
+                Resource r = new Resource();
+                r.id = "wsbook-" + Integer.toHexString(root.hashCode());
+                r.title = root;
+                r.author = "维基文库";
+                r.type = "公版书";
+                r.source = "维基文库 · 中文全书";
+                r.license = "公版 / CC BY-SA · 免费";
+                String snippet = stripHtml(s.optString("snippet", ""));
+                int size = s.optInt("size", 0);
+                r.desc = "维基文库公开中文全书（自动合并章节子页面）"
+                        + (snippet.length() > 0 ? " · " + clip(snippet, 60) : "")
+                        + (size > 0 ? " · 约 " + Math.max(1, size / 1000) + " 千字符/页" : "");
+                r.downloadUrl = "wikisource-book:" + root;
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Fetch the plain-text extract of one Wikisource page (blocking). */
+    private static String fetchWikisourceExtract(String title, int timeoutMs) {
+        String url = "https://zh.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1"
+                + "&format=json&utf8=1&titles=" + enc(title);
+        String body = httpGet(url, timeoutMs);
+        if (body == null) {
+            return null;
+        }
+        try {
+            JSONObject j = new JSONObject(body);
+            JSONObject q = j.optJSONObject("query");
+            JSONObject pages = q == null ? null : q.optJSONObject("pages");
+            if (pages == null) {
+                return null;
+            }
+            Iterator<String> it = pages.keys();
+            while (it.hasNext()) {
+                JSONObject pg = pages.optJSONObject(it.next());
+                if (pg == null || pg.has("missing")) {
+                    continue;
+                }
+                String ex = pg.optString("extract", "");
+                if (ex != null && ex.trim().length() > 0) {
+                    return ex;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Fetch a whole Wikisource book: list subpages ("三國演義/第001回" ...) and fetch their plain-text
+     * extracts in batches (exlimit=max, 20 pages per request), then concatenate in page order.
+     */
+    private static String fetchWikisourceBook(String root, int timeoutMs) {
+        if (root == null || root.trim().length() == 0) {
+            return null;
+        }
+        List<String> titles = new ArrayList<>();
+        try {
+            String u = "https://zh.wikisource.org/w/api.php?action=query&list=allpages&apnamespace=0&aplimit=500"
+                    + "&format=json&utf8=1&apprefix=" + enc(root + "/");
+            String body = httpGet(u, Math.min(timeoutMs, 9000));
+            if (body != null) {
+                JSONObject j = new JSONObject(body);
+                JSONObject q = j.optJSONObject("query");
+                JSONArray arr = q == null ? null : q.optJSONArray("allpages");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject pg = arr.optJSONObject(i);
+                        if (pg == null) {
+                            continue;
+                        }
+                        String t = pg.optString("title", "").trim();
+                        if (t.length() > 0) {
+                            titles.add(t);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (titles.isEmpty()) {
+            return fetchWikisourceExtract(root, timeoutMs);
+        }
+        Collections.sort(titles);
+        StringBuilder sb = new StringBuilder();
+        final int batch = 20;
+        for (int i = 0; i < titles.size() && sb.length() < 1800000; i += batch) {
+            List<String> sub = titles.subList(i, Math.min(titles.size(), i + batch));
+            StringBuilder tb = new StringBuilder();
+            for (int k = 0; k < sub.size(); k++) {
+                if (k > 0) {
+                    tb.append("%7C");
+                }
+                tb.append(enc(sub.get(k)));
+            }
+            String url = "https://zh.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1"
+                    + "&exlimit=max&format=json&utf8=1&titles=" + tb;
+            String body = httpGet(url, timeoutMs);
+            if (body == null) {
+                continue;
+            }
+            try {
+                JSONObject j = new JSONObject(body);
+                JSONObject q = j.optJSONObject("query");
+                JSONObject pages = q == null ? null : q.optJSONObject("pages");
+                if (pages == null) {
+                    continue;
+                }
+                Map<String, String> map = new HashMap<>();
+                Iterator<String> it = pages.keys();
+                while (it.hasNext()) {
+                    JSONObject pg = pages.optJSONObject(it.next());
+                    if (pg == null || pg.has("missing")) {
+                        continue;
+                    }
+                    String t = pg.optString("title", "");
+                    String ex = pg.optString("extract", "");
+                    if (t.length() > 0 && ex != null && ex.trim().length() > 0) {
+                        map.put(t, ex.trim());
+                    }
+                }
+                for (String t : sub) {
+                    String ex = map.get(t);
+                    if (ex == null && sub.size() == 1 && map.size() == 1) {
+                        ex = map.values().iterator().next();
+                    }
+                    if (ex == null || ex.length() == 0) {
+                        continue;
+                    }
+                    if (sb.length() > 0) {
+                        sb.append("\n\n");
+                    }
+                    sb.append(t).append("\n\n").append(ex);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    // ---- source 4: Openverse audio (Creative Commons / public-domain music aggregator)
+    private static boolean searchOpenverse(String q, List<Resource> out) {
+        String body = httpGet("https://api.openverse.org/v1/audio/?page_size=10&q=" + enc(q), 5000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONArray results = json.optJSONArray("results");
+            if (results == null) {
+                return true;
+            }
+            int added = 0;
+            for (int i = 0; i < results.length() && added < 8; i++) {
+                JSONObject o = results.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                String fileUrl = o.optString("url", "").trim();
+                if (fileUrl.length() == 0 || !(fileUrl.startsWith("http://") || fileUrl.startsWith("https://"))) {
+                    continue;
+                }
+                long fsize = o.optLong("filesize", 0L);
+                if (fsize > 45L * 1024L * 1024L) {
+                    continue;
+                }
+                String title = o.optString("title", "").trim();
+                if (title.length() == 0) {
+                    title = "免费音乐";
+                }
+                Resource r = new Resource();
+                r.id = "ov-" + o.optString("id", String.valueOf(i));
+                r.title = title;
+                r.author = o.optString("creator", "");
+                r.type = "音频";
+                String prov = o.optString("provider", "");
+                if (prov.length() == 0) {
+                    prov = o.optString("source", "");
+                }
+                r.source = "Openverse" + (prov.length() > 0 ? " · " + prov : "");
+                String lic = o.optString("license", "");
+                String ver = o.optString("license_version", "");
+                r.license = (lic.length() > 0 ? "CC " + lic.toUpperCase(Locale.ROOT) + (ver.length() > 0 ? " " + ver : "") + " · 免费开放授权" : "免费开放授权");
+                long durRaw = o.optLong("duration", 0L);
+                int durSec = durRaw > 10000L ? (int) (durRaw / 1000L) : (int) durRaw;
+                r.desc = "免费开放授权音乐" + (durSec > 0 ? " · 时长 " + fmtAudioDuration(durSec) : "")
+                        + "，加入音频资产后可在音乐页 / 混音中播放。";
+                r.downloadUrl = fileUrl;
+                r.previewUrl = o.optString("foreign_landing_url", "");
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---- source 5: Wikimedia Commons audio files
+    private static boolean searchCommonsAudio(String q, List<Resource> out) {
+        String url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8"
+                + "&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&format=json&utf8=1&gsrsearch=" + enc(q + " filetype:audio");
+        String body = httpGet(url, 5000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONObject qo = json.optJSONObject("query");
+            JSONObject pages = qo == null ? null : qo.optJSONObject("pages");
+            if (pages == null) {
+                return true;
+            }
+            int added = 0;
+            Iterator<String> it = pages.keys();
+            while (it.hasNext() && added < 8) {
+                JSONObject pg = pages.optJSONObject(it.next());
+                if (pg == null) {
+                    continue;
+                }
+                JSONArray infos = pg.optJSONArray("imageinfo");
+                if (infos == null || infos.length() == 0) {
+                    continue;
+                }
+                JSONObject info = infos.optJSONObject(0);
+                if (info == null) {
+                    continue;
+                }
+                String mime = info.optString("mime", "");
+                String fileUrl = info.optString("url", "").trim();
+                long size = info.optLong("size", 0L);
+                if (fileUrl.length() == 0 || !mime.startsWith("audio/") || size > 45L * 1024L * 1024L) {
+                    continue;
+                }
+                String title = pg.optString("title", "免费音乐");
+                if (title.startsWith("File:")) {
+                    title = title.substring(5);
+                }
+                int dot = title.lastIndexOf('.');
+                if (dot > 0) {
+                    title = title.substring(0, dot);
+                }
+                title = title.replace('_', ' ').trim();
+                if (title.length() == 0) {
+                    title = "免费音乐";
+                }
+                Resource r = new Resource();
+                r.id = "wc-" + pg.optLong("pageid", Math.abs(title.hashCode()));
+                r.title = title;
+                String author = "";
+                String license = "";
+                String desc = "";
+                JSONObject ext = info.optJSONObject("extmetadata");
+                if (ext != null) {
+                    author = stripHtml(optExt(ext, "Artist"));
+                    license = stripHtml(optExt(ext, "LicenseShortName"));
+                    desc = stripHtml(optExt(ext, "ImageDescription"));
+                }
+                r.author = clip(author, 40);
+                r.type = "音频";
+                r.source = "维基共享资源 · Wikimedia Commons";
+                r.license = (license.length() > 0 ? license + " · " : "") + "免费音频";
+                int durSec = 0;
+                try {
+                    String dur = optExt(ext, "Duration");
+                    if (dur.length() > 0) {
+                        durSec = (int) Math.round(Double.parseDouble(dur));
+                    }
+                } catch (Throwable ignored) {
+                }
+                r.desc = (desc.length() > 0 ? clip(desc, 70) + " · " : "维基共享资源免费音频")
+                        + (durSec > 0 ? "时长 " + fmtAudioDuration(durSec) + " · " : "")
+                        + "加入音频资产后可在音乐页 / 混音中播放。";
+                r.downloadUrl = fileUrl;
+                r.previewUrl = info.optString("descriptionurl", "");
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String optExt(JSONObject ext, String key) {
+        if (ext == null) {
+            return "";
+        }
+        JSONObject o = ext.optJSONObject(key);
+        return o == null ? "" : o.optString("value", "");
+    }
+
+    private static void addIfAbsent(List<Resource> out, Resource r) {
+        for (Resource x : out) {
+            if (x.id.equals(r.id) || x.title.equals(r.title)) {
+                return;
+            }
+        }
+        out.add(r);
+    }
+
+    private static String httpGet(String urlStr, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL(urlStr);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", "NomiReader/" + BuildInfo.VERSION);
+            if (conn.getResponseCode() / 100 != 2) {
+                return null;
+            }
+            InputStream in = conn.getInputStream();
+            BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null && sb.length() < 1500000) {
+                sb.append(line).append('\n');
+            }
+            br.close();
+            return sb.toString();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** Fetch the plain text of a discovered book (handles Wikisource extracts JSON as well as raw text). */
+    private static String fetchResourceText(Resource r, int timeoutMs) {
+        if (r == null || r.downloadUrl == null || r.downloadUrl.length() == 0) {
+            return null;
+        }
+        String url = r.downloadUrl;
+        if (url.startsWith("wikisource-book:")) {
+            return fetchWikisourceBook(url.substring("wikisource-book:".length()), Math.max(timeoutMs, 15000));
+        }
+        String body = httpGet(url, timeoutMs);
+        if (body == null) {
+            return null;
+        }
+        if (url.contains("wikisource.org") && url.contains("prop=extracts")) {
+            try {
+                JSONObject j = new JSONObject(body);
+                JSONObject q = j.optJSONObject("query");
+                JSONObject pages = q == null ? null : q.optJSONObject("pages");
+                if (pages != null) {
+                    Iterator<String> it = pages.keys();
+                    while (it.hasNext()) {
+                        JSONObject pg = pages.optJSONObject(it.next());
+                        if (pg == null || pg.has("missing")) {
+                            continue;
+                        }
+                        String ex = pg.optString("extract", "");
+                        if (ex != null && ex.trim().length() > 0) {
+                            return ex;
+                        }
+                    }
+                }
+                return null;
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return body;
+    }
+
+    /** Download plain text for a discovered book and import into the local shelf (blocking). */
+    public static Library.Book addToLibrary(Context c, Resource r, String text) throws Exception {
+        if (r == null) {
+            throw new Exception("资源不存在");
+        }
+        // 本地发布的资源：直接导入本机副本文件（音频进音乐库，书稿走 importUri）
+        if (r.localPublish) {
+            String pid = r.id != null && r.id.startsWith("pub-") ? r.id.substring(4) : r.id;
+            Publication p = getPublication(c, pid);
+            if (p == null) {
+                throw new Exception("发布记录不存在");
+            }
+            File f = new File(p.filePath == null ? "" : p.filePath);
+            if (!f.exists()) {
+                throw new Exception("发布文件已不在本机");
+            }
+            if ("音频".equals(p.type)) {
+                File mf = Library.importMusic(c, Uri.fromFile(f));
+                Prefs.setMusicTrack(c, mf.getName());
+                Library.Book fake = new Library.Book();
+                fake.id = mf.getName();
+                fake.title = mf.getName();
+                fake.author = p.author == null ? "" : p.author;
+                fake.format = "audio";
+                return fake;
+            }
+            return Library.importUri(c, Uri.fromFile(f));
+        }
+        // 免费在线音乐（Openverse / 维基共享资源等）：下载音频文件并复制到本机音乐库
+        if ("音频".equals(r.type)) {
+            String url = r.downloadUrl == null ? "" : r.downloadUrl.trim();
+            if (url.length() == 0) {
+                throw new Exception("音频地址为空，无法下载");
+            }
+            String ext = guessAudioExt(url);
+            File tmp = new File(c.getCacheDir(), "discover_audio_" + System.currentTimeMillis() + ext);
+            long got = httpDownload(url, tmp, 45000);
+            if (got <= 1024L) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new Exception("无法下载音频（可能当前离线或来源不可达），请联网后重试");
+            }
+            try {
+                String rawTitle = r.title == null || r.title.trim().length() == 0 ? "免费音乐" : r.title.trim();
+                String rawArtist = r.author == null ? "" : r.author.trim();
+                String displayName = rawArtist.length() > 0 && !rawTitle.contains(rawArtist)
+                        ? rawArtist + " - " + rawTitle : rawTitle;
+                String base = displayName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                if (base.length() > 60) {
+                    base = base.substring(0, 60);
+                }
+                File dir = Library.musicDir(c);
+                File out = new File(dir, base + ext);
+                int i = 1;
+                while (out.exists()) {
+                    out = new File(dir, base + "_" + i + ext);
+                    i++;
+                }
+                Library.copyFile(tmp, out);
+                Prefs.setMusicTrack(c, out.getName());
+                Library.Book fake = new Library.Book();
+                fake.id = out.getName();
+                fake.title = out.getName();
+                fake.author = r.author == null ? "" : r.author;
+                fake.format = "audio";
+                return fake;
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        }
+        // AI / 本地生成的可直接读取文本
+        String body = text;
+        if (body == null || body.length() == 0) {
+            body = fetchResourceText(r, 10000);
+        }
+        if (body == null || body.trim().length() < 40) {
+            throw new Exception("无法下载全文（可能当前离线或来源不可达），请联网后重试");
+        }
+        Library.Book nb = Library.importText(c, r.title, r.author, body);
+        attachCover(c, nb, r);
+        return nb;
+    }
+
+    /** Download a real cover image for a newly added book (Gutenberg cover, or Open Library title cover). */
+    private static void attachCover(Context c, Library.Book b, Resource r) {
+        if (c == null || b == null || b.id == null || b.id.length() == 0) {
+            return;
+        }
+        try {
+            File dir = Library.bookDir(c, b.id);
+            if (!dir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            File out = new File(dir, "cover.jpg");
+            if (out.isFile() && out.length() > 500) {
+                return;
+            }
+            String cover = r == null || r.coverUrl == null ? "" : r.coverUrl.trim();
+            if (cover.length() > 0 && tryDownloadCover(cover, out)) {
+                return;
+            }
+            if (r != null && r.title != null && r.title.trim().length() > 0) {
+                String ol = "https://covers.openlibrary.org/b/title/" + enc(r.title.trim()) + "-L.jpg?default=false";
+                tryDownloadCover(ol, out);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Best-effort cover backfill for books already in the local shelf (called on a background thread). */
+    public static boolean fetchCoverForBook(Context c, Library.Book b) {
+        if (c == null || b == null || b.id == null || b.id.length() == 0) {
+            return false;
+        }
+        if (Library.coverFile(c, b.id) != null) {
+            return false;
+        }
+        try {
+            File dir = Library.bookDir(c, b.id);
+            if (!dir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            File out = new File(dir, "cover.jpg");
+            String title = b.title == null ? "" : b.title.trim();
+            if (title.length() == 0) {
+                return false;
+            }
+            String ol = "https://covers.openlibrary.org/b/title/" + enc(title) + "-L.jpg?default=false";
+            return tryDownloadCover(ol, out);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean tryDownloadCover(String url, File out) {
+        File tmp = new File(out.getParentFile(), "cover.tmp");
+        long n = httpDownload(url, tmp, 9000);
+        if (n > 500 && isImageFile(tmp)) {
+            //noinspection ResultOfMethodCallIgnored
+            if (out.exists()) {
+                out.delete();
+            }
+            if (tmp.renameTo(out)) {
+                return out.isFile() && out.length() > 500;
+            }
+            try {
+                Library.copyFile(tmp, out);
+            } catch (Throwable ignored) {
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return out.isFile() && out.length() > 500;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        tmp.delete();
+        return false;
+    }
+
+    private static boolean isImageFile(File f) {
+        if (f == null || !f.isFile() || f.length() < 16) {
+            return false;
+        }
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            byte[] h = new byte[12];
+            int n = in.read(h);
+            if (n < 4) {
+                return false;
+            }
+            int b0 = h[0] & 0xFF, b1 = h[1] & 0xFF, b2 = h[2] & 0xFF, b3 = h[3] & 0xFF;
+            if (b0 == 0xFF && b1 == 0xD8) {
+                return true; // JPEG
+            }
+            if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) {
+                return true; // PNG
+            }
+            if (b0 == 'G' && b1 == 'I' && b2 == 'F') {
+                return true; // GIF
+            }
+            if (n >= 12 && b0 == 'R' && b1 == 'I' && b2 == 'F' && b3 == 'F') {
+                return true; // WEBP
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static String guessAudioExt(String url) {
+        String path = url == null ? "" : url;
+        int qm = path.indexOf('?');
+        if (qm >= 0) {
+            path = path.substring(0, qm);
+        }
+        int frag = path.indexOf('#');
+        if (frag >= 0) {
+            path = path.substring(0, frag);
+        }
+        int slash = path.lastIndexOf('/');
+        String file = slash >= 0 ? path.substring(slash + 1) : path;
+        int dot = file.lastIndexOf('.');
+        if (dot > 0) {
+            String e = file.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if (e.matches("mp3|ogg|oga|opus|wav|m4a|flac|aac|weba|webm")) {
+                return "." + e;
+            }
+        }
+        return ".mp3";
+    }
+
+    /** Download a binary URL to {@code out} (max 60 MB); returns bytes written or -1 on failure. */
+    private static long httpDownload(String urlStr, File out, int timeoutMs) {
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        FileOutputStream fos = null;
+        try {
+            URL u = new URL(urlStr);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "NomiReader/" + BuildInfo.VERSION);
+            int code = conn.getResponseCode();
+            if (code / 100 != 2) {
+                return -1;
+            }
+            String ct = conn.getContentType();
+            if (ct != null) {
+                String lct = ct.toLowerCase(Locale.ROOT);
+                if (lct.startsWith("text/html") || lct.startsWith("application/json") || lct.startsWith("text/xml")) {
+                    return -1;
+                }
+            }
+            in = conn.getInputStream();
+            fos = new FileOutputStream(out);
+            byte[] buf = new byte[16384];
+            int n;
+            long total = 0L;
+            final long max = 60L * 1024L * 1024L;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > max) {
+                    return -1;
+                }
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            return total;
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            try {
+                if (fos != null) {
+                    fos.close();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Throwable ignored) {
+            }
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 试听预览：读取原文 / 音频资源前部内容，用于详情页「试听」弹层（阻塞，后台调用）。 */
+    public static String previewText(Context c, Resource r) throws Exception {
+        if (r == null) {
+            return "";
+        }
+        if (r.localPublish) {
+            String pid = r.id != null && r.id.startsWith("pub-") ? r.id.substring(4) : r.id;
+            Publication p = getPublication(c, pid);
+            if (p == null) {
+                throw new Exception("发布记录不存在");
+            }
+            if ("音频".equals(p.type)) {
+                return "♪ 音频资源：" + (p.fileName == null ? p.title : p.fileName) + "（加入资产后即可在混音音乐层播放）";
+            }
+            String raw = Library.readText(new File(p.filePath == null ? "" : p.filePath));
+            return clipPreview(raw);
+        }
+        if ("音频".equals(r.type)) {
+            return "♪ 免费音乐：" + r.title + "\n来源：" + r.source + " · " + r.license
+                    + "\n\n点击「加入音频资产」下载到本机音乐库后，即可在音乐页 / 混音中播放。";
+        }
+        if (r.downloadUrl != null && r.downloadUrl.startsWith("wikisource-book:")) {
+            String ex = fetchWikisourceExtract(r.downloadUrl.substring("wikisource-book:".length()), 7000);
+            if (ex == null || ex.trim().length() == 0) {
+                throw new Exception("无法联网获取试听片段，请稍后重试");
+            }
+            return clipPreview(ex);
+        }
+        String body = fetchResourceText(r, 8000);
+        if (body == null || body.trim().length() == 0) {
+            throw new Exception("无法联网获取试听片段，请稍后重试");
+        }
+        return clipPreview(body);
+    }
+
+    private static String clipPreview(String raw) {
+        if (raw == null) {
+            return "（暂无内容）";
+        }
+        String t = raw.replace("\r", "\n").replaceAll("\\n{2,}", "\n").trim();
+        // 跳过古腾堡头部声明，找正文起点
+        int start = t.indexOf("*** START");
+        if (start >= 0) {
+            int nl = t.indexOf('\n', start);
+            if (nl > 0) {
+                t = t.substring(nl + 1).trim();
+            }
+        }
+        if (t.length() > 260) {
+            t = t.substring(0, 260) + "…";
+        }
+        return t;
+    }
+
+    // ---------------------------------------------------------------- ratings & comments
+
+    public static double ratingOf(Context c, String resourceId) {
+        synchronized (Community.class) {
+            JSONObject all = obj(data(c), "ratings");
+            double base = all.optDouble(resourceId, 0);
+            List<Comment> cs = comments(c, resourceId);
+            double sum = 0;
+            for (Comment cm : cs) {
+                sum += cm.rating;
+            }
+            if (cs.isEmpty()) {
+                return base > 0 ? base : 0;
+            }
+            return (sum + (base > 0 ? base * 20 : 0)) / (cs.size() + (base > 0 ? 20 : 0));
+        }
+    }
+
+    public static int myRating(Context c, String resourceId) {
+        synchronized (Community.class) {
+            return obj(data(c), "myRatings").optInt(resourceId, 0);
+        }
+    }
+
+    public static void setMyRating(Context c, String resourceId, int stars) {
+        synchronized (Community.class) {
+            try {
+                obj(data(c), "myRatings").put(resourceId, Math.max(1, Math.min(5, stars)));
+                save(c);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static List<Comment> comments(Context c, String resourceId) {
+        List<Comment> out = new ArrayList<>();
+        synchronized (Community.class) {
+            JSONObject all = obj(data(c), "comments");
+            JSONArray a = all.optJSONArray(resourceId);
+            if (a == null) {
+                return out;
+            }
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                Comment cm = new Comment();
+                cm.id = s(o, "id");
+                cm.author = s(o, "author");
+                cm.text = s(o, "text");
+                cm.replyTo = s(o, "replyTo");
+                cm.rating = o.optInt("rating", 5);
+                cm.time = o.optLong("time", 0L);
+                cm.likes = o.optInt("likes", 0);
+                cm.liked = o.optBoolean("liked", false);
+                cm.mine = o.optBoolean("mine", false);
+                out.add(cm);
+            }
+        }
+        return out;
+    }
+
+    private static String meName(Context c) {
+        AccountStore.Profile p = AccountStore.current(c);
+        if (p != null && p.loggedIn) {
+            if (p.nickname != null && p.nickname.length() > 0) {
+                return p.nickname;
+            }
+            if (p.email != null && p.email.length() > 0) {
+                return p.email;
+            }
+        }
+        return "我";
+    }
+
+    public static Comment addComment(Context c, String resourceId, String text, int rating, String replyTo) {
+        synchronized (Community.class) {
+            Comment cm = new Comment();
+            cm.id = "c" + System.currentTimeMillis();
+            cm.author = meName(c);
+            cm.text = text == null ? "" : text.trim();
+            cm.replyTo = replyTo == null ? "" : replyTo;
+            cm.rating = Math.max(1, Math.min(5, rating));
+            cm.time = System.currentTimeMillis();
+            cm.likes = 0;
+            cm.mine = true;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", cm.id);
+                o.put("author", cm.author);
+                o.put("text", cm.text);
+                o.put("replyTo", cm.replyTo);
+                o.put("rating", cm.rating);
+                o.put("time", cm.time);
+                o.put("likes", 0);
+                o.put("liked", false);
+                o.put("mine", true);
+                JSONObject all = obj(data(c), "comments");
+                JSONArray a = all.optJSONArray(resourceId);
+                if (a == null) {
+                    a = new JSONArray();
+                    all.put(resourceId, a);
+                }
+                a.put(o);
+                save(c);
+            } catch (Throwable ignored) {
+            }
+            return cm;
+        }
+    }
+
+    public static void likeComment(Context c, String resourceId, String commentId) {
+        synchronized (Community.class) {
+            try {
+                JSONObject all = obj(data(c), "comments");
+                JSONArray a = all.optJSONArray(resourceId);
+                if (a == null) {
+                    return;
+                }
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.getJSONObject(i);
+                    if (commentId.equals(s(o, "id"))) {
+                        boolean liked = !o.optBoolean("liked", false);
+                        o.put("liked", liked);
+                        o.put("likes", Math.max(0, o.optInt("likes", 0) + (liked ? 1 : -1)));
+                        break;
+                    }
+                }
+                save(c);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static int totalComments(Context c) {
+        int n = 0;
+        synchronized (Community.class) {
+            JSONObject all = obj(data(c), "comments");
+            Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                JSONArray a = all.optJSONArray(it.next());
+                if (a != null) {
+                    n += a.length();
+                }
+            }
+        }
+        return n;
+    }
+
+    public static int totalCommentReplies(Context c) {
+        int n = 0;
+        synchronized (Community.class) {
+            JSONObject all = obj(data(c), "comments");
+            Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                JSONArray a = all.optJSONArray(it.next());
+                if (a == null) {
+                    continue;
+                }
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.optJSONObject(i);
+                    if (o != null && s(o, "replyTo").length() > 0) {
+                        n++;
+                    }
+                }
+            }
+        }
+        return n;
+    }
+
+    // ---------------------------------------------------------------- publications
+
+    public static List<Publication> publications(Context c) {
+        List<Publication> out = new ArrayList<>();
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "publications");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                Publication p = new Publication();
+                p.id = s(o, "id");
+                p.type = s(o, "type");
+                p.title = s(o, "title");
+                p.author = s(o, "author");
+                p.source = s(o, "source");
+                p.desc = s(o, "desc");
+                p.tags = s(o, "tags");
+                p.fileName = s(o, "fileName");
+                p.filePath = s(o, "filePath");
+                p.fileSize = o.optLong("fileSize", 0L);
+                p.status = s(o, "status");
+                p.createdAt = o.optLong("createdAt", 0L);
+                p.updatedAt = o.optLong("updatedAt", 0L);
+                p.plays = o.optInt("plays", 0);
+                out.add(p);
+            }
+        }
+        Collections.sort(out, new Comparator<Publication>() {
+            @Override
+            public int compare(Publication a, Publication b) {
+                return Long.compare(b.updatedAt, a.updatedAt);
+            }
+        });
+        return out;
+    }
+
+    public static Publication getPublication(Context c, String id) {
+        for (Publication p : publications(c)) {
+            if (p.id.equals(id)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    public static Publication savePublication(Context c, Publication p) {
+        synchronized (Community.class) {
+            if (p.id == null || p.id.length() == 0) {
+                p.id = "p" + System.currentTimeMillis();
+                p.createdAt = System.currentTimeMillis();
+            }
+            p.updatedAt = System.currentTimeMillis();
+            JSONArray a = arr(data(c), "publications");
+            JSONObject o = toJson(p);
+            boolean replaced = false;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject old = a.optJSONObject(i);
+                if (old != null && p.id.equals(s(old, "id"))) {
+                    try {
+                        a.put(i, o);
+                    } catch (Throwable ignored) {
+                    }
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                a.put(o);
+            }
+            save(c);
+            return p;
+        }
+    }
+
+    private static JSONObject toJson(Publication p) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("id", p.id);
+            o.put("type", p.type);
+            o.put("title", p.title);
+            o.put("author", p.author);
+            o.put("source", p.source);
+            o.put("desc", p.desc);
+            o.put("tags", p.tags);
+            o.put("fileName", p.fileName);
+            o.put("filePath", p.filePath);
+            o.put("fileSize", p.fileSize);
+            o.put("status", p.status);
+            o.put("createdAt", p.createdAt);
+            o.put("updatedAt", p.updatedAt);
+            o.put("plays", p.plays);
+        } catch (Throwable ignored) {
+        }
+        return o;
+    }
+
+    /** 下架：从发现页移除，但本地资产不受影响。 */
+    public static void setPublicationStatus(Context c, String id, String status) {
+        synchronized (Community.class) {
+            Publication p = getPublication(c, id);
+            if (p != null) {
+                p.status = status;
+                savePublication(c, p);
+            }
+        }
+    }
+
+    public static void deletePublication(Context c, String id) {
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "publications");
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && !id.equals(s(o, "id"))) {
+                    keep.put(o);
+                }
+            }
+            try {
+                data(c).put("publications", keep);
+            } catch (Throwable ignored) {
+            }
+            save(c);
+        }
+    }
+
+    // ---------------------------------------------------------------- collections (集锦)
+
+    public static List<CollectionItem> collections(Context c) {
+        List<CollectionItem> out = new ArrayList<>();
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "collections");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                CollectionItem it = new CollectionItem();
+                it.id = s(o, "id");
+                it.kind = s(o, "kind");
+                it.text = s(o, "text");
+                it.bookId = s(o, "bookId");
+                it.bookTitle = s(o, "bookTitle");
+                it.chapter = o.optInt("chapter", 0);
+                it.seg = o.optInt("seg", 0);
+                it.colorKey = s(o, "colorKey");
+                it.album = o.optString("album", "默认合集");
+                it.recipeMusic = s(o, "recipeMusic");
+                it.musicVol = o.optInt("musicVol", 60);
+                it.recipeNoise = s(o, "recipeNoise");
+                it.noiseVol = o.optInt("noiseVol", 40);
+                it.narrVol = o.optInt("narrVol", 100);
+                it.likes = o.optInt("likes", 0);
+                it.liked = o.optBoolean("liked", false);
+                it.createdAt = o.optLong("createdAt", 0L);
+                out.add(it);
+            }
+        }
+        Collections.sort(out, new Comparator<CollectionItem>() {
+            @Override
+            public int compare(CollectionItem a, CollectionItem b) {
+                return Long.compare(b.createdAt, a.createdAt);
+            }
+        });
+        return out;
+    }
+
+    public static CollectionItem addCollection(Context c, CollectionItem it) {
+        synchronized (Community.class) {
+            if (it.id == null || it.id.length() == 0) {
+                it.id = "k" + System.currentTimeMillis();
+            }
+            it.createdAt = System.currentTimeMillis();
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", it.id);
+                o.put("kind", it.kind);
+                o.put("text", it.text);
+                o.put("bookId", it.bookId);
+                o.put("bookTitle", it.bookTitle);
+                o.put("chapter", it.chapter);
+                o.put("seg", it.seg);
+                o.put("colorKey", it.colorKey);
+                o.put("album", it.album);
+                o.put("recipeMusic", it.recipeMusic);
+                o.put("musicVol", it.musicVol);
+                o.put("recipeNoise", it.recipeNoise);
+                o.put("noiseVol", it.noiseVol);
+                o.put("narrVol", it.narrVol);
+                o.put("likes", it.likes);
+                o.put("liked", it.liked);
+                o.put("createdAt", it.createdAt);
+                arr(data(c), "collections").put(o);
+                save(c);
+            } catch (Throwable ignored) {
+            }
+            return it;
+        }
+    }
+
+    public static void updateCollection(Context c, CollectionItem it) {
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "collections");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null || !it.id.equals(s(o, "id"))) {
+                    continue;
+                }
+                try {
+                    o.put("album", it.album);
+                    o.put("likes", it.likes);
+                    o.put("liked", it.liked);
+                    o.put("text", it.text);
+                } catch (Throwable ignored) {
+                }
+                save(c);
+                return;
+            }
+        }
+    }
+
+    public static void deleteCollection(Context c, String id) {
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "collections");
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && !id.equals(s(o, "id"))) {
+                    keep.put(o);
+                }
+            }
+            try {
+                data(c).put("collections", keep);
+            } catch (Throwable ignored) {
+            }
+            save(c);
+        }
+    }
+
+    // ---------------------------------------------------------------- AI music records
+
+    public static List<AiTrack> aiTracks(Context c) {
+        List<AiTrack> out = new ArrayList<>();
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "aiTracks");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                AiTrack t = new AiTrack();
+                t.id = s(o, "id");
+                t.name = s(o, "name");
+                t.prompt = s(o, "prompt");
+                t.tags = s(o, "tags");
+                t.instrument = s(o, "instrument");
+                t.bpm = o.optInt("bpm", 60);
+                t.durationSec = o.optInt("durationSec", 120);
+                t.filePath = s(o, "filePath");
+                t.createdAt = o.optLong("createdAt", 0L);
+                t.inMix = o.optBoolean("inMix", false);
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    public static AiTrack saveAiTrack(Context c, AiTrack t) {
+        synchronized (Community.class) {
+            if (t.id == null || t.id.length() == 0) {
+                t.id = "ai" + System.currentTimeMillis();
+            }
+            t.createdAt = t.createdAt == 0L ? System.currentTimeMillis() : t.createdAt;
+            JSONArray a = arr(data(c), "aiTracks");
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", t.id);
+                o.put("name", t.name);
+                o.put("prompt", t.prompt);
+                o.put("tags", t.tags);
+                o.put("instrument", t.instrument);
+                o.put("bpm", t.bpm);
+                o.put("durationSec", t.durationSec);
+                o.put("filePath", t.filePath);
+                o.put("createdAt", t.createdAt);
+                o.put("inMix", t.inMix);
+                boolean replaced = false;
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject old = a.optJSONObject(i);
+                    if (old != null && t.id.equals(s(old, "id"))) {
+                        a.put(i, o);
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    a.put(o);
+                }
+                save(c);
+            } catch (Throwable ignored) {
+            }
+            return t;
+        }
+    }
+
+    public static void deleteAiTrack(Context c, String id) {
+        synchronized (Community.class) {
+            JSONArray a = arr(data(c), "aiTracks");
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                if (id.equals(s(o, "id"))) {
+                    try {
+                        File f = new File(s(o, "filePath"));
+                        if (f.exists()) {
+                            f.delete();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    keep.put(o);
+                }
+            }
+            try {
+                data(c).put("aiTracks", keep);
+            } catch (Throwable ignored) {
+            }
+            save(c);
+        }
+    }
+
+    public static int aiGeneratedThisMonth(Context c) {
+        long now = System.currentTimeMillis();
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(now);
+        int month = cal.get(java.util.Calendar.MONTH);
+        int year = cal.get(java.util.Calendar.YEAR);
+        int n = 0;
+        for (AiTrack t : aiTracks(c)) {
+            java.util.Calendar tc = java.util.Calendar.getInstance();
+            tc.setTimeInMillis(t.createdAt);
+            if (tc.get(java.util.Calendar.MONTH) == month && tc.get(java.util.Calendar.YEAR) == year) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    public static final int AI_MONTHLY_QUOTA = 4;
+}

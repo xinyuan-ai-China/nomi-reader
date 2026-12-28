@@ -1,0 +1,21 @@
+# build output
+apk/out/
+apk/*.idsig
+apk/nomi.apk
+
+# third-party offline TTS dependencies fetched by apk/fetch-deps.sh
+apk/third_party/
+apk/assets/tts/
+
+# python
+__pycache__/
+*.pyc
+# local Nomi account server runtime data (SQLite DB/WAL files)
+server/data/
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
