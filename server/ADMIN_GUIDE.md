@@ -199,3 +199,14 @@ NOMI_DAILY_CODE_LIMIT=100     # 每天最多发送 100 封验证码（约为 Bre
 - **每日验证码上限**：当天（UTC）发送的验证码总数达到 `NOMI_DAILY_CODE_LIMIT` 后，接口返回「今日验证码发送额度已用完，请明天再试」，避免超出 Brevo 免费额度或被刷爆。
 - 管理后台 `/admin` 的统计卡片会显示「今日注册 / 上限」「今日验证码 / 上限」，方便随时观察当天用量；需要临时调高/调低只需改 `.env` 后重启服务。
 - 配合应用层 IP 限流（每 IP 6 次/分钟、30 次/小时发验证码）与 Cloudflare Rate Limiting，可同时控制成本和攻击面。
+
+---
+
+## 10. 软件介绍页（根路径 `/`）
+
+服务端内置了 `GET /` 产品介绍页（纯静态 HTML，无脚本、无表单、无外部资源）：
+
+- 严格 CSP：`default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`；
+- 响应头：`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`；
+- 应用层每 IP 限流 120 次/分钟；Nginx 配置见 `server/deploy/nginx-nomi.conf`（HTTPS + 认证/后台/普通接口分层限流 + 隐藏文件拦截）；
+- 页面内容只需修改 `server/nomi_server.py` 中的 `LANDING_HTML`，改完重新构建并重启容器。

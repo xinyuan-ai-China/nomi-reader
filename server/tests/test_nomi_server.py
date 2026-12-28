@@ -113,7 +113,7 @@ def http_request(
         status = exc.code
         response_headers = {k.lower(): v for k, v in exc.headers.items()}
     parsed: Any = None
-    if raw:
+    if raw and "json" in response_headers.get("content-type", ""):
         parsed = json.loads(raw.decode("utf-8"))
     return ApiResponse(status, parsed, response_headers, raw)
 
@@ -1672,8 +1672,15 @@ class MailerAndHttpEdgeTests(ServerTestCase):
         self.assertEqual(registered.body["user"]["email"], "smtp-live@example.com")
 
     def test_http_error_shapes(self) -> None:
+        # Landing page -> 200 HTML with strict CSP (no scripts allowed).
+        landing = http_request(self.harness.base_url, "GET", "/")
+        self.assertEqual(landing.status, 200)
+        self.assertIn("text/html", landing.headers.get("content-type", ""))
+        self.assertIn("诺眠 Nomi", landing.raw.decode("utf-8"))
+        self.assertNotIn("script-src", landing.headers.get("content-security-policy", ""))
+
         # Unknown routes -> 404 JSON.
-        for method, path in [("GET", "/api/v1/unknown"), ("GET", "/"), ("GET", "/api/v1/health/"), ("POST", "/api/v1/nope")]:
+        for method, path in [("GET", "/api/v1/unknown"), ("POST", "/"), ("GET", "/api/v1/health/"), ("POST", "/api/v1/nope")]:
             with self.subTest(method=method, path=path):
                 r = self.api(method, path)
                 self.assert_error(r, 404, "not_found")
