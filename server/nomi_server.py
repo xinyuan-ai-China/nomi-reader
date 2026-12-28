@@ -1111,7 +1111,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
 
-    def _send_html(self, status: int, html: str) -> None:
+    def _send_html(self, status: int, html: str, csp: str | None = None) -> None:
         body = html.encode("utf-8")
         self.close_connection = True
         self.send_response(status)
@@ -1120,9 +1120,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self._send_security_headers()
-        self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        if csp is None:
+            csp = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                   "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("Connection", "close")
         self.end_headers()
         if getattr(self, "command", None) == "HEAD":
@@ -1164,6 +1165,17 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             path = ""
             query = {}
+        if method in ("GET", "HEAD") and path in ("/", "/index.html"):
+            if not self.server.rate_allow(f"landing:{self._client_ip()}", 120, 60.0):
+                self._send_json(429, {"ok": False, "code": "rate_limited", "error": "请求过于频繁，请稍后再试"}, {"Retry-After": "60"})
+                return
+            self._send_html(
+                200,
+                LANDING_HTML,
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+            return
         if method == "GET" and (path == "/admin" or path == "/admin/"):
             self._send_html(200, ADMIN_HTML)
             return
@@ -2028,6 +2040,172 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(401, "unauthorized", "登录已失效，请重新登录") from None
         return 200, {"ok": True, "updatedAt": now}
 
+
+
+LANDING_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="诺眠 Nomi：本地优先的安卓听书、阅读与音乐伴侣。离线神经网络语音、歌词同步、AI 识谱与音乐、可选邮箱账号云同步。">
+<meta name="theme-color" content="#0b1020">
+<title>诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</title>
+<style>
+:root{--bg:#0b1020;--card:rgba(255,255,255,.065);--card2:rgba(255,255,255,.035);--line:rgba(255,255,255,.12);--text:#f4f6fb;--sub:#a9b3c9;--muted:#7d88a1;--brand:#7c9cff;--brand2:#68d6c4;--gold:#e8c47a;--gold-bg:rgba(232,196,122,.12)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(1100px 620px at 78% -8%,rgba(124,156,255,.22),transparent 60%),radial-gradient(900px 520px at 0% 18%,rgba(104,214,196,.13),transparent 55%),var(--bg);color:var(--text);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1100px;margin:0 auto;padding:0 22px}
+header{padding:20px 0;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;letter-spacing:.5px}
+.logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(145deg,#7c9cff,#68d6c4);color:#0b1020;font-size:18px;font-weight:900}
+.nav{display:flex;align-items:center;gap:18px;color:var(--sub);font-size:13.5px}
+.nav a:hover{color:var(--text)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:999px;padding:11px 20px;font-weight:700;font-size:14px;border:1px solid transparent;transition:transform .15s ease,opacity .15s ease}
+.btn:hover{transform:translateY(-1px);opacity:.92}
+.btn-primary{background:linear-gradient(135deg,#7c9cff,#68d6c4);color:#0b1020;box-shadow:0 10px 30px rgba(104,214,196,.18)}
+.btn-ghost{background:var(--card);border-color:var(--line);color:var(--text)}
+.btn-gold{background:linear-gradient(135deg,#f2d79f,#d9aa55);color:#231a08}
+.hero{padding:66px 0 50px;display:grid;grid-template-columns:1.15fr .85fr;gap:42px;align-items:center}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--brand2);background:rgba(104,214,196,.1);border:1px solid rgba(104,214,196,.25);padding:5px 12px;border-radius:999px;margin-bottom:18px}
+h1{font-size:clamp(34px,5vw,54px);line-height:1.15;margin:0 0 18px;letter-spacing:-.5px}
+h1 span{background:linear-gradient(100deg,#8aa7ff,#7ee1cf);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:17px;color:var(--sub);max-width:610px;margin:0 0 28px}
+.actions{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.meta{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:12.5px}
+.meta b{color:var(--sub);font-weight:600}
+.mock{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.035));border:1px solid var(--line);border-radius:26px;padding:18px;box-shadow:0 30px 80px rgba(0,0,0,.35);backdrop-filter:blur(10px)}
+.screen{background:#0e1428;border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:18px;min-height:330px;display:flex;flex-direction:column;justify-content:space-between}
+.screen .top{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px}
+.cover{width:74px;height:100px;border-radius:12px;background:linear-gradient(150deg,#4657a8,#273362 55%,#68a9b0);margin:22px auto 14px;box-shadow:0 12px 30px rgba(0,0,0,.35);display:grid;place-items:center;font-size:26px}
+.song{text-align:center}.song b{font-size:15px}.song p{margin:2px 0 0;color:var(--muted);font-size:11.5px}
+.lyric{text-align:center;color:var(--sub);font-size:12px;line-height:1.9;margin:15px 0}
+.lyric .on{color:var(--brand2);font-weight:700}
+.bar{height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.bar i{display:block;width:58%;height:100%;background:linear-gradient(90deg,#7c9cff,#68d6c4)}
+.controls{display:flex;justify-content:center;align-items:center;gap:18px;margin-top:12px;color:var(--sub);font-size:17px}
+.play{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#7c9cff,#68d6c4);color:#0b1020;display:grid;place-items:center;font-size:14px}
+.section{padding:52px 0}
+.section-title{font-size:clamp(24px,3.4vw,34px);margin:0 0 8px;letter-spacing:-.2px}
+.section-sub{color:var(--sub);margin:0 0 28px;max-width:720px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;backdrop-filter:blur(8px)}
+.card .ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:rgba(124,156,255,.14);border:1px solid rgba(124,156,255,.25);font-size:18px;margin-bottom:12px}
+.card h3{margin:0 0 6px;font-size:16px}.card p{margin:0;color:var(--sub);font-size:13.5px;line-height:1.75}
+.pro{background:linear-gradient(140deg,rgba(232,196,122,.12),rgba(255,255,255,.04));border:1px solid rgba(232,196,122,.32);border-radius:22px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:center}
+.pro h2{margin:0 0 10px;font-size:25px;color:var(--gold)}
+.pro p{margin:0 0 16px;color:var(--sub)}
+.pro ul{margin:0;padding:0;list-style:none;display:grid;gap:9px}
+.pro li{position:relative;padding-left:24px;color:var(--sub);font-size:14px}
+.pro li:before{content:"✦";position:absolute;left:0;top:0;color:var(--gold)}
+.price{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.pill{border:1px solid rgba(232,196,122,.35);background:var(--gold-bg);color:var(--gold);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700}
+.note{background:var(--card2);border:1px solid var(--line);border-radius:18px;padding:22px;color:var(--sub);font-size:13.5px}
+.note b{color:var(--text)}
+.note code{background:rgba(255,255,255,.08);border-radius:5px;padding:1px 6px;font-size:12px;color:var(--brand2)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;color:var(--muted);font-size:12.5px}
+.foot{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.foot a{color:var(--sub);margin-right:14px}.foot a:hover{color:var(--text)}
+@media (max-width:860px){.hero{grid-template-columns:1fr;padding-top:34px}.mock{max-width:420px;margin:0 auto;width:100%}.grid{grid-template-columns:1fr 1fr}.pro{grid-template-columns:1fr}.nav .hide-m{display:none}}
+@media (max-width:560px){.grid,.two{grid-template-columns:1fr}.hero{padding-top:24px}header{padding:14px 0}.btn{padding:10px 15px}.section{padding:38px 0}.card{padding:17px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <a class="brand" href="/"><span class="logo">眠</span><span>诺眠 <small style="font-weight:500;color:var(--muted);font-size:12px">Nomi</small></span></a>
+  <nav class="nav">
+    <a class="hide-m" href="#features">功能</a>
+    <a class="hide-m" href="#pro">NOMI PRO</a>
+    <a class="hide-m" href="#privacy">隐私</a>
+    <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载安卓版</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <div>
+    <div class="eyebrow">本地优先 · 隐私友好 · 开源 AGPL-3.0</div>
+    <h1>把阅读、听书与音乐，<br><span>安静地留在你的设备里。</span></h1>
+    <p class="lead">诺眠 Nomi 是一款为安卓打造的本地优先听书与阅读伴侣：离线神经网络语音、沉浸式朗读、歌词同步、AI 识谱与音乐，以及可选的邮箱账号云同步。不登录也能完整使用本地功能。</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载 v1.0.0 安卓版</a>
+      <a class="btn btn-ghost" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">查看源码 · AGPL-3.0</a>
+    </div>
+    <div class="meta">
+      <span><b>离线优先</b> 书籍与进度默认仅存本机</span>
+      <span><b>邮箱验证码</b> 可选账号与云同步</span>
+      <span><b>官方服务</b> HTTPS 加密连接</span>
+    </div>
+  </div>
+  <div class="mock" aria-hidden="true">
+    <div class="screen">
+      <div class="top"><span>诺眠 Nomi</span><span>朗读 · 音乐</span></div>
+      <div>
+        <div class="cover">🎧</div>
+        <div class="song"><b>夜色温柔，声音也在身边</b><p>离线朗读 · 同步歌词 · 专注陪伴</p></div>
+        <div class="lyric"><div>翻开一本书，让文字变成声音</div><div class="on">在忙碌的一天之后，慢慢听一会儿</div><div>书架、进度与书签，留在本机</div></div>
+      </div>
+      <div>
+        <div class="bar"><i></i></div>
+        <div class="controls"><span>⏮</span><span class="play">▶</span><span>⏭</span><span style="font-size:12px">1.0×</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <h2 class="section-title">为长时间阅读与聆听而设计</h2>
+  <p class="section-sub">从书籍解析到离线朗读，从歌词同步到 AI 音乐，核心体验尽量在本机完成，减少对网络的依赖。</p>
+  <div class="grid">
+    <div class="card"><div class="ico">📚</div><h3>本地优先的书架</h3><p>书籍解析、阅读进度、书签、浏览记录与偏好默认保存在本机；不登录也能使用全部本地功能，数据由你自己掌控。</p></div>
+    <div class="card"><div class="ico">🎙️</div><h3>离线神经网络语音</h3><p>内置离线中文语音模型与多种音色，无系统 TTS 也能朗读；支持语速、音调调节、声音保护与音量平衡。</p></div>
+    <div class="card"><div class="ico">📖</div><h3>沉浸式朗读与阅读</h3><p>朗读 / 音乐双页左右滑动，文字与歌词区可滚动、点击全屏；支持歌词删除、偏移记忆与联网歌词匹配。</p></div>
+    <div class="card"><div class="ico">🎵</div><h3>本地音乐与 AI 音乐</h3><p>读取本地音乐元数据、封面与歌词，支持 AI 识谱（简谱 / 五线谱）、AI 创作歌曲与哄睡音乐。</p></div>
+    <div class="card"><div class="ico">🌍</div><h3>发现免费内容来源</h3><p>接入古腾堡 OPDS、维基文库、Openverse、维基共享资源等公开来源，并在页面标注来源与授权。</p></div>
+    <div class="card"><div class="ico">☁️</div><h3>可选账号与云同步</h3><p>使用官方账号服务，仅邮箱验证码登录 / 自动注册，无需密码；可同步书籍进度、书签、浏览记录与阅读偏好，也支持 WebDAV / 自定义 HTTP 备份。</p></div>
+  </div>
+</section>
+
+<section class="section" id="pro">
+  <div class="pro">
+    <div>
+      <h2>NOMI PRO</h2>
+      <p>赞助支持诺眠持续更新，同时解锁更完整的云端与声音体验。所有本地阅读与听书基础功能始终免费。</p>
+      <div class="price"><span class="pill">¥60 / 年</span><span class="pill">¥6.6 / 月</span></div>
+    </div>
+    <ul>
+      <li>感谢资助与持续更新支持</li>
+      <li>账号云端同步：进度 / 书签 / 历史 / 偏好</li>
+      <li>解锁 WebDAV / 自定义 HTTP 三方云盘接口</li>
+      <li>诺眠专属 TTS 大师声线：云深 / 景行 / 清风 / 墨言</li>
+      <li>在应用内「赞助支持」查看微信赞赏码与开通方式</li>
+    </ul>
+  </div>
+</section>
+
+<section class="section" id="privacy">
+  <h2 class="section-title">隐私与安全</h2>
+  <p class="section-sub">诺眠坚持本地优先：能留在设备里的，尽量不上传；需要网络的功能，也会明确告知并尽量使用加密连接。</p>
+  <div class="two">
+    <div class="note"><b>默认本地处理</b><br>书籍、音乐文件、朗读缓存与阅读设置默认保存在手机本机；不登录、不开启云同步时，不会向账号服务上传阅读数据。</div>
+    <div class="note"><b>官方账号服务固定为 HTTPS</b><br>App 内置官方账号服务地址 <code>https://nomi-reader.duckdns.org</code>，用户无需填写网址，登录令牌不会被重定向到第三方服务器；登录 / 注册仅使用邮箱验证码。</div>
+    <div class="note"><b>不保存密码</b><br>客户端只保存登录令牌与公开资料，不保存密码；验证码通过邮件发送并设有有效期、错误次数与每日发送额度。</div>
+    <div class="note"><b>开源可审计</b><br>项目以 AGPL-3.0 开源，欢迎自行审阅源码、部署服务端或反馈问题。本应用为工具软件，第三方内容版权归原作者所有。</div>
+  </div>
+</section>
+
+<footer>
+  <div class="foot">
+    <div>© 2026 诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</div>
+    <div>
+      <a href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+      <a href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载安卓版</a>
+    </div>
+  </div>
+</footer>
+</div>
+</body>
+</html>"""
 
 
 ADMIN_HTML = r"""<!DOCTYPE html>
