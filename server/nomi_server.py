@@ -2226,7 +2226,7 @@ details:hover{border-color:var(--line2)}
 
 <section class="hero">
   <div>
-    <div class="eyebrow"><i></i> v1.0.0 正式发布 · 本地优先 · 开源客户端</div>
+    <div class="eyebrow"><i></i> v1.0.1 正式发布 · 本地优先 · 开源客户端</div>
     <h1>把一整本书，<br><span>轻轻读进梦里。</span></h1>
     <p class="lead">诺眠 Nomi 是一款为安卓打造的本地优先听书、阅读与音乐伴侣：离线神经网络语音、沉浸式朗读、歌词同步、AI 识谱与音乐，以及可选的邮箱账号云同步。不登录也能使用本地阅读与听书功能。</p>
     <div class="actions">
