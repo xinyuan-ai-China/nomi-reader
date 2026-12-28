@@ -58,7 +58,7 @@ public final class AccountStore {
      * Official Nomi account + cloud sync service. The client is locked to this server so users never
      * need to enter an address and session tokens can never be redirected to a third-party server.
      */
-    public static final String DEFAULT_SERVER_URL = "http://34.55.249.222";
+    public static final String DEFAULT_SERVER_URL = "https://nomi-reader.duckdns.org";
 
     /** Unified message shown whenever the server rejects the cached session (HTTP 401). */
     public static final String MSG_SESSION_EXPIRED = "登录已失效，请重新登录";
