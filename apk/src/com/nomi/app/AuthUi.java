@@ -25,8 +25,6 @@ public final class AuthUi {
 
     public static void show(final Activity a, final Done done) {
         final LinearLayout box = Ui.col(a);
-        final EditText eServer = Ui.edit(a, "账号服务地址（由运营方提供，如 https://nomi.example.com）", AccountStore.serverUrl(a), false);
-        box.addView(Ui.formField(a, "账号服务地址", eServer));
         box.addView(Ui.tv(a, "邮箱验证码登录 / 注册", 14, Ui.TEXT, true));
         box.addView(Ui.spacer(a, 8));
         final EditText eEmail = Ui.edit(a, "邮箱", "", false);
@@ -39,33 +37,15 @@ public final class AuthUi {
         box.addView(Ui.formField(a, "验证码", eCode), clp);
         final EditText eNick = Ui.edit(a, "昵称（首次验证码登录自动注册时可选）", "", false);
         box.addView(Ui.formField(a, "昵称（可选）", eNick));
-        final TextView status = Ui.tv(a, "输入邮箱获取 6 位验证码：已注册邮箱直接登录，未注册邮箱验证通过后自动注册。若收件箱未收到，请检查垃圾邮件 / 广告邮件 / 订阅邮件文件夹。", 11, Ui.TEXT3, false);
+        final TextView status = Ui.tv(a, "使用诺眠官方账号服务。输入邮箱获取 6 位验证码：已注册邮箱直接登录，未注册邮箱验证通过后自动注册。若收件箱未收到，请检查垃圾邮件 / 广告邮件 / 订阅邮件文件夹。", 11, Ui.TEXT3, false);
         status.setLineSpacing(Ui.dp(a, 2), 1.3f);
         box.addView(status);
         box.addView(Ui.spacer(a, 8));
         final Dialog[] holder = new Dialog[1];
         final Handler cooldownHandler = new Handler(Looper.getMainLooper());
-        final Runnable applyServer = new Runnable() {
-            @Override
-            public void run() {
-                String s = eServer.getText().toString().trim();
-                if (s.length() > 0) {
-                    try {
-                        AccountStore.setServerUrl(a, s);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        };
         sendCode.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                final String srv = eServer.getText().toString().trim();
-                if (srv.length() == 0 && AccountStore.serverUrl(a).length() == 0) {
-                    status.setText("请先填写运营方提供的账号服务地址");
-                    return;
-                }
-                applyServer.run();
                 final String email = eEmail.getText().toString().trim();
                 if (email.length() == 0 || !looksLikeEmail(email)) {
                     status.setText("请先填写正确的邮箱地址，例如 name@example.com");
@@ -107,12 +87,6 @@ public final class AuthUi {
         go.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                final String srv = eServer.getText().toString().trim();
-                if (srv.length() == 0 && AccountStore.serverUrl(a).length() == 0) {
-                    status.setText("请先填写运营方提供的账号服务地址");
-                    return;
-                }
-                applyServer.run();
                 final String email = eEmail.getText().toString().trim();
                 final String code = eCode.getText().toString().trim();
                 final String nick = eNick.getText().toString().trim();

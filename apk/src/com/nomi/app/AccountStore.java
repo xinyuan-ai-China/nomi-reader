@@ -54,6 +54,12 @@ public final class AccountStore {
     /** Passwordless email-code login / auto-register. */
     public static final String PURPOSE_LOGIN = "login";
 
+    /**
+     * Official Nomi account + cloud sync service. The client is locked to this server so users never
+     * need to enter an address and session tokens can never be redirected to a third-party server.
+     */
+    public static final String DEFAULT_SERVER_URL = "http://34.55.249.222";
+
     /** Unified message shown whenever the server rejects the cached session (HTTP 401). */
     public static final String MSG_SESSION_EXPIRED = "登录已失效，请重新登录";
 
@@ -169,10 +175,9 @@ public final class AccountStore {
         return out;
     }
 
-    /** Normalized account server base URL (empty when not configured yet). */
+    /** Official account server base URL. Always fixed; legacy custom addresses are ignored. */
     public static synchronized String serverUrl(Context c) {
-        String u = sp(c).getString(KEY_SERVER, "");
-        return u == null ? "" : u.trim();
+        return DEFAULT_SERVER_URL;
     }
 
     /**
@@ -214,21 +219,11 @@ public final class AccountStore {
     }
 
     /**
-     * Persists the normalized account server URL. Changing to a different server drops any cached
-     * session so a token is never sent to a server it was not issued by.
-     *
-     * @throws IllegalArgumentException when the address is invalid (nothing is saved)
+     * Kept for source compatibility. The account server is fixed to {@link #DEFAULT_SERVER_URL};
+     * any custom value is ignored and never replaces the official endpoint.
      */
     public static synchronized void setServerUrl(Context c, String raw) {
-        String u = normalizeServerUrl(raw);
-        SharedPreferences p = sp(c);
-        String old = p.getString(KEY_SERVER, "");
-        boolean changed = old == null || !u.equals(old.trim());
-        SharedPreferences.Editor e = p.edit().putString(KEY_SERVER, u);
-        if (changed) {
-            e.remove(KEY_TOKEN).remove(KEY_USER);
-        }
-        e.apply();
+        sp(c).edit().putString(KEY_SERVER, DEFAULT_SERVER_URL).apply();
     }
 
     /** Current session token (empty when logged out). For SyncClient's account transport. */

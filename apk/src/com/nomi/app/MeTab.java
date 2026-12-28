@@ -1047,60 +1047,6 @@ public final class MeTab {
         return true;
     }
 
-    /** Adds the account server address field (with a "保存" button) at the top of an account sheet. */
-    private static EditText serverField(final Activity a, LinearLayout box, String initial) {
-        box.addView(Ui.label(a, "账号服务地址"));
-        LinearLayout row = Ui.row(a);
-        final EditText eServer = Ui.edit(a, "https://你的账号服务地址", initial == null ? "" : initial, false);
-        eServer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        row.addView(eServer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView save = Ui.ghostBtn(a, "保存");
-        save.setTextSize(13);
-        save.setPadding(Ui.dp(a, 12), Ui.dp(a, 11), Ui.dp(a, 12), Ui.dp(a, 11));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.leftMargin = Ui.dp(a, 8);
-        save.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (persistServer(a, eServer)) {
-                    Ui.toast(a, "账号服务地址已保存");
-                }
-            }
-        });
-        row.addView(save, slp);
-        box.addView(row, Ui.lpMatchWrap());
-        TextView hint = Ui.tv(a, "填写你自行部署的诺眠账号服务地址（本地调试可用 http://10.0.2.2:8787），保存后用于登录、注册与账号云同步。", 11, Ui.MUTED, false);
-        hint.setLineSpacing(Ui.dp(a, 2), 1.3f);
-        hint.setPadding(Ui.dp(a, 2), Ui.dp(a, 6), Ui.dp(a, 2), Ui.dp(a, 12));
-        box.addView(hint, Ui.lpMatchWrap());
-        return eServer;
-    }
-
-    private static boolean persistServer(Activity a, EditText eServer) {
-        try {
-            AccountStore.setServerUrl(a, eServer.getText().toString());
-            String norm = AccountStore.serverUrl(a);
-            if (!norm.equals(eServer.getText().toString())) {
-                eServer.setText(norm);
-                eServer.setSelection(eServer.getText().length());
-            }
-            return true;
-        } catch (IllegalArgumentException ex) {
-            Ui.toast(a, ex.getMessage() == null ? "账号服务地址无效" : ex.getMessage());
-            return false;
-        }
-    }
-
-    private static void persistServerQuietly(Activity a, EditText eServer) {
-        try {
-            String raw = eServer.getText().toString();
-            if (raw.trim().length() > 0) {
-                AccountStore.setServerUrl(a, raw);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     // ================================================================== account card
 
     private static LinearLayout buildAccountCard(final Activity a, final Host host, final AccountStore.Profile p) {
@@ -1235,7 +1181,7 @@ public final class MeTab {
                 }
             });
             acc.addView(loginBtn, llp);
-            TextView accNote = Ui.tv(a, "账号服务地址由运营方提供；仅使用邮箱验证码登录 / 注册，不再提供密码或免验证码登录。", 10.5f, Ui.MUTED, false);
+            TextView accNote = Ui.tv(a, "账号服务由诺眠官方提供；仅使用邮箱验证码登录 / 注册，不再提供密码或免验证码登录。", 10.5f, Ui.MUTED, false);
             accNote.setPadding(0, Ui.dp(a, 6), 0, 0);
             acc.addView(accNote, Ui.lpMatchWrap());
         }
@@ -1331,7 +1277,6 @@ public final class MeTab {
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
 
-        final EditText eServer = serverField(a, box, serverOverride != null ? serverOverride : AccountStore.serverUrl(a));
         TextView intro = Ui.tv(a, "输入注册邮箱并获取验证码，验证通过后即可设置新密码。重置成功后需要重新登录。", 12, Ui.MUTED, false);
         intro.setLineSpacing(Ui.dp(a, 2), 1.35f);
         intro.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
@@ -1360,9 +1305,6 @@ public final class MeTab {
             public void onClick(View v) {
                 final String mail = eMail.getText().toString().trim();
                 if (!validateEmailForUi(a, mail)) {
-                    return;
-                }
-                if (!persistServer(a, eServer)) {
                     return;
                 }
                 cb.setBusy(true);
@@ -1411,12 +1353,8 @@ public final class MeTab {
                     Ui.toast(a, "两次输入的新密码不一致");
                     return;
                 }
-                if (!persistServer(a, eServer)) {
-                    return;
-                }
                 setBusy(go, true, "重置中…", "重置密码");
                 final Context app = a.getApplicationContext();
-                final String serverText = eServer.getText().toString();
                 runBg(a, new BgTask<Boolean>() {
                     @Override
                     public Boolean run() throws Exception {
@@ -1433,7 +1371,7 @@ public final class MeTab {
                         }
                         dismissQuietly(holder[0]);
                         Ui.toast(a, "密码已重置，请使用新密码登录");
-                        showAuth(a, host, false, holder[0], serverText, mail, "密码已重置，请使用新密码登录。");
+                        showAuth(a, host, false, holder[0], null, mail, "密码已重置，请使用新密码登录。");
                     }
                 });
             }
@@ -1560,8 +1498,7 @@ public final class MeTab {
         TextView who = Ui.tv(a, "当前账号：" + displayName(p) + " · " + email, 12, Ui.MUTED, false);
         who.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 4));
         box.addView(who, Ui.lpMatchWrap());
-        String srv = AccountStore.serverUrl(a);
-        TextView sv = Ui.tv(a, "账号服务：" + (srv.length() > 0 ? srv : "未填写"), 11, Ui.FAINT, false);
+        TextView sv = Ui.tv(a, "账号服务：诺眠官方", 11, Ui.FAINT, false);
         sv.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 12));
         box.addView(sv, Ui.lpMatchWrap());
 
@@ -2187,26 +2124,25 @@ public final class MeTab {
         accBox.setBackground(Ui.bgStroke(Ui.SURFACE2, 16, Ui.STROKE, 1, a));
         accBox.setPadding(Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12));
         final AccountStore.Profile ap = AccountStore.current(a);
-        final String srvUrl = AccountStore.serverUrl(a);
-        if (ap.loggedIn && srvUrl.length() > 0) {
+        if (ap.loggedIn) {
             accBox.addView(Ui.tv(a, "已登录账号：" + displayName(ap) + "（" + (ap.email == null || ap.email.length() == 0 ? "未缓存邮箱" : ap.email) + "）", 13, Ui.TEXT, true), Ui.lpMatchWrap());
-            TextView st = Ui.tv(a, "账号服务：" + srvUrl, 12, Ui.ACCENT2, false);
+            TextView st = Ui.tv(a, "账号服务：诺眠官方", 12, Ui.ACCENT2, false);
             st.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 6));
             accBox.addView(st, Ui.lpMatchWrap());
             TextView ex = Ui.tv(a, "开启后，书籍阅读进度、书签、浏览记录与阅读偏好（JSON）会同步到该账号服务；登录令牌仅用于访问此服务。", 11, Ui.MUTED, false);
             ex.setLineSpacing(Ui.dp(a, 2), 1.3f);
             accBox.addView(ex, Ui.lpMatchWrap());
         } else if (ap.loggedIn) {
-            TextView st = Ui.tv(a, "请先在「我的」填写账号服务地址并重新登录", 13, Ui.ACCENT, true);
+            TextView st = Ui.tv(a, "请先登录账号", 13, Ui.ACCENT, true);
             accBox.addView(st, Ui.lpMatchWrap());
-            TextView ex = Ui.tv(a, "当前登录缺少账号服务地址，无法进行账号云同步。", 11, Ui.MUTED, false);
+            TextView ex = Ui.tv(a, "登录后即可开启账号云同步。", 11, Ui.MUTED, false);
             ex.setLineSpacing(Ui.dp(a, 2), 1.3f);
             ex.setPadding(0, Ui.dp(a, 4), 0, 0);
             accBox.addView(ex, Ui.lpMatchWrap());
         } else {
             TextView st = Ui.tv(a, "请先在「我的」登录账号", 13, Ui.ACCENT, true);
             accBox.addView(st, Ui.lpMatchWrap());
-            TextView ex = Ui.tv(a, "登录并填写账号服务地址后，即可把书籍进度、书签、浏览记录与阅读偏好同步到账号云端；不登录也可以继续使用 WebDAV 或自定义 HTTP。", 11, Ui.MUTED, false);
+            TextView ex = Ui.tv(a, "登录后即可把书籍进度、书签、浏览记录与阅读偏好同步到账号云端；不登录也可以继续使用 WebDAV 或自定义 HTTP。", 11, Ui.MUTED, false);
             ex.setLineSpacing(Ui.dp(a, 2), 1.3f);
             ex.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 8));
             accBox.addView(ex, Ui.lpMatchWrap());
@@ -2346,10 +2282,6 @@ public final class MeTab {
                 if ("account".equals(type)) {
                     if (!AccountStore.current(a).loggedIn) {
                         Ui.toast(a, "请先在「我的」登录账号");
-                        return;
-                    }
-                    if (AccountStore.serverUrl(a).length() == 0) {
-                        Ui.toast(a, "请先填写账号服务地址并登录账号");
                         return;
                     }
                 }
