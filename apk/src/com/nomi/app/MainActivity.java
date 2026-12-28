@@ -332,7 +332,11 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (tab != which) {
+                    if (which == TAB_DISCOVER) {
+                        if (tab != TAB_DISCOVER) {
+                            openDiscover();
+                        }
+                    } else if (tab != which) {
                         switchTab(which);
                     }
                 }
@@ -370,8 +374,29 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         }
     }
 
+    /** 发现功能仅对已登录用户开放；游客点击时先引导登录。 */
+    private void openDiscover() {
+        if (AccountStore.isLoggedIn(this)) {
+            switchTab(TAB_DISCOVER);
+            return;
+        }
+        Ui.toast(this, "登录后即可使用发现功能");
+        AuthUi.show(this, new AuthUi.Done() {
+            @Override
+            public void onLoggedIn(AccountStore.Profile p) {
+                if (!isFinishing()) {
+                    switchTab(TAB_DISCOVER);
+                }
+            }
+        });
+    }
+
     private void switchTab(int t) {
         tab = Math.max(0, Math.min(3, t));
+        if (tab == TAB_DISCOVER && !AccountStore.isLoggedIn(this)) {
+            tab = TAB_ME;
+            Ui.toast(this, "登录后即可使用发现功能");
+        }
         closeSheets();
         container.removeAllViews();
         if (tab == TAB_ASSETS) {
@@ -1182,7 +1207,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         go.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                switchTab(TAB_DISCOVER);
+                openDiscover();
             }
         });
         btns.addView(imp);

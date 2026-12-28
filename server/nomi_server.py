@@ -2118,7 +2118,7 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;colo
     <a class="hide-m" href="#features">功能</a>
     <a class="hide-m" href="#pro">NOMI PRO</a>
     <a class="hide-m" href="#privacy">隐私</a>
-    <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载安卓版</a>
+    <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
   </nav>
 </header>
 
@@ -2128,7 +2128,7 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;colo
     <h1>把阅读、听书与音乐，<br><span>安静地留在你的设备里。</span></h1>
     <p class="lead">诺眠 Nomi 是一款为安卓打造的本地优先听书与阅读伴侣：离线神经网络语音、沉浸式朗读、歌词同步、AI 识谱与音乐，以及可选的邮箱账号云同步。不登录也能完整使用本地功能。</p>
     <div class="actions">
-      <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载 v1.0.0 安卓版</a>
+      <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
       <a class="btn btn-ghost" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">查看源码 · AGPL-3.0</a>
     </div>
     <div class="meta">
@@ -2199,7 +2199,7 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;colo
     <div>© 2026 诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</div>
     <div>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
-      <a href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest" target="_blank" rel="noopener noreferrer">下载安卓版</a>
+      <a href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
     </div>
   </div>
 </footer>

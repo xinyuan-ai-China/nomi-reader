@@ -1161,7 +1161,7 @@ public final class MeTab {
             clp.leftMargin = Ui.dp(a, 14);
             col.setLayoutParams(clp);
             col.addView(Ui.serif(a, "未登录", 20, Ui.TEXT, true));
-            col.addView(Ui.tv(a, "使用邮箱验证码登录 / 注册（首次验证通过自动创建账号），登录后可开启账号云同步；不登录也能正常使用。", 12, Ui.TEXT_SOFT, false));
+            col.addView(Ui.tv(a, "使用邮箱验证码登录 / 注册（首次验证通过自动创建账号），登录后可开启账号云同步并使用发现功能；不登录也能使用本地阅读与听书。", 12, Ui.TEXT_SOFT, false));
             top.addView(col);
             acc.addView(top);
             TextView loginBtn = Ui.primaryBtn(a, "登录 / 注册");
