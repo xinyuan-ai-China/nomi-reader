@@ -71,7 +71,7 @@ public class LoginActivity extends Activity {
 
     private void showProviderUnavailable(final String name) {
         LinearLayout box = Ui.col(this);
-        TextView t = Ui.tv(this, name + "需要接入对应的登录服务商。当前版本内置的是用户可自行部署的邮箱账号服务：登录后可在多台设备同步书签、进度与设置；不登录也能完整使用全部本地功能。", 13, Ui.TEXT2, false);
+        TextView t = Ui.tv(this, name + "需要接入对应的登录服务商。当前版本使用诺眠官方邮箱账号服务：登录后可在多台设备同步书签、进度与设置，并使用发现功能；不登录也能使用本地阅读、听书与音乐功能。", 13, Ui.TEXT2, false);
         t.setLineSpacing(Ui.dp(this, 3), 1.5f);
         box.addView(t);
         box.addView(Ui.spacer(this, 14));
@@ -97,34 +97,51 @@ public class LoginActivity extends Activity {
         root.setPadding(Ui.dp(this, 28), 0, Ui.dp(this, 28), Ui.dp(this, 24));
 
         LinearLayout hero = Ui.col(this);
-        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(hero, hlp);
+
+        FrameLayout logoWrap = new FrameLayout(this);
+        logoWrap.setBackground(Ui.bgStroke(Ui.alpha(Ui.BRAND, 0.12f), 30, Ui.alpha(Ui.BRAND, 0.28f), 1, this));
+        logoWrap.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        LinearLayout.LayoutParams lwlp = new LinearLayout.LayoutParams(Ui.dp(this, 112), Ui.dp(this, 112));
+        lwlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hero.addView(logoWrap, lwlp);
 
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_launcher);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setContentDescription("诺眠应用图标");
-        hero.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 92), Ui.dp(this, 92)));
+        logoWrap.addView(logo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        TextView name = Ui.tv(this, "诺眠", 26, Ui.TEXT, true);
+        TextView name = Ui.tv(this, "诺眠", 28, Ui.TEXT, true);
         name.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams nlp = Ui.lpWrap();
-        nlp.topMargin = Ui.dp(this, 16);
+        nlp.topMargin = Ui.dp(this, 18);
         hero.addView(name, nlp);
 
-        TextView latin = Ui.tv(this, "NOMI", 10, Ui.TEXT3, false);
-        latin.setLetterSpacing(0.4f);
+        TextView latin = Ui.tv(this, "N O M I", 10, Ui.TEXT3, false);
+        latin.setLetterSpacing(0.2f);
         latin.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams llp = Ui.lpWrap();
-        llp.topMargin = Ui.dp(this, 4);
+        llp.topMargin = Ui.dp(this, 2);
         hero.addView(latin, llp);
 
-        TextView slogan = Ui.tv(this, "把一整本书，轻轻读进梦里", 13.5f, Ui.TEXT2, false);
+        TextView slogan = Ui.tv(this, "把一整本书，轻轻读进梦里", 14, Ui.TEXT2, false);
         slogan.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams slp = Ui.lpWrap();
         slp.topMargin = Ui.dp(this, 16);
         hero.addView(slogan, slp);
+
+        LinearLayout chips = Ui.row(this);
+        chips.setGravity(Gravity.CENTER);
+        chips.addView(loginChip("本地优先"));
+        chips.addView(loginChip("离线朗读"));
+        chips.addView(loginChip("可选云同步"));
+        LinearLayout.LayoutParams chlp = Ui.lpWrap();
+        chlp.topMargin = Ui.dp(this, 20);
+        hero.addView(chips, chlp);
 
         TextView phone = Ui.primaryBtn(this, "邮箱验证码登录 / 注册");
         phone.setOnClickListener(new View.OnClickListener() {
@@ -138,7 +155,9 @@ public class LoginActivity extends Activity {
                 });
             }
         });
-        root.addView(phone, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 50)));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
+        plp.topMargin = Ui.dp(this, 14);
+        root.addView(phone, plp);
 
         TextView wechat = Ui.ghostBtn(this, "先随便听听（游客，无需登录）");
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 50));
@@ -150,18 +169,6 @@ public class LoginActivity extends Activity {
             }
         });
         root.addView(wechat, wlp);
-
-        TextView guest = Ui.textBtn(this, "先随便听听", Ui.TEXT2);
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        glp.gravity = Gravity.CENTER_HORIZONTAL;
-        glp.topMargin = Ui.dp(this, 6);
-        guest.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                enterMain();
-            }
-        });
-        root.addView(guest, glp);
 
         LinearLayout agreeRow = Ui.row(this);
         agreeRow.setGravity(Gravity.CENTER);
@@ -187,8 +194,23 @@ public class LoginActivity extends Activity {
             }
         });
         agreeRow.addView(privacy);
-        root.addView(agreeRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams alpq = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alpq.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(agreeRow, alpq);
         return root;
+    }
+
+    private TextView loginChip(String text) {
+        TextView chip = Ui.tv(this, text, 10.5f, Ui.TEXT2, false);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(Ui.dp(this, 11), Ui.dp(this, 5), Ui.dp(this, 11), Ui.dp(this, 5));
+        chip.setBackground(Ui.bg(Ui.CARD2, 999, this));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Ui.dp(this, 4);
+        lp.rightMargin = Ui.dp(this, 4);
+        chip.setLayoutParams(lp);
+        return chip;
     }
 
     private void showDoc(String title, String body) {
