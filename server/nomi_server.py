@@ -2047,97 +2047,144 @@ LANDING_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="诺眠 Nomi：本地优先的安卓听书、阅读与音乐伴侣。离线神经网络语音、歌词同步、AI 识谱与音乐、可选邮箱账号云同步。">
-<meta name="theme-color" content="#0b1020">
+<meta name="description" content="诺眠 Nomi：本地优先的安卓听书、阅读与音乐伴侣。离线神经网络语音、歌词同步、AI 识谱与音乐，可选邮箱账号云同步。">
+<meta name="theme-color" content="#080b16">
 <title>诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</title>
 <style>
-:root{--bg:#0b1020;--card:rgba(255,255,255,.065);--card2:rgba(255,255,255,.035);--line:rgba(255,255,255,.12);--text:#f4f6fb;--sub:#a9b3c9;--muted:#7d88a1;--brand:#7c9cff;--brand2:#68d6c4;--gold:#e8c47a;--gold-bg:rgba(232,196,122,.12)}
+:root{--bg:#080b16;--bg2:#0d1224;--card:rgba(255,255,255,.06);--card2:rgba(255,255,255,.035);--line:rgba(255,255,255,.11);--line2:rgba(255,255,255,.18);--text:#f6f8fd;--sub:#aab4cb;--muted:#7e89a2;--brand:#7c9cff;--brand2:#68d6c4;--gold:#e9c680;--gold2:#d6a44f;--gold-bg:rgba(233,198,128,.11);--shadow:0 24px 70px rgba(0,0,0,.38)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
-body{margin:0;background:radial-gradient(1100px 620px at 78% -8%,rgba(124,156,255,.22),transparent 60%),radial-gradient(900px 520px at 0% 18%,rgba(104,214,196,.13),transparent 55%),var(--bg);color:var(--text);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:radial-gradient(1100px 640px at 78% -10%,rgba(124,156,255,.24),transparent 62%),radial-gradient(900px 560px at -5% 20%,rgba(104,214,196,.13),transparent 58%),radial-gradient(800px 500px at 55% 105%,rgba(124,156,255,.10),transparent 60%),var(--bg);color:var(--text);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}
-.wrap{max-width:1100px;margin:0 auto;padding:0 22px}
-header{padding:20px 0;display:flex;align-items:center;justify-content:space-between;gap:16px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;letter-spacing:.5px}
-.logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(145deg,#7c9cff,#68d6c4);color:#0b1020;font-size:18px;font-weight:900}
-.nav{display:flex;align-items:center;gap:18px;color:var(--sub);font-size:13.5px}
+.wrap{max-width:1140px;margin:0 auto;padding:0 24px}
+header{padding:22px 0;display:flex;align-items:center;justify-content:space-between;gap:18px}
+.brand{display:flex;align-items:center;gap:11px;font-weight:800;font-size:20px;letter-spacing:.3px}
+.logo{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#8aa7ff,#68d6c4);color:#08101c;font-size:18px;font-weight:900;box-shadow:0 8px 22px rgba(104,214,196,.22)}
+.brand small{font-weight:500;color:var(--muted);font-size:12px;letter-spacing:1px;margin-left:2px}
+.nav{display:flex;align-items:center;gap:22px;color:var(--sub);font-size:13.5px}
 .nav a:hover{color:var(--text)}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:999px;padding:11px 20px;font-weight:700;font-size:14px;border:1px solid transparent;transition:transform .15s ease,opacity .15s ease}
-.btn:hover{transform:translateY(-1px);opacity:.92}
-.btn-primary{background:linear-gradient(135deg,#7c9cff,#68d6c4);color:#0b1020;box-shadow:0 10px 30px rgba(104,214,196,.18)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:999px;padding:12px 22px;font-weight:700;font-size:14px;border:1px solid transparent;transition:transform .18s ease,opacity .18s ease,box-shadow .18s ease;white-space:nowrap}
+.btn:hover{transform:translateY(-1px)}
+.btn-primary{background:linear-gradient(135deg,#8aa7ff,#68d6c4);color:#07101c;box-shadow:0 12px 34px rgba(104,214,196,.20)}
+.btn-primary:hover{box-shadow:0 16px 40px rgba(104,214,196,.28)}
 .btn-ghost{background:var(--card);border-color:var(--line);color:var(--text)}
-.btn-gold{background:linear-gradient(135deg,#f2d79f,#d9aa55);color:#231a08}
-.hero{padding:66px 0 50px;display:grid;grid-template-columns:1.15fr .85fr;gap:42px;align-items:center}
-.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--brand2);background:rgba(104,214,196,.1);border:1px solid rgba(104,214,196,.25);padding:5px 12px;border-radius:999px;margin-bottom:18px}
-h1{font-size:clamp(34px,5vw,54px);line-height:1.15;margin:0 0 18px;letter-spacing:-.5px}
-h1 span{background:linear-gradient(100deg,#8aa7ff,#7ee1cf);-webkit-background-clip:text;background-clip:text;color:transparent}
-.lead{font-size:17px;color:var(--sub);max-width:610px;margin:0 0 28px}
-.actions{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
-.meta{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:12.5px}
+.btn-gold{background:linear-gradient(135deg,#f4dca8,#d6a44f);color:#241a08;box-shadow:0 12px 30px rgba(214,164,79,.20)}
+.btn-lg{padding:14px 28px;font-size:15px}
+.hero{padding:70px 0 58px;display:grid;grid-template-columns:1.12fr .88fr;gap:44px;align-items:center}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--brand2);background:rgba(104,214,196,.09);border:1px solid rgba(104,214,196,.24);padding:6px 13px;border-radius:999px;margin-bottom:20px}
+.eyebrow i{width:6px;height:6px;border-radius:50%;background:var(--brand2);box-shadow:0 0 12px var(--brand2);font-style:normal}
+h1{font-size:clamp(36px,5.2vw,58px);line-height:1.12;margin:0 0 20px;letter-spacing:-1px;font-weight:850}
+h1 span{background:linear-gradient(100deg,#93adff,#7ee1cf);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:17px;color:var(--sub);max-width:610px;margin:0 0 30px}
+.actions{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.meta{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12.5px}
+.meta span{display:inline-flex;align-items:center;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:5px 11px}
 .meta b{color:var(--sub);font-weight:600}
-.mock{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.035));border:1px solid var(--line);border-radius:26px;padding:18px;box-shadow:0 30px 80px rgba(0,0,0,.35);backdrop-filter:blur(10px)}
-.screen{background:#0e1428;border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:18px;min-height:330px;display:flex;flex-direction:column;justify-content:space-between}
-.screen .top{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px}
-.cover{width:74px;height:100px;border-radius:12px;background:linear-gradient(150deg,#4657a8,#273362 55%,#68a9b0);margin:22px auto 14px;box-shadow:0 12px 30px rgba(0,0,0,.35);display:grid;place-items:center;font-size:26px}
-.song{text-align:center}.song b{font-size:15px}.song p{margin:2px 0 0;color:var(--muted);font-size:11.5px}
-.lyric{text-align:center;color:var(--sub);font-size:12px;line-height:1.9;margin:15px 0}
-.lyric .on{color:var(--brand2);font-weight:700}
-.bar{height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.bar i{display:block;width:58%;height:100%;background:linear-gradient(90deg,#7c9cff,#68d6c4)}
-.controls{display:flex;justify-content:center;align-items:center;gap:18px;margin-top:12px;color:var(--sub);font-size:17px}
-.play{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#7c9cff,#68d6c4);color:#0b1020;display:grid;place-items:center;font-size:14px}
-.section{padding:52px 0}
-.section-title{font-size:clamp(24px,3.4vw,34px);margin:0 0 8px;letter-spacing:-.2px}
-.section-sub{color:var(--sub);margin:0 0 28px;max-width:720px}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;backdrop-filter:blur(8px)}
-.card .ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:rgba(124,156,255,.14);border:1px solid rgba(124,156,255,.25);font-size:18px;margin-bottom:12px}
-.card h3{margin:0 0 6px;font-size:16px}.card p{margin:0;color:var(--sub);font-size:13.5px;line-height:1.75}
-.pro{background:linear-gradient(140deg,rgba(232,196,122,.12),rgba(255,255,255,.04));border:1px solid rgba(232,196,122,.32);border-radius:22px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:center}
-.pro h2{margin:0 0 10px;font-size:25px;color:var(--gold)}
-.pro p{margin:0 0 16px;color:var(--sub)}
+.mock{position:relative;background:linear-gradient(160deg,rgba(255,255,255,.11),rgba(255,255,255,.03));border:1px solid var(--line);border-radius:30px;padding:18px;box-shadow:var(--shadow)}
+.mock:before{content:"";position:absolute;inset:-1px;border-radius:30px;background:linear-gradient(135deg,rgba(124,156,255,.25),transparent 35%,rgba(104,214,196,.14));z-index:-1;filter:blur(20px);opacity:.55}
+.screen{background:linear-gradient(180deg,#10172d,#0b1020);border:1px solid rgba(255,255,255,.10);border-radius:20px;padding:18px;min-height:390px;display:flex;flex-direction:column;justify-content:space-between}
+.screen .top{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px;letter-spacing:.3px}
+.cover{width:88px;height:122px;border-radius:14px;background:linear-gradient(150deg,#586bc9,#2c3970 55%,#68a9b0);margin:24px auto 16px;box-shadow:0 16px 36px rgba(0,0,0,.38);display:grid;place-items:center;font-size:30px;border:1px solid rgba(255,255,255,.14)}
+.song{text-align:center}.song b{font-size:16px;letter-spacing:.3px}.song p{margin:3px 0 0;color:var(--muted);font-size:11.5px}
+.lyric{text-align:center;color:var(--sub);font-size:12.5px;line-height:2;margin:18px 0 14px}
+.lyric .on{color:var(--brand2);font-weight:700;text-shadow:0 0 18px rgba(104,214,196,.35)}
+.bar{height:4px;border-radius:99px;background:rgba(255,255,255,.10);overflow:hidden}.bar i{display:block;width:58%;height:100%;background:linear-gradient(90deg,#8aa7ff,#68d6c4)}
+.controls{display:flex;justify-content:center;align-items:center;gap:20px;margin-top:14px;color:var(--sub);font-size:17px}
+.play{width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#8aa7ff,#68d6c4);color:#07101c;display:grid;place-items:center;font-size:15px;box-shadow:0 8px 22px rgba(104,214,196,.25)}
+.float-tag{position:absolute;right:-14px;top:44px;background:#12192e;border:1px solid var(--line2);border-radius:12px;padding:8px 12px;font-size:11.5px;color:var(--sub);box-shadow:0 12px 28px rgba(0,0,0,.35)}
+.float-tag b{display:block;color:var(--text);font-size:12px}
+.float-tag.gold{top:auto;bottom:50px;left:-16px;right:auto;border-color:rgba(233,198,128,.32);background:rgba(35,29,18,.92);color:var(--gold)}
+.float-tag.gold b{color:var(--gold)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:8px 0 0}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.stat b{display:block;font-size:20px;letter-spacing:-.2px}.stat span{font-size:11.5px;color:var(--muted)}
+.section{padding:64px 0}
+.section-head{margin-bottom:30px;max-width:760px}
+.kicker{font-size:11.5px;letter-spacing:1.8px;text-transform:uppercase;color:var(--brand2);font-weight:700;margin-bottom:9px}
+.section-title{font-size:clamp(25px,3.5vw,36px);line-height:1.22;margin:0 0 10px;letter-spacing:-.4px}
+.section-sub{color:var(--sub);margin:0;font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}
+.card{position:relative;background:linear-gradient(160deg,rgba(255,255,255,.075),rgba(255,255,255,.025));border:1px solid var(--line);border-radius:19px;padding:22px;overflow:hidden}
+.card:after{content:"";position:absolute;width:150px;height:150px;right:-80px;top:-80px;border-radius:50%;background:radial-gradient(circle,rgba(124,156,255,.16),transparent 68%);pointer-events:none}
+.card .ico{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:rgba(124,156,255,.13);border:1px solid rgba(124,156,255,.25);font-size:19px;margin-bottom:14px}
+.card h3{margin:0 0 7px;font-size:16.5px;letter-spacing:.1px}.card p{margin:0;color:var(--sub);font-size:13.5px;line-height:1.78}
+.scenes{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}
+.scene{border-radius:19px;border:1px solid var(--line);padding:22px;background:linear-gradient(155deg,rgba(124,156,255,.10),rgba(255,255,255,.025))}
+.scene .time{font-size:11px;color:var(--brand2);letter-spacing:1px;font-weight:700;margin-bottom:8px}
+.scene h3{margin:0 0 6px;font-size:17px}.scene p{margin:0;color:var(--sub);font-size:13.5px}
+.showcase{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}
+.show-card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px}
+.show-screen{background:#0b1122;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:15px;min-height:215px;display:flex;flex-direction:column;justify-content:space-between}
+.show-screen .sh-top{display:flex;justify-content:space-between;color:var(--muted);font-size:10.5px;margin-bottom:10px}
+.show-screen .line{height:8px;border-radius:99px;background:rgba(255,255,255,.09);margin:7px 0}
+.show-screen .line.w70{width:70%}.show-screen .line.w50{width:50%}.show-screen .line.brand{background:linear-gradient(90deg,rgba(124,156,255,.65),rgba(104,214,196,.65));width:62%}
+.show-screen .mini-cover{width:48px;height:64px;border-radius:9px;background:linear-gradient(150deg,#586bc9,#2c3970 55%,#68a9b0);margin:6px 0 10px;display:grid;place-items:center;font-size:19px}
+.show-screen .dots{display:flex;gap:6px;margin-top:8px}.show-screen .dots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.18)}.show-screen .dots i.on{background:var(--brand2)}
+.show-card h3{margin:14px 2px 4px;font-size:15px}.show-card p{margin:0 2px;color:var(--sub);font-size:12.5px;line-height:1.65}
+.pro{background:linear-gradient(140deg,rgba(233,198,128,.13),rgba(255,255,255,.035));border:1px solid rgba(233,198,128,.30);border-radius:24px;padding:30px;display:grid;grid-template-columns:1.05fr .95fr;gap:28px;align-items:center;box-shadow:var(--shadow)}
+.pro h2{margin:0 0 10px;font-size:29px;color:var(--gold);letter-spacing:-.2px}
+.pro .pro-lead{margin:0 0 18px;color:var(--sub);font-size:14.5px}
 .pro ul{margin:0;padding:0;list-style:none;display:grid;gap:9px}
 .pro li{position:relative;padding-left:24px;color:var(--sub);font-size:14px}
 .pro li:before{content:"✦";position:absolute;left:0;top:0;color:var(--gold)}
-.price{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
-.pill{border:1px solid rgba(232,196,122,.35);background:var(--gold-bg);color:var(--gold);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700}
-.note{background:var(--card2);border:1px solid var(--line);border-radius:18px;padding:22px;color:var(--sub);font-size:13.5px}
-.note b{color:var(--text)}
-.note code{background:rgba(255,255,255,.08);border-radius:5px;padding:1px 6px;font-size:12px;color:var(--brand2)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;color:var(--muted);font-size:12.5px}
-.foot{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
-.foot a{color:var(--sub);margin-right:14px}.foot a:hover{color:var(--text)}
-@media (max-width:860px){.hero{grid-template-columns:1fr;padding-top:34px}.mock{max-width:420px;margin:0 auto;width:100%}.grid{grid-template-columns:1fr 1fr}.pro{grid-template-columns:1fr}.nav .hide-m{display:none}}
-@media (max-width:560px){.grid,.two{grid-template-columns:1fr}.hero{padding-top:24px}header{padding:14px 0}.btn{padding:10px 15px}.section{padding:38px 0}.card{padding:17px}}
+.plans{display:grid;gap:10px;margin:6px 0 18px}
+.plan{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(233,198,128,.22);background:rgba(10,12,22,.35);border-radius:14px;padding:13px 15px}
+.plan b{font-size:14px;color:var(--text)}.plan small{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:2px}
+.plan .amount{font-size:18px;font-weight:800;color:var(--gold);white-space:nowrap}.plan .amount span{font-size:11px;font-weight:500;color:var(--muted)}
+.plan.hot{border-color:rgba(233,198,128,.50);background:rgba(233,198,128,.08)}
+.badge-hot{display:inline-block;font-size:10px;background:var(--gold);color:#241a08;border-radius:999px;padding:2px 7px;margin-left:6px;font-weight:800;vertical-align:1px}
+.pro-note{font-size:11.5px;color:var(--muted);margin-top:12px;line-height:1.6}
+.trust{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.trust .card{padding:18px}.trust .card h3{font-size:14px;margin-bottom:5px}.trust .card p{font-size:12.5px}
+.faq{display:grid;gap:10px}
+details{border:1px solid var(--line);background:var(--card2);border-radius:14px;padding:0 18px}
+details summary{cursor:pointer;list-style:none;padding:15px 0;font-weight:650;font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+details summary::-webkit-details-marker{display:none}
+details summary:after{content:"+";color:var(--brand2);font-size:18px;font-weight:400;line-height:1}
+details[open] summary:after{content:"−"}
+details p{margin:0 0 16px;color:var(--sub);font-size:13.5px;line-height:1.8}
+.cta{border:1px solid var(--line2);border-radius:24px;padding:34px;text-align:center;background:radial-gradient(600px 200px at 50% 0%,rgba(124,156,255,.20),transparent 65%),linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.02));margin:8px 0 10px}
+.cta h2{margin:0 0 8px;font-size:27px;letter-spacing:-.3px}.cta p{margin:0 0 20px;color:var(--sub);font-size:14px}
+footer{border-top:1px solid var(--line);margin-top:46px;padding:28px 0 44px;color:var(--muted);font-size:12.5px}
+.foot{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:flex-start}
+.foot-links{display:flex;gap:16px;flex-wrap:wrap}.foot-links a{color:var(--sub)}.foot-links a:hover{color:var(--text)}
+.legal{max-width:820px;margin-top:12px;line-height:1.8;font-size:11.5px;color:var(--muted)}
+@media (max-width:920px){.hero{grid-template-columns:1fr;padding-top:38px}.mock{max-width:430px;margin:6px auto 0;width:100%}.float-tag{right:4px}.float-tag.gold{left:4px}.grid{grid-template-columns:1fr 1fr}.scenes,.showcase{grid-template-columns:1fr}.pro{grid-template-columns:1fr}.trust{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}.nav .hide-m{display:none}}
+@media (max-width:560px){.wrap{padding:0 18px}.grid{grid-template-columns:1fr}.hero{padding:26px 0 36px}h1{font-size:36px}.section{padding:42px 0}.card{padding:18px}.pro{padding:22px}.cta{padding:26px 18px}.btn{padding:10px 16px}.btn-lg{padding:13px 20px}.logo{width:32px;height:32px}.brand{font-size:18px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
 <div class="wrap">
 <header>
-  <a class="brand" href="/"><span class="logo">眠</span><span>诺眠 <small style="font-weight:500;color:var(--muted);font-size:12px">Nomi</small></span></a>
+  <a class="brand" href="/"><span class="logo">眠</span><span>诺眠 <small>NOMI</small></span></a>
   <nav class="nav">
     <a class="hide-m" href="#features">功能</a>
+    <a class="hide-m" href="#scenes">场景</a>
     <a class="hide-m" href="#pro">NOMI PRO</a>
-    <a class="hide-m" href="#privacy">隐私</a>
+    <a class="hide-m" href="#privacy">隐私与许可</a>
+    <a class="hide-m" href="#faq">常见问题</a>
     <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
   </nav>
 </header>
 
 <section class="hero">
   <div>
-    <div class="eyebrow">本地优先 · 隐私友好 · 开源 AGPL-3.0</div>
-    <h1>把阅读、听书与音乐，<br><span>安静地留在你的设备里。</span></h1>
-    <p class="lead">诺眠 Nomi 是一款为安卓打造的本地优先听书与阅读伴侣：离线神经网络语音、沉浸式朗读、歌词同步、AI 识谱与音乐，以及可选的邮箱账号云同步。不登录也能完整使用本地功能。</p>
+    <div class="eyebrow"><i></i> v1.0.0 正式发布 · 本地优先 · 开源客户端</div>
+    <h1>把一整本书，<br><span>轻轻读进梦里。</span></h1>
+    <p class="lead">诺眠 Nomi 是一款为安卓打造的本地优先听书、阅读与音乐伴侣：离线神经网络语音、沉浸式朗读、歌词同步、AI 识谱与音乐，以及可选的邮箱账号云同步。不登录也能使用本地阅读与听书功能。</p>
     <div class="actions">
-      <a class="btn btn-primary" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
-      <a class="btn btn-ghost" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">查看源码 · AGPL-3.0</a>
+      <a class="btn btn-primary btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版（Android）</a>
+      <a class="btn btn-ghost btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">查看开源客户端</a>
     </div>
     <div class="meta">
       <span><b>离线优先</b> 书籍与进度默认仅存本机</span>
-      <span><b>邮箱验证码</b> 可选账号与云同步</span>
-      <span><b>官方服务</b> HTTPS 加密连接</span>
+      <span><b>免费下载</b> 本地阅读 / 听书无需登录</span>
+      <span><b>HTTPS</b> 官方账号服务加密连接</span>
     </div>
   </div>
   <div class="mock" aria-hidden="true">
+    <div class="float-tag"><b>离线朗读</b>无需联网也能听</div>
+    <div class="float-tag gold"><b>NOMI PRO</b>云端同步 · 大师声线</div>
     <div class="screen">
       <div class="top"><span>诺眠 Nomi</span><span>朗读 · 音乐</span></div>
       <div>
@@ -2153,59 +2200,131 @@ footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;colo
   </div>
 </section>
 
+<section aria-label="产品亮点">
+  <div class="stats">
+    <div class="stat"><b>8 种音色</b><span>离线神经网络语音</span></div>
+    <div class="stat"><b>本地优先</b><span>书籍与进度默认不上传</span></div>
+    <div class="stat"><b>0 密码</b><span>仅邮箱验证码登录</span></div>
+    <div class="stat"><b>AGPL-3.0</b><span>客户端开源可审计</span></div>
+  </div>
+</section>
+
+<section class="section" id="scenes">
+  <div class="section-head">
+    <div class="kicker">Made for quiet moments</div>
+    <h2 class="section-title">为夜晚、通勤与一个人的时光而设计</h2>
+    <p class="section-sub">从睡前的一章书，到通勤路上的一首歌，诺眠把阅读、听书与音乐放进同一个安静的角落。</p>
+  </div>
+  <div class="scenes">
+    <div class="scene"><div class="time">睡前 · 放松</div><h3>听着听着，慢慢睡着</h3><p>离线朗读、入睡自动渐弱、睡眠定时停止全部音频，让声音陪伴你进入睡眠。</p></div>
+    <div class="scene"><div class="time">通勤 · 专注</div><h3>把书装进口袋</h3><p>导入 EPUB / TXT，随时继续上次进度；书签、角色与阅读偏好稳定保留在本机。</p></div>
+    <div class="scene"><div class="time">独处 · 沉浸</div><h3>阅读、音乐与氛围</h3><p>朗读与音乐双页切换，歌词同步、白噪声与三路混音，构建属于你的沉浸空间。</p></div>
+  </div>
+</section>
+
 <section class="section" id="features">
-  <h2 class="section-title">为长时间阅读与聆听而设计</h2>
-  <p class="section-sub">从书籍解析到离线朗读，从歌词同步到 AI 音乐，核心体验尽量在本机完成，减少对网络的依赖。</p>
+  <div class="section-head">
+    <div class="kicker">Core experience</div>
+    <h2 class="section-title">核心体验，尽量在本机完成</h2>
+    <p class="section-sub">从书籍解析到离线朗读，从歌词同步到 AI 音乐，减少对网络的依赖，让使用更从容。</p>
+  </div>
   <div class="grid">
-    <div class="card"><div class="ico">📚</div><h3>本地优先的书架</h3><p>书籍解析、阅读进度、书签、浏览记录与偏好默认保存在本机；不登录也能使用全部本地功能，数据由你自己掌控。</p></div>
-    <div class="card"><div class="ico">🎙️</div><h3>离线神经网络语音</h3><p>内置离线中文语音模型与多种音色，无系统 TTS 也能朗读；支持语速、音调调节、声音保护与音量平衡。</p></div>
+    <div class="card"><div class="ico">📚</div><h3>本地优先的书架</h3><p>书籍解析、阅读进度、书签、浏览记录与偏好默认保存在本机；不登录也能使用本地阅读、听书与音乐功能，数据由你自己掌控。</p></div>
+    <div class="card"><div class="ico">🎙️</div><h3>离线神经网络语音</h3><p>内置离线中文语音模型与多种音色，无系统 TTS 也能朗读；支持语速、音调调节、声音保护与平衡音量。</p></div>
     <div class="card"><div class="ico">📖</div><h3>沉浸式朗读与阅读</h3><p>朗读 / 音乐双页左右滑动，文字与歌词区可滚动、点击全屏；支持歌词删除、偏移记忆与联网歌词匹配。</p></div>
     <div class="card"><div class="ico">🎵</div><h3>本地音乐与 AI 音乐</h3><p>读取本地音乐元数据、封面与歌词，支持 AI 识谱（简谱 / 五线谱）、AI 创作歌曲与哄睡音乐。</p></div>
-    <div class="card"><div class="ico">🌍</div><h3>发现免费内容来源</h3><p>接入古腾堡 OPDS、维基文库、Openverse、维基共享资源等公开来源，并在页面标注来源与授权。</p></div>
+    <div class="card"><div class="ico">🌍</div><h3>发现免费内容来源</h3><p>发现页接入古腾堡 OPDS、维基文库、Openverse、维基共享资源等公开来源，并标注来源与授权；发现功能登录后可用。</p></div>
     <div class="card"><div class="ico">☁️</div><h3>可选账号与云同步</h3><p>使用官方账号服务，仅邮箱验证码登录 / 自动注册，无需密码；可同步书籍进度、书签、浏览记录与阅读偏好，也支持 WebDAV / 自定义 HTTP 备份。</p></div>
+  </div>
+</section>
+
+<section class="section" aria-label="界面预览">
+  <div class="section-head">
+    <div class="kicker">Interface preview</div>
+    <h2 class="section-title">简洁、克制、为长时间使用而生</h2>
+    <p class="section-sub">四 Tab 结构：资产、发现、聆听、我的；支持跟随系统 / 日间 / 夜间三套主题。</p>
+  </div>
+  <div class="showcase">
+    <div class="show-card"><div class="show-screen"><div><div class="sh-top"><span>资产</span><span>全部 · 书籍 · 音频</span></div><div class="mini-cover">📖</div><div class="line brand"></div><div class="line w70"></div><div class="line w50"></div></div><div class="dots"><i class="on"></i><i></i><i></i><i></i></div></div><h3>资产 · 你的本地书架</h3><p>导入 EPUB / TXT / 本地音频，封面网格与阅读进度一目了然。</p></div>
+    <div class="show-card"><div class="show-screen"><div><div class="sh-top"><span>聆听</span><span>朗读 · 音乐</span></div><div class="mini-cover">🎧</div><div class="line brand"></div><div class="line w70"></div><div class="line w50"></div></div><div class="dots"><i></i><i class="on"></i><i></i><i></i></div></div><h3>聆听 · 沉浸式播放</h3><p>整章文字与同步歌词随朗读滚动，轻点即可进入全屏阅读或歌词。</p></div>
+    <div class="show-card"><div class="show-screen"><div><div class="sh-top"><span>发现</span><span>公版书 · 自由音乐</span></div><div class="sh-top" style="margin-top:14px"><span>搜索</span><span>来源与授权</span></div><div class="line brand"></div><div class="line w70"></div><div class="line w50"></div><div class="line w70"></div></div><div class="dots"><i></i><i></i><i class="on"></i><i></i></div></div><h3>发现 · 公开来源检索</h3><p>聚合公版书与自由授权音乐，登录后使用，来源与许可清晰标注。</p></div>
   </div>
 </section>
 
 <section class="section" id="pro">
   <div class="pro">
     <div>
+      <div class="kicker" style="color:var(--gold)">Support &amp; PRO</div>
       <h2>NOMI PRO</h2>
-      <p>赞助支持诺眠持续更新，同时解锁更完整的云端与声音体验。所有本地阅读与听书基础功能始终免费。</p>
-      <div class="price"><span class="pill">¥60 / 年</span><span class="pill">¥6.6 / 月</span></div>
+      <p class="pro-lead">赞助支持诺眠持续更新，同时解锁更完整的云端与声音体验。所有本地阅读与听书基础功能始终免费。</p>
+      <div class="plans">
+        <div class="plan hot"><div><b>年度赞助<span class="badge-hot">推荐</span></b><small>约 ¥5 / 月，适合长期使用</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
+        <div class="plan"><div><b>月度赞助</b><small>灵活按月支持</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
+      </div>
+      <a class="btn btn-gold btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载 App 了解 NOMI PRO</a>
+      <div class="pro-note">在 App 内「我的 → NOMI PRO / 赞助支持」查看微信赞赏码与开通方式。当前未接入自动扣费与支付回调，赞助后在本机记录权益；到期后自动回到基础功能。</div>
     </div>
     <ul>
       <li>感谢资助与持续更新支持</li>
       <li>账号云端同步：进度 / 书签 / 历史 / 偏好</li>
       <li>解锁 WebDAV / 自定义 HTTP 三方云盘接口</li>
       <li>诺眠专属 TTS 大师声线：云深 / 景行 / 清风 / 墨言</li>
-      <li>在应用内「赞助支持」查看微信赞赏码与开通方式</li>
+      <li>更多 PRO 体验持续迭代中</li>
     </ul>
   </div>
 </section>
 
 <section class="section" id="privacy">
-  <h2 class="section-title">隐私与安全</h2>
-  <p class="section-sub">诺眠坚持本地优先：能留在设备里的，尽量不上传；需要网络的功能，也会明确告知并尽量使用加密连接。</p>
-  <div class="two">
-    <div class="note"><b>默认本地处理</b><br>书籍、音乐文件、朗读缓存与阅读设置默认保存在手机本机；不登录、不开启云同步时，不会向账号服务上传阅读数据。</div>
-    <div class="note"><b>官方账号服务固定为 HTTPS</b><br>App 内置官方账号服务地址 <code>https://nomi-reader.duckdns.org</code>，用户无需填写网址，登录令牌不会被重定向到第三方服务器；登录 / 注册仅使用邮箱验证码。</div>
-    <div class="note"><b>不保存密码</b><br>客户端只保存登录令牌与公开资料，不保存密码；验证码通过邮件发送并设有有效期、错误次数与每日发送额度。</div>
-    <div class="note"><b>开源可审计</b><br>项目以 AGPL-3.0 开源，欢迎自行审阅源码、部署服务端或反馈问题。本应用为工具软件，第三方内容版权归原作者所有。</div>
+  <div class="section-head">
+    <div class="kicker">Privacy · Openness · Trust</div>
+    <h2 class="section-title">本地优先，也把边界说清楚</h2>
+    <p class="section-sub">能留在设备里的，尽量不上传；需要网络的功能，也会明确告知并尽量使用加密连接。</p>
+  </div>
+  <div class="trust">
+    <div class="card"><h3>默认本地处理</h3><p>书籍、音乐文件、朗读缓存与阅读设置默认保存在手机本机；不登录、不开启云同步时，不会向账号服务上传阅读数据。</p></div>
+    <div class="card"><h3>官方账号服务 HTTPS</h3><p>App 内置官方账号服务地址 <code>https://nomi-reader.duckdns.org</code>，无需填写网址，登录令牌不会被重定向到第三方服务器。</p></div>
+    <div class="card"><h3>不保存密码</h3><p>客户端只保存登录令牌与公开资料，不保存密码；验证码通过邮件发送并设有有效期、错误次数与每日发送额度。</p></div>
+    <div class="card"><h3>开源客户端 · 明确许可</h3><p>客户端以 AGPL-3.0 开源，欢迎审阅与反馈；官方账号、云同步、支付、PRO 校验与运营后台由独立运营服务提供，相关闭源实现不随客户端源码授权；品牌、Logo、收款码不授权。</p></div>
+  </div>
+</section>
+
+<section class="section" id="faq">
+  <div class="section-head">
+    <div class="kicker">FAQ</div>
+    <h2 class="section-title">常见问题</h2>
+  </div>
+  <div class="faq">
+    <details open><summary>诺眠是免费的吗？</summary><p>本地阅读、听书、离线语音与音乐基础功能免费使用，下载 App 无需付费。NOMI PRO 是自愿赞助支持，用于持续更新，并解锁云端同步、三方云盘接口与专属大师声线等增值体验。</p></details>
+    <details><summary>不登录可以使用吗？</summary><p>可以。不登录也能使用本地的阅读、听书、离线朗读与音乐功能；「发现」联网检索和账号云同步需要登录后使用，登录仅使用邮箱验证码，无密码。</p></details>
+    <details><summary>我的书和进度会上传吗？</summary><p>默认只保存在本机。只有你主动登录并开启账号云同步，或配置 WebDAV / 自定义 HTTP 备份后，同步数据才会发送到对应服务；书籍与音乐文件本身不会上传。</p></details>
+    <details><summary>客户端开源吗？可以自己学习或反馈吗？</summary><p>客户端代码以 AGPL-3.0 开源，欢迎查看源码和反馈问题。品牌名称、Logo、官方收款二维码以及官方线上服务（账号、云同步、支付、PRO 权益校验与运营后台）不随客户端开源许可授权。</p></details>
+    <details><summary>为什么下载后提示“未知来源”？</summary><p>安卓安装非应用商店 APK 时会显示该提示。请从本页或官方 GitHub Release 下载最新版；安装包由官方 GitHub Actions 构建，使用统一签名，可在已安装旧版上覆盖升级。</p></details>
+  </div>
+</section>
+
+<section class="cta">
+  <h2>今晚，换一种方式读完一本书</h2>
+  <p>本地优先、离线朗读、安静陪伴。下载诺眠最新版，开始你的阅读与聆听。</p>
+  <div class="actions" style="justify-content:center;margin-bottom:0">
+    <a class="btn btn-primary btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版（Android）</a>
+    <a class="btn btn-ghost btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
   </div>
 </section>
 
 <footer>
   <div class="foot">
     <div>© 2026 诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</div>
-    <div>
+    <div class="foot-links">
       <a href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
     </div>
   </div>
+  <div class="legal">客户端代码以 GNU AGPL-3.0 开源；「诺眠 / Nomi」名称、Logo、官方微信收款二维码及官方线上账号、云同步、支付、PRO 权益校验与运营后台不随客户端开源许可授权，仅用于官方服务。本应用为工具软件，第三方书籍、音乐与公开内容版权归原作者或对应权利人所有。</div>
 </footer>
 </div>
 </body>
-</html>"""
+</html>
+"""
 
 
 ADMIN_HTML = r"""<!DOCTYPE html>
