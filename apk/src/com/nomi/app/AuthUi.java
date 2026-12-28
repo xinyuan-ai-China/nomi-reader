@@ -1,7 +1,10 @@
 package com.nomi.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -36,11 +39,12 @@ public final class AuthUi {
         box.addView(Ui.formField(a, "验证码", eCode), clp);
         final EditText eNick = Ui.edit(a, "昵称（首次验证码登录自动注册时可选）", "", false);
         box.addView(Ui.formField(a, "昵称（可选）", eNick));
-        final TextView status = Ui.tv(a, "输入邮箱并获取 6 位邮箱验证码：已注册邮箱直接登录，未注册邮箱验证通过后自动注册。不再提供密码登录与本机免验证码账号。", 11, Ui.TEXT3, false);
+        final TextView status = Ui.tv(a, "输入邮箱获取 6 位验证码：已注册邮箱直接登录，未注册邮箱验证通过后自动注册。若收件箱未收到，请检查垃圾邮件 / 广告邮件 / 订阅邮件文件夹。", 11, Ui.TEXT3, false);
         status.setLineSpacing(Ui.dp(a, 2), 1.3f);
         box.addView(status);
         box.addView(Ui.spacer(a, 8));
         final Dialog[] holder = new Dialog[1];
+        final Handler cooldownHandler = new Handler(Looper.getMainLooper());
         final Runnable applyServer = new Runnable() {
             @Override
             public void run() {
@@ -63,7 +67,13 @@ public final class AuthUi {
                 }
                 applyServer.run();
                 final String email = eEmail.getText().toString().trim();
+                if (email.length() == 0 || !looksLikeEmail(email)) {
+                    status.setText("请先填写正确的邮箱地址，例如 name@example.com");
+                    return;
+                }
                 status.setText("正在发送验证码…");
+                sendCode.setEnabled(false);
+                sendCode.setText("发送中…");
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
@@ -72,14 +82,19 @@ public final class AuthUi {
                             a.runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    status.setText("验证码已发送，请查收邮箱并填写后点「验证码登录 / 注册」"
+                                    sendCode.setText("重新发送邮箱验证码");
+                                    startCooldown(sendCode, cooldownHandler, 60);
+                                    status.setText("验证码已发送至 " + email + "，请填写 6 位验证码后点「验证码登录 / 注册」"
                                             + (r.devCode.length() > 0 ? "（开发环境验证码 " + r.devCode + "）" : ""));
+                                    showSentReminder(a, email, r.devCode);
                                 }
                             });
                         } catch (final Throwable t) {
                             a.runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
+                                    sendCode.setEnabled(true);
+                                    sendCode.setText("发送邮箱验证码");
                                     status.setText(friendly(t));
                                 }
                             });
@@ -136,6 +151,58 @@ public final class AuthUi {
         });
         box.addView(go, Ui.lpMatchWrap());
         holder[0] = Ui.bottomSheet(a, "邮箱验证码登录 / 注册", box);
+    }
+
+    private static boolean looksLikeEmail(String s) {
+        if (s == null) {
+            return false;
+        }
+        int at = s.indexOf('@');
+        if (at <= 0 || at != s.lastIndexOf('@') || at >= s.length() - 3) {
+            return false;
+        }
+        String domain = s.substring(at + 1);
+        return s.indexOf(' ') < 0 && domain.indexOf('.') > 0 && !domain.endsWith(".");
+    }
+
+    private static void startCooldown(final TextView btn, final Handler handler, final int seconds) {
+        final int[] left = {seconds};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = new Runnable() {
+            @Override
+            public void run() {
+                if (left[0] <= 0) {
+                    btn.setEnabled(true);
+                    btn.setText("重新发送邮箱验证码");
+                    return;
+                }
+                btn.setEnabled(false);
+                btn.setText("重新发送（" + left[0] + " 秒）");
+                left[0]--;
+                handler.postDelayed(tick[0], 1000);
+            }
+        };
+        tick[0].run();
+    }
+
+    private static void showSentReminder(final Activity a, final String email, final String devCode) {
+        if (a == null || a.isFinishing()) {
+            return;
+        }
+        String msg = "验证码已发送至：\n" + email + "\n\n"
+                + "如果收件箱没收到，请检查：\n"
+                + "· 垃圾邮件 / 广告邮件 / 订阅邮件\n"
+                + "· 邮箱地址是否填写正确\n\n"
+                + "同一邮箱 60 秒后可重新发送；验证码 10 分钟内有效。"
+                + (devCode != null && devCode.length() > 0 ? "\n\n开发环境验证码：" + devCode : "");
+        try {
+            new AlertDialog.Builder(a)
+                    .setTitle("验证码已发送")
+                    .setMessage(msg)
+                    .setPositiveButton("知道了", null)
+                    .show();
+        } catch (Throwable ignored) {
+        }
     }
 
     public static String friendly(Throwable t) {
