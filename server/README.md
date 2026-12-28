@@ -46,6 +46,8 @@ NOMI_DEV_MODE=1 python -m server.nomi_server
 | `NOMI_CODE_COOLDOWN_SECONDS` | `60` | 同一 `邮箱 + purpose` 的发送冷却（秒）；`0` 关闭冷却，主要供测试使用 |
 | `NOMI_CODE_PEPPER` | 空 | 可选，验证码 HMAC 的服务端 pepper；留空时首次启动随机生成并保存于数据库 `meta` 表 |
 | `NOMI_PBKDF2_ITERATIONS` | `210000` | 可选，PBKDF2 迭代次数（最低 `10000`）；生产请保持默认值 |
+| `NOMI_TRUST_PROXY` | `0` | 位于可信反向代理（Nginx/Caddy）后设为 `1`，允许用 `X-Forwarded-For` 做按 IP 限流 |
+| `NOMI_RATE_LIMIT` | 生产开启 | `1` 开启应用层 IP 限流（验证码 / 登录 / 注册 / 管理后台爆破防护）；`0` 关闭；`NOMI_DEV_MODE=1` 时自动关闭 |
 | `NOMI_ADMIN_TOKEN` | 空 | 运营管理后台 `/admin` 与 `/api/v1/admin/*` 的管理员令牌；留空则管理后台不可用；生产环境请设置为长随机字符串 |
 | `NOMI_LOG_LEVEL` | `INFO` | 日志级别（`DEBUG`/`INFO`/`WARNING`/`ERROR`） |
 

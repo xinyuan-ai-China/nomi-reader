@@ -113,3 +113,49 @@ nomi.example.com {
 - **令牌安全**：`NOMI_ADMIN_TOKEN` 使用至少 32 位随机串，定期更换；不要把 `.env`、数据库文件提交到 Git。
 - **SMTP 风控**：同一邮箱同一用途有 60 秒发送冷却与每日 SMTP 限额，请使用独立发件账号并关注退信率。
 - **合规提示**：运营方作为账号服务与云同步数据的处理者，应按《用户协议》《隐私政策》取得用户同意，仅在必要范围保存数据，及时响应用户查阅 / 删除请求；如服务器在中国大陆，需完成 ICP 备案及公安联网备案（按当地要求）。
+
+---
+
+## 8. 免费大型云服务商部署推荐（低成本 + 基础防攻击）
+
+### 8.1 推荐组合
+1. **Cloudflare 免费版**（DNS 代理橙云 + 免费 DDoS 防护 + 免费 SSL + Bot Fight Mode + 可配 1 条免费 Rate Limiting 规则）
+2. **免费/低成本源站**（任选其一）：
+   - **Oracle Cloud Always Free**：ARM Ampere 虚拟机（额度高、长期免费，需绑卡验证且热门区域可能缺货）
+   - **Google Cloud Free Tier**：e2-micro 实例（限 us-west1 / us-central1 / us-east1，30GB 标准盘 + 每月 1GB 免费出网流量，需绑卡）
+   - **AWS / Azure 新用户免费层**：通常 12 个月免费，注意公网流量与磁盘超出计费
+   - **国内轻量云活动机**（阿里云/腾讯云新人约 30–100 元/年，适合大陆访问；需 ICP 备案与实名）
+   - 不建议用 Render 免费 Web Service（15 分钟无访问休眠且无持久磁盘，SQLite 会丢数据）；Fly.io/Railway 免费额度已大幅收紧；Cloudflare Workers 不能直接运行本 Python 标准库 + SQLite 服务端（需要改写）。
+3. 源站只通过 Nginx / Caddy 暴露 80/443，Docker 端口只绑定 `127.0.0.1:8787`。
+
+### 8.2 Cloudflare 免费版设置步骤（防 DDoS / 扫库 / 暴力破解）
+1. 域名 NS 接入 Cloudflare，添加 A 记录指向源站 IP，代理状态设为 **Proxied（橙云）**，隐藏真实源站 IP。
+2. SSL/TLS 模式设为 **Full (strict)**；源站用 Let's Encrypt 或 Cloudflare Origin Certificate（15 年免费）。
+3. Security → Bots → 开启 **Bot Fight Mode**；Security → WAF → 开启托管规则（免费套餐可用规则按 Cloudflare 当期政策为准）。
+4. Security → WAF → Rate limiting rules 新建规则（免费 1 条）：
+   - 路径匹配 `/api/v1/auth/*` 或 `/admin*`，同一 IP 每 1 分钟超过 20 次 → Block 10 分钟（应用层也内置了验证码/登录/管理员令牌失败限流，两层叠加）。
+5. 源站防火墙/云安全组只允许 Cloudflare IP 段访问 80/443（可搜索 Cloudflare 官方 IP ranges 定期更新），SSH 22 仅允许自己的 IP / 使用密钥登录。
+6. 可选：Cloudflare Access（Zero Trust 免费 50 用户）保护 `/admin*`，只允许你的邮箱通过邮箱验证码访问后台。
+
+### 8.3 源站与应用层加固（已内置）
+- **应用层限流（`NOMI_RATE_LIMIT=1`，生产默认开启，dev 模式自动关闭）**：
+  - 发送验证码：每 IP 6 次/分钟、30 次/小时（另有同邮箱同用途 60 秒冷却与 5 次错误上限）；
+  - 验证码登录：每 IP 40 次/10 分钟；密码登录 30 次/10 分钟；注册 20 次/10 分钟；
+  - 管理后台：每 IP 180 次/分钟，管理员令牌错误 10 次/10 分钟即暂时封禁并返回 429。
+- **Nginx 限速**（见 `server/deploy/nginx-nomi.conf`）：`limit_req` 对 `/api/v1/auth/` 30 次/分钟、`/admin` 20 次/分钟、普通接口 10 次/秒；`limit_conn` 每 IP 并发 20；请求体上限 3MB；隐藏文件 / `.db` / `.sqlite` / `.env` / `.bak` 拒绝访问。
+- **安全响应头**：HSTS、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`，管理后台带严格 CSP。
+- **连接防护**：请求处理线程 15 秒超时，防慢速连接占用；管理后台与 API 均 `Cache-Control: no-store`。
+- **密钥安全**：`NOMI_ADMIN_TOKEN` 用 32 位以上随机串并定期更换；不要把 `.env`、`server/data/` 数据库与备份提交 Git；`NOMI_DEV_MODE=0`。
+- **系统层**：Ubuntu/Debian 开启 `unattended-upgrades` 自动安全更新；安装 `fail2ban` 监控 SSH / Nginx 429/401 日志；禁止 root 密码 SSH 登录；Docker 容器以非 root 用户运行（Dockerfile 已配置 uid 10001）。
+- **数据与备份**：每天用 `sqlite3 /var/lib/nomi/nomi.db ".backup '/var/backups/nomi-$(date +%F).db'"` 备份并复制到异地（如 Cloudflare R2 / Backblaze B2 免费额度或本地）；定期检查磁盘与日志。
+- **SMTP 保护**：使用独立发件账号 / 应用专用密码，控制发信频率，避免账号被盗用群发；SMTP 凭据只放在服务端环境变量中。
+- **客户端侧**：登录 / 注册仅走邮箱验证码，客户端不保存密码；管理员令牌只保存在管理后台浏览器 localStorage，建议在可信设备使用并及时退出。
+
+### 8.4 快速上线命令（Docker Compose）
+```bash
+cd /opt/nomi/server
+cp .env.example .env && nano .env    # 设置 NOMI_ADMIN_TOKEN / SMTP / NOMI_TRUST_PROXY=1 / NOMI_RATE_LIMIT=1
+docker compose up -d --build
+# Nginx 配置放到 /etc/nginx/sites-available/nomi.conf，certbot 申请证书后 reload
+curl -I https://nomi.example.com/admin   # 应返回 200 且带 CSP / X-Frame-Options 等安全头
+```

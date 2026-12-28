@@ -22,7 +22,9 @@ import smtplib
 import sqlite3
 import ssl
 import sys
+import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.message import EmailMessage
@@ -297,6 +299,11 @@ class Config:
     code_pepper: str = ""
     # Admin web console token (set NOMI_ADMIN_TOKEN to enable /admin and admin APIs).
     admin_token: str = ""
+    # Set NOMI_TRUST_PROXY=1 only when the server is behind a trusted local reverse proxy
+    # (Nginx/Caddy), so X-Forwarded-For can be used for per-IP rate limiting.
+    trust_proxy: bool = False
+    # In-memory IP rate limiting for auth/admin endpoints; auto-disabled in dev_mode unless overridden.
+    rate_limit: bool = True
 
     @property
     def mail_configured(self) -> bool:
@@ -364,6 +371,8 @@ class Config:
         )
         code_pepper = (source.get("NOMI_CODE_PEPPER") or "").strip()
         admin_token = (source.get("NOMI_ADMIN_TOKEN") or "").strip()
+        trust_proxy = _parse_bool(source.get("NOMI_TRUST_PROXY"), False)
+        rate_limit = _parse_bool(source.get("NOMI_RATE_LIMIT"), not dev_mode)
 
         return cls(
             host=host,
@@ -383,6 +392,8 @@ class Config:
             pbkdf2_iterations=pbkdf2_iterations,
             code_pepper=code_pepper,
             admin_token=admin_token,
+            trust_proxy=trust_proxy,
+            rate_limit=rate_limit,
         )
 
 
@@ -594,6 +605,8 @@ class NomiServer(ThreadingHTTPServer):
         self._dummy_password_hash = hash_password(
             "nomi-dummy-password", max(1, int(config.pbkdf2_iterations))
         )
+        self._rate_lock = threading.Lock()
+        self._rate_hits: dict[str, deque[float]] = {}
         if mailer is not None:
             self.mailer = mailer
         elif config.mail_configured:
@@ -603,6 +616,30 @@ class NomiServer(ThreadingHTTPServer):
         super().__init__((config.host, config.port), NomiRequestHandler)
 
     # -- infrastructure ----------------------------------------------------
+
+    def rate_allow(self, key: str, limit: int, window_seconds: float) -> bool:
+        """In-memory sliding-window rate limiter (per IP / bucket). Returns False when over limit."""
+        if limit <= 0 or not self.config.rate_limit or self.config.dev_mode:
+            return True
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._rate_lock:
+            dq = self._rate_hits.get(key)
+            if dq is None:
+                dq = deque()
+                self._rate_hits[key] = dq
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                return False
+            dq.append(now)
+            if len(self._rate_hits) > 20000:
+                # opportunistic cleanup of old buckets to bound memory under attack
+                for k in list(self._rate_hits.keys()):
+                    q = self._rate_hits[k]
+                    if not q or q[-1] < cutoff:
+                        self._rate_hits.pop(k, None)
+            return True
 
     def now_ms(self) -> int:
         return int(self._clock())
@@ -931,6 +968,7 @@ def _allowed_methods_for(path: str) -> tuple[str, ...]:
 
 
 class NomiRequestHandler(BaseHTTPRequestHandler):
+    timeout = 15
     """HTTP/1.1 JSON API handler. One connection is used per request."""
 
     protocol_version = "HTTP/1.1"
@@ -1010,6 +1048,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_security_headers()
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
@@ -1022,6 +1061,31 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _client_ip(self) -> str:
+        if self.server.config.trust_proxy:
+            xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if xff:
+                return xff[:64]
+        try:
+            return str(self.client_address[0])[:64]
+        except Exception:
+            return "unknown"
+
+    def _trusted_https(self) -> bool:
+        if self.server.config.trust_proxy and (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+            return True
+        return False
+
+    def _rate_limit(self, bucket: str, limit: int, window_seconds: float) -> None:
+        ip = self._client_ip()
+        if not self.server.rate_allow(f"{bucket}:{ip}", limit, window_seconds):
+            raise ApiError(429, "rate_limited", "请求过于频繁，请稍后再试", {"Retry-After": str(int(window_seconds))})
+
+    def _send_security_headers(self) -> None:
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+
     def _send_html(self, status: int, html: str) -> None:
         body = html.encode("utf-8")
         self.close_connection = True
@@ -1030,6 +1094,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_security_headers()
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.send_header("Connection", "close")
         self.end_headers()
         if getattr(self, "command", None) == "HEAD":
@@ -1222,7 +1290,16 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch_admin(self, method: str, path: str, query: dict[str, list[str]]) -> None:
         try:
-            self._admin_required()
+            ip = self._client_ip()
+            if not self.server.rate_allow(f"admin_req:{ip}", 180, 60.0):
+                raise ApiError(429, "rate_limited", "请求过于频繁，请稍后再试", {"Retry-After": "60"})
+            try:
+                self._admin_required()
+            except ApiError as auth_exc:
+                if auth_exc.status == 401:
+                    if not self.server.rate_allow(f"admin_fail:{ip}", 10, 600.0):
+                        raise ApiError(429, "rate_limited", "管理员令牌错误次数过多，请 10 分钟后再试", {"Retry-After": "600"})
+                raise
             base = f"{API_PREFIX}/admin"
             if method == "GET" and path == f"{base}/stats":
                 status, payload = self._admin_stats()
@@ -1450,6 +1527,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _handle_email_code(self) -> tuple[int, dict[str, Any]]:
+        self._rate_limit("email_code_min", 6, 60.0)
+        self._rate_limit("email_code_hour", 30, 3600.0)
         body = self._json_object_body()
         purpose = body.get("purpose")
         if not isinstance(purpose, str) or purpose not in PURPOSES:
@@ -1504,6 +1583,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         return 200, payload
 
     def _handle_register(self) -> tuple[int, dict[str, Any]]:
+        self._rate_limit("register_ip", 20, 600.0)
         body = self._json_object_body()
         email = normalize_email(body.get("email"))
         password = validate_password(body.get("password"))
@@ -1559,6 +1639,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_login_code(self) -> tuple[int, dict[str, Any]]:
         """邮箱验证码登录 / 注册：验证码正确后，已存在账号直接登录，不存在则自动创建并登录。"""
+        self._rate_limit("login_code_ip", 40, 600.0)
         body = self._json_object_body()
         email = normalize_email(body.get("email"))
         code = parse_code(body.get("code"))
@@ -1632,6 +1713,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _handle_login(self) -> tuple[int, dict[str, Any]]:
+        self._rate_limit("password_login_ip", 30, 600.0)
         body = self._json_object_body()
         email = normalize_email(body.get("email"))
         password = body.get("password")

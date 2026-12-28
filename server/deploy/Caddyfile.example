@@ -1,0 +1,21 @@
+# Caddy 2 极简 HTTPS 反向代理示例（自动申请 Let's Encrypt 证书）
+# 放到 /etc/caddy/Caddyfile：
+#   caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+nomi.example.com {
+    encode zstd gzip
+    request_body {
+        max_size 3MB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "geolocation=(), microphone=(), camera=()"
+        -Server
+    }
+    reverse_proxy 127.0.0.1:8787 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
