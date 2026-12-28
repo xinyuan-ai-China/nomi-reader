@@ -304,6 +304,9 @@ class Config:
     trust_proxy: bool = False
     # In-memory IP rate limiting for auth/admin endpoints; auto-disabled in dev_mode unless overridden.
     rate_limit: bool = True
+    # Daily caps (UTC day) to control Brevo free-tier mail quota and abuse: 0 = unlimited.
+    daily_signup_limit: int = 30
+    daily_code_limit: int = 120
 
     @property
     def mail_configured(self) -> bool:
@@ -373,6 +376,8 @@ class Config:
         admin_token = (source.get("NOMI_ADMIN_TOKEN") or "").strip()
         trust_proxy = _parse_bool(source.get("NOMI_TRUST_PROXY"), False)
         rate_limit = _parse_bool(source.get("NOMI_RATE_LIMIT"), not dev_mode)
+        daily_signup_limit = _env_int(source, "NOMI_DAILY_SIGNUP_LIMIT", 30, minimum=0)
+        daily_code_limit = _env_int(source, "NOMI_DAILY_CODE_LIMIT", 120, minimum=0)
 
         return cls(
             host=host,
@@ -394,6 +399,8 @@ class Config:
             admin_token=admin_token,
             trust_proxy=trust_proxy,
             rate_limit=rate_limit,
+            daily_signup_limit=daily_signup_limit,
+            daily_code_limit=daily_code_limit,
         )
 
 
@@ -643,6 +650,24 @@ class NomiServer(ThreadingHTTPServer):
 
     def now_ms(self) -> int:
         return int(self._clock())
+
+    @staticmethod
+    def _utc_day_start_ms(now: int) -> int:
+        return now - (now % 86400000)
+
+    def count_signups_today(self) -> int:
+        start = self._utc_day_start_ms(self.now_ms())
+        with self.db.transaction(immediate=False) as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM users WHERE created_at >= ?", (start,)
+            ).fetchone()[0])
+
+    def count_codes_today(self) -> int:
+        start = self._utc_day_start_ms(self.now_ms())
+        with self.db.transaction(immediate=False) as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM email_codes WHERE created_at >= ?", (start,)
+            ).fetchone()[0])
 
     def _init_code_pepper(self) -> None:
         configured = (self.config.code_pepper or "").strip()
@@ -1370,6 +1395,13 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             sync_bytes = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM sync_docs").fetchone()[0]
             sync_rows = conn.execute("SELECT data FROM sync_docs").fetchall()
             codes = conn.execute("SELECT COUNT(*) FROM email_codes").fetchone()[0]
+            day_start = now - (now % 86400000)
+            today_signups = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE created_at >= ?", (day_start,)
+            ).fetchone()[0]
+            today_codes = conn.execute(
+                "SELECT COUNT(*) FROM email_codes WHERE created_at >= ?", (day_start,)
+            ).fetchone()[0]
         themes: dict[str, int] = {}
         fonts: dict[str, int] = {}
         speeds: list[float] = []
@@ -1406,6 +1438,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "syncUsers": sync_docs,
                 "syncBytes": sync_bytes,
                 "emailCodes": codes,
+                "todaySignups": today_signups,
+                "todayCodes": today_codes,
+                "dailySignupLimit": int(self.server.config.daily_signup_limit),
+                "dailyCodeLimit": int(self.server.config.daily_code_limit),
                 "avgPlaybackSpeed": round(sum(speeds) / len(speeds), 2) if speeds else None,
                 "themePrefs": themes,
                 "fontPrefs": fonts,
@@ -1564,6 +1600,15 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(
                 503, "mail_not_configured", "邮件服务未配置，请联系管理员"
             )
+        # daily registration cap: only affects creating new accounts (existing users can still log in)
+        signup_limit = int(self.server.config.daily_signup_limit)
+        if (purpose == "register" or (purpose == "login" and existing is None)) and signup_limit > 0:
+            if self.server.count_signups_today() >= signup_limit:
+                raise ApiError(429, "daily_signup_limit", "今日注册名额已满，请明天再试")
+        # daily mail/code cap to stay within the Brevo free plan and limit abuse
+        code_limit = int(self.server.config.daily_code_limit)
+        if code_limit > 0 and self.server.count_codes_today() >= code_limit:
+            raise ApiError(429, "daily_code_limit", "今日验证码发送额度已用完，请明天再试")
 
         code_user_id: str | None
         if purpose == "reset" or purpose == "login":
@@ -1592,6 +1637,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
 
         if self.server.find_user_by_email(email) is not None:
             raise ApiError(409, "email_registered", "该邮箱已注册，请直接登录")
+        signup_limit = int(self.server.config.daily_signup_limit)
+        if signup_limit > 0 and self.server.count_signups_today() >= signup_limit:
+            raise ApiError(429, "daily_signup_limit", "今日注册名额已满，请明天再试")
 
         result = self.server.verify_code(email, "register", code, None)
         if not result.ok:
@@ -1644,6 +1692,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         email = normalize_email(body.get("email"))
         code = parse_code(body.get("code"))
         existing = self.server.find_user_by_email(email)
+        if existing is None:
+            signup_limit = int(self.server.config.daily_signup_limit)
+            if signup_limit > 0 and self.server.count_signups_today() >= signup_limit:
+                raise ApiError(429, "daily_signup_limit", "今日注册名额已满，请明天再试")
         user_id_for_code = existing["id"] if existing is not None else None
         result = self.server.verify_code(email, "login", code, user_id_for_code)
         if not result.ok:
@@ -2027,7 +2079,7 @@ function saveToken(){token=document.getElementById('token').value.trim();localSt
 function logout(){localStorage.removeItem('nomi_admin_token');token='';location.reload()}
 async function enter(){document.getElementById('loginErr').textContent='';if(!token){document.getElementById('login').style.display='block';document.getElementById('app').style.display='none';return}try{await api('/stats');document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';await loadAll()}catch(e){document.getElementById('loginErr').textContent=e.message;document.getElementById('login').style.display='block';document.getElementById('app').style.display='none'}}
 async function loadAll(){await Promise.all([loadStats(),loadUsers()])}
-async function loadStats(){const j=await api('/stats');const s=j.stats;const items=[['用户总数',s.users],['近 7 天新增',s.newUsers7d],['7 天活跃用户',s.activeUsers7d],['已同步用户',s.syncUsers],['书签总数',s.bookmarksSynced],['同步数据量',(s.syncBytes/1024).toFixed(1)+' KB'],['已禁用用户',s.disabledUsers],['平均语速',s.avgPlaybackSpeed==null?'—':s.avgPlaybackSpeed+'×'],['主题偏好',Object.entries(s.themePrefs||{}).map(([k,v])=>k+':'+v).join(' ')||'—']];
+async function loadStats(){const j=await api('/stats');const s=j.stats;const items=[['用户总数',s.users],['近 7 天新增',s.newUsers7d],['今日注册 / 上限',s.todaySignups+' / '+(s.dailySignupLimit>0?s.dailySignupLimit:'不限')],['今日验证码 / 上限',s.todayCodes+' / '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],['7 天活跃用户',s.activeUsers7d],['已同步用户',s.syncUsers],['书签总数',s.bookmarksSynced],['同步数据量',(s.syncBytes/1024).toFixed(1)+' KB'],['已禁用用户',s.disabledUsers],['平均语速',s.avgPlaybackSpeed==null?'—':s.avgPlaybackSpeed+'×'],['主题偏好',Object.entries(s.themePrefs||{}).map(([k,v])=>k+':'+v).join(' ')||'—']];
 document.getElementById('cards').innerHTML=items.map(x=>'<div class="card"><div class="k">'+esc(x[0])+'</div><div class="v">'+esc(x[1])+'</div></div>').join('')}
 async function loadUsers(){const q=encodeURIComponent(document.getElementById('q').value.trim());const j=await api('/users?limit=100&q='+q);document.getElementById('userCount').textContent='共 '+j.total+' 位用户';document.getElementById('rows').innerHTML=j.users.map(u=>'<tr onclick="showUser(\''+esc(u.id)+'\')"><td><b>'+esc(u.nickname||'—')+'</b><div class="muted">'+esc(u.id)+'</div></td><td>'+esc(u.email)+'</td><td>'+(u.disabled?'<span class="tag bad">已禁用</span>':'<span class="tag ok">正常</span>')+'</td><td>'+(u.syncUpdatedAt?'<span class="tag">已同步</span>':'<span class="tag">未同步</span>')+'</td><td>'+esc(fmt(u.createdAt))+'</td><td>'+esc(fmt(u.syncUpdatedAt))+'</td></tr>').join('')}
 async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(id));const u=j.user;const prefs=u.prefs||{};const sum=u.syncSummary||{};const d=document.getElementById('detailBody');d.innerHTML='<div class="row" style="justify-content:space-between"><h2 style="margin:0;font-size:17px">'+esc(u.nickname||'未命名')+'</h2><button class="ghost" onclick="closeDetail()">关闭</button></div><div class="muted">'+esc(u.email)+' · '+esc(u.id)+'</div><div class="row"><span class="tag">'+(u.emailVerified?'邮箱已验证':'邮箱未验证')+'</span><span class="tag '+(u.disabled?'bad':'ok')+'">'+(u.disabled?'已禁用':'正常')+'</span><span class="tag">登录会话 '+u.activeSessions+'</span></div><div class="row"><button class="'+(u.disabled?'':'danger')+'" onclick="toggleDisable(\''+esc(u.id)+'\','+(u.disabled?'false':'true')+')">'+(u.disabled?'恢复账号':'禁用账号')+'</button><button class="danger" onclick="delUser(\''+esc(u.id)+'\')">删除用户及云端数据</button></div><p class="muted">注册：'+esc(fmt(u.createdAt))+' · 最近同步：'+esc(fmt(u.syncUpdatedAt))+'</p><h3>同步概况</h3><div class="row"><span class="tag">书籍进度 '+sum.books+'</span><span class="tag">书签 '+sum.bookmarks+'</span><span class="tag">历史 '+sum.history+'</span></div><h3>偏好信息</h3><pre>'+esc(JSON.stringify(prefs,null,2))+'</pre><h3>同步数据</h3><pre>'+esc(JSON.stringify(u.syncData,null,2))+'</pre>';document.getElementById('detail').style.display='flex'}catch(e){alert(e.message)}}
