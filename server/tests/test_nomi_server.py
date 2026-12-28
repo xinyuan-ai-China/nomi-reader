@@ -1677,7 +1677,15 @@ class MailerAndHttpEdgeTests(ServerTestCase):
         self.assertEqual(landing.status, 200)
         self.assertIn("text/html", landing.headers.get("content-type", ""))
         self.assertIn("诺眠 Nomi", landing.raw.decode("utf-8"))
+        self.assertIn('<link rel="icon" type="image/png" href="/icon.png">', landing.raw.decode("utf-8"))
         self.assertNotIn("script-src", landing.headers.get("content-security-policy", ""))
+
+        # Favicon / launcher icon is the real app icon and is served as PNG.
+        icon = http_request(self.harness.base_url, "GET", "/icon.png")
+        self.assertEqual(icon.status, 200)
+        self.assertEqual(icon.headers.get("content-type", ""), "image/png")
+        self.assertTrue(icon.raw.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(icon.raw), 1000)
 
         # Unknown routes -> 404 JSON.
         for method, path in [("GET", "/api/v1/unknown"), ("POST", "/"), ("GET", "/api/v1/health/"), ("POST", "/api/v1/nope")]:
