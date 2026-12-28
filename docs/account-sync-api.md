@@ -1,6 +1,6 @@
 # 诺眠账号与云同步 API（v1）
 
-客户端固定使用诺眠官方账号服务地址（当前为 `http://34.55.249.222`），用户界面不提供服务器地址输入，登录令牌不会被重定向到第三方服务器；本地调试可修改 `AccountStore.DEFAULT_SERVER_URL` 后重新构建。服务端参考实现位于仓库 `server/`（Python 3 标准库，无第三方依赖）。
+客户端固定使用诺眠官方账号服务地址（当前为 `https://nomi-reader.duckdns.org`），用户界面不提供服务器地址输入，登录令牌不会被重定向到第三方服务器；本地调试可修改 `AccountStore.DEFAULT_SERVER_URL` 后重新构建。服务端参考实现位于仓库 `server/`（Python 3 标准库，无第三方依赖）。
 
 ## 通用约定
 
