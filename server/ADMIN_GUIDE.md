@@ -159,3 +159,43 @@ docker compose up -d --build
 # Nginx 配置放到 /etc/nginx/sites-available/nomi.conf，certbot 申请证书后 reload
 curl -I https://nomi.example.com/admin   # 应返回 200 且带 CSP / X-Frame-Options 等安全头
 ```
+
+---
+
+## 9. 使用 Brevo 免费 SMTP + 每日注册/验证码额度（推荐正式运营）
+
+### 9.1 为什么用 Brevo
+- 免费额度约 **300 封/天**（以 Brevo 当期政策为准），足够小规模运营；
+- 专业事务邮件通道，送达 Gmail / Outlook / QQ / 163 比个人 QQ 邮箱稳定；
+- 可查看投递日志、退信与统计，不占用个人邮箱，不会被个人邮箱风控连坐。
+
+### 9.2 Brevo 配置步骤
+1. 注册 `https://www.brevo.com/`，进入 **Senders, Domains & Dedicated IPs → Senders** 添加并验证发件邮箱（推荐用自己的域名邮箱，并配置域名的 SPF / DKIM / DMARC）。
+2. 右上角头像 → **SMTP & API → SMTP**，复制 **SMTP key**（形如 `xsmtpsib-...`）和登录名（通常是 Brevo 账号邮箱）。
+3. 修改服务器 `server/.env`：
+
+```env
+NOMI_SMTP_HOST=smtp-relay.brevo.com
+NOMI_SMTP_PORT=587
+NOMI_SMTP_USER=你的Brevo登录邮箱
+NOMI_SMTP_PASS=xsmtpsib-你的SMTP-key
+NOMI_SMTP_FROM=已验证的发件邮箱
+NOMI_SMTP_SSL=0
+NOMI_SMTP_STARTTLS=1
+```
+
+4. 重启：`docker compose up -d --build`；后台日志应显示 `mailConfigured=True`。
+
+### 9.3 每日注册与验证码额度（已内置）
+在 `.env` 中设置：
+
+```env
+NOMI_DAILY_SIGNUP_LIMIT=20    # 每天最多新增 20 个账号（UTC 0 点重置，0 = 不限）
+NOMI_DAILY_CODE_LIMIT=100     # 每天最多发送 100 封验证码（约为 Brevo 免费 300 封/天的 1/3，留余量）
+```
+
+行为说明：
+- **每日注册上限**：达到 `NOMI_DAILY_SIGNUP_LIMIT` 后，新邮箱发送验证码 / 自动注册会返回「今日注册名额已满，请明天再试」；**已注册老用户仍可正常收验证码登录**。
+- **每日验证码上限**：当天（UTC）发送的验证码总数达到 `NOMI_DAILY_CODE_LIMIT` 后，接口返回「今日验证码发送额度已用完，请明天再试」，避免超出 Brevo 免费额度或被刷爆。
+- 管理后台 `/admin` 的统计卡片会显示「今日注册 / 上限」「今日验证码 / 上限」，方便随时观察当天用量；需要临时调高/调低只需改 `.env` 后重启服务。
+- 配合应用层 IP 限流（每 IP 6 次/分钟、30 次/小时发验证码）与 Cloudflare Rate Limiting，可同时控制成本和攻击面。
