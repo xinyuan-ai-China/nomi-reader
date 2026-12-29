@@ -4,6 +4,12 @@
 
 > 版本号保持 **1.0.0 / versionCode 10000**（`AndroidManifest.xml`、`BuildInfo.java`、`apk/build.sh` 同步），覆盖原 v1.0.0 安装包与标签。本机无 JDK / Android SDK，客户端改动仅做静态检查，APK 由 GitHub Actions 构建后需真机验收。
 
+### 官网重构（2026-12-29 续）
+- **主视觉修复**：官网 hero 里的手机样机封面不再用 `/icon.png` 拉伸充当书封，改为内联 SVG 夜景书封（夜空渐变、弯月、星点、山丘），`object-fit` 不再把图标拉变形；右侧两张浮动标签（离线朗读 / NOMI PRO）移到样机外沿（上方 `top:-15px` 与左下 `bottom:-15px`），不再遮挡「朗读中 · 1.0×」等界面文字。
+- **核心体验改自动轮播**：6 张功能卡片由静态网格改为横向自动轮播（`#featureCarousel`），桌面显示 3 张、≤920px 显示 2 张、≤620px 显示 1 张，每 4.2 秒切换一组；带左右按钮和按可见组数动态生成的分页点；鼠标悬停 / 键盘聚焦 / 页面切到后台时暂停，`prefers-reduced-motion` 下不自动播放且关闭过渡。功能图标全部由 emoji 换成内联 SVG 线性图标，播控条符号（⏮ ▶ ⏭）也改为 SVG。
+- **文案重写去 AI 味**：去掉英文 eyebrow / kicker（`Made for quiet moments`、`Core experience`、`Support & PRO`、`Privacy · Openness · Trust`、`Interface preview`）、煽情口号和 emoji，改为平实具体的开发者口吻；保留全部事实信息（本地优先、免费功能范围、PRO 内容与 ¥6.6/月 / ¥60/年方案、个人收款码 + 8 位备注码 + 人工核对、隐私收集范围、AGPL-3.0 与品牌 / 收款码授权边界、7 条 FAQ）。
+- **CSP 与测试**：轮播脚本抽成 `LANDING_JS`，`LANDING_CSP` 用 `script-src 'sha256-…'` 哈希放行内联脚本并替换官网路由原来的无脚本 CSP；`LANDING_HTML` 通过 `__LANDING_JS__` 占位符注入。服务端测试在 `test_sponsor_copy_and_pages` 中原有 6 个关键词 / 不含「卖惨」断言外，新增轮播结构（6 张卡片、SVG 书封、无旧英文 kicker / emoji）与 CSP 哈希逐字节匹配断言，32 项测试全部通过。
+
 ### 赞助流程与社区收口修订（2026-12-29 续）
 - **PRO 语气重写（不再卖惨）**：官网 `LANDING_HTML`、客户端 `MeTab` / `AiMusicActivity` / `AiMusicSheet` / `PlaybackSheets` 与 `LegalDocs` 统一改为温和、有温度的说法——先说明「不开 PRO，阅读、听书、书签、导入、本地音乐、离线语音等绝大部分功能照常可用，没有时间限制」，PRO 定位为「一份自愿的小小赞助 / 给作者续杯咖啡」，能解锁账号云同步、WebDAV / 自定义 HTTP、诺眠专属 TTS 声线（云深 / 景行 / 清风 / 墨言）与 AI 创作歌曲 / AI 哄睡音乐这几项有持续成本的小功能；锁定弹窗与面板按钮均可直接关闭继续免费用，量力而行。
 - **个人收款码赞助（无商户资质过渡方案）**：服务端新增 `sponsor_claims` 表、`GET /api/v1/pay/sponsor`、`GET/POST /api/v1/pay/sponsor-claims`、`POST /api/v1/pay/sponsor-claims/{id}/submit|cancel`、`GET /sponsor-qr.jpg`（托管 `server/static/sponsor_wechat_qr.jpg`，可随时替换无需发版）以及后台 `GET /api/v1/admin/sponsor-claims`、`POST /api/v1/admin/sponsor-claims/{id}/approve|reject`。流程：服务端为每条赞助生成唯一 8 位备注码（`NM` + 6 位易读字符）→ 用户扫收款码并在微信转账备注中填写备注码、付款后在 App 点「我已付款」并可填付款人提示 → 状态 `pending` → 管理员在 `/admin`「赞助核验」对照微信收款记录核对后点通过 / 拒绝 → 通过时自动 `grant_pro_days` 发放对应天数（`pro_grants.source="sponsor_qr"`、`order_id=claimId`），重复通过幂等不重复发放；拒绝不发放且之后不可再通过；`created` / `pending` 可由用户取消，重复创建返回已有 active claim。金额、天数、方案完全由服务端 `PLANS` 决定，客户端不能指定金额。

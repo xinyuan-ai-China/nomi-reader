@@ -11,6 +11,8 @@ Run from the repo root with::
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -822,11 +824,27 @@ class SponsorClaimTests(ServerTestCase):
         landing = self.api("GET", "/")
         self.assertEqual(landing.status, 200)
         self.assertIn("text/html", landing.headers.get("content-type", ""))
-        self.assertIn("default-src 'none'", landing.headers.get("content-security-policy", ""))
+        csp = landing.headers.get("content-security-policy", "")
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("script-src 'sha256-", csp)
         html = landing.raw.decode("utf-8")
         for text in ("自愿", "个人收款码", "备注码", "绝大部分功能", "人工核对", "不开 PRO"):
             self.assertIn(text, html)
         self.assertNotIn("卖惨", html)
+        # Landing page rewrite: real book-cover SVG (not the app icon stretched),
+        # six feature cards in an auto-playing carousel, no old English kickers/emoji.
+        self.assertIn('id="featureCarousel"', html)
+        self.assertEqual(html.count('class="card car-slide"'), 6)
+        self.assertIn('<div class="cover">\n          <svg', html)
+        self.assertNotIn('<div class="cover"><img', html)
+        for retired in ("Made for quiet moments", "Core experience", "Interface preview",
+                        "轻轻读进梦里", "今晚，换一种方式读完一本书", "🤍", "🎉"):
+            self.assertNotIn(retired, html)
+        # The inline carousel script must match the CSP hash byte-for-byte.
+        m = re.search(r'<script>(.*?)</script>', html, re.S)
+        self.assertIsNotNone(m)
+        digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode("ascii")
+        self.assertIn("script-src 'sha256-%s'" % digest, csp)
         admin = self.api("GET", "/admin").raw.decode("utf-8")
         self.assertIn("个人收款码赞助", admin)
 
