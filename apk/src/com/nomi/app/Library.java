@@ -211,21 +211,35 @@ public final class Library {
     /** Imports one document URI (SAF) into the local shelf. Blocking: call off the main thread. */
     public static Book importUri(Context c, Uri uri) throws Exception {
         String name = displayName(c, uri);
-        String lower = name.toLowerCase(Locale.ROOT);
+        String mime = c.getContentResolver().getType(uri);
+        InputStream in = c.getContentResolver().openInputStream(uri);
+        if (in == null) {
+            throw new IOException("无法读取所选文件");
+        }
+        return importStream(c, name, mime, in);
+    }
+
+    /** v1.1.0: imports a local file (e.g. downloaded from a cloud drive / NAS) into the shelf. */
+    public static Book importFile(Context c, File src) throws Exception {
+        if (src == null || !src.isFile()) {
+            throw new IOException("文件不存在");
+        }
+        return importStream(c, src.getName(), null, new FileInputStream(src));
+    }
+
+    private static Book importStream(Context c, String name, String mime, InputStream in) throws Exception {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         String format;
         if (lower.endsWith(".epub")) {
             format = "epub";
         } else if (lower.endsWith(".txt")) {
             format = "txt";
+        } else if (mime != null && mime.contains("epub")) {
+            format = "epub";
+        } else if (mime != null && mime.startsWith("text/")) {
+            format = "txt";
         } else {
-            String mime = c.getContentResolver().getType(uri);
-            if (mime != null && mime.contains("epub")) {
-                format = "epub";
-            } else if (mime != null && mime.startsWith("text/")) {
-                format = "txt";
-            } else {
-                throw new IOException("目前只支持导入 EPUB 和 TXT（收到：" + name + "）");
-            }
+            throw new IOException("目前只支持导入 EPUB 和 TXT（收到：" + name + "）");
         }
         String id = "b" + System.currentTimeMillis();
         File dir = bookDir(c, id);
@@ -233,10 +247,6 @@ public final class Library {
             throw new IOException("无法创建书库目录");
         }
         File out = new File(dir, "source." + format);
-        InputStream in = c.getContentResolver().openInputStream(uri);
-        if (in == null) {
-            throw new IOException("无法读取所选文件");
-        }
         try {
             OutputStream os = new FileOutputStream(out);
             try {
@@ -439,6 +449,36 @@ public final class Library {
         if (in == null) {
             throw new IOException("无法读取音频");
         }
+        try {
+            OutputStream os = new FileOutputStream(out);
+            try {
+                copy(in, os);
+            } finally {
+                os.close();
+            }
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** v1.1.0: imports a downloaded audio file into filesDir/music with a unique safe name. */
+    public static File importMusicFile(Context c, File src, String displayName) throws Exception {
+        if (src == null || !src.isFile()) {
+            throw new IOException("音频文件不存在");
+        }
+        String name = (displayName == null || displayName.length() == 0 ? src.getName() : displayName)
+                .replaceAll("[\\\\/:*?\"<>|]", "_");
+        File out = new File(musicDir(c), name);
+        int i = 1;
+        while (out.exists()) {
+            out = new File(musicDir(c), i + "_" + name);
+            i++;
+        }
+        InputStream in = new FileInputStream(src);
         try {
             OutputStream os = new FileOutputStream(out);
             try {

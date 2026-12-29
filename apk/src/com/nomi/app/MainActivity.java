@@ -1164,6 +1164,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         kk.addView(k3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         kk.addView(k4, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         content.addView(kk, Ui.lpMatchWrap());
+        content.addView(cloudDriveCard(), Ui.lpMatchWrap());
 
         List<Library.Book> books = Library.list(this);
         List<String> audios = Ambience.musicNames(this);
@@ -1185,12 +1186,69 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 content.addView(head, Ui.lpMatchWrap());
                 content.addView(seg);
                 content.addView(kk, Ui.lpMatchWrap());
+                content.addView(cloudDriveCard(), Ui.lpMatchWrap());
                 buildEmptyAssets(content);
             }
         }
         content.addView(Ui.spacer(this, 8));
         sv.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sv;
+    }
+
+    /** v1.1.0: 资产页「导入书籍 / 导入音频 / 白噪声 / 记忆书签」下方的云盘 · NAS 模块（PRO）。 */
+    private View cloudDriveCard() {
+        LinearLayout card = Ui.row(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(Ui.bg(Ui.CARD, 14, this));
+        card.setElevation(dp(2));
+        card.setPadding(dp(14), dp(11), dp(12), dp(11));
+        LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
+        lp.topMargin = dp(10);
+        lp.bottomMargin = dp(4);
+        card.setLayoutParams(lp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setContentDescription("云盘与 NAS 导入");
+
+        TextView ic = Ui.tv(this, "☁", 18, Ui.BRAND, true);
+        ic.setGravity(Gravity.CENTER);
+        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 12, this));
+        card.addView(ic, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        LinearLayout col = Ui.col(this);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp.leftMargin = dp(11);
+        col.setLayoutParams(clp);
+        LinearLayout tRow = Ui.row(this);
+        tRow.setGravity(Gravity.CENTER_VERTICAL);
+        tRow.addView(Ui.tv(this, "云盘 · NAS 导入", 13.5f, Ui.TEXT, true));
+        TextView pro = Ui.tv(this, "PRO", 9, 0xFFB8863B, true);
+        pro.setPadding(dp(5), dp(1), dp(5), dp(1));
+        pro.setBackground(Ui.bg(Ui.BRAND_SOFT, 6, this));
+        LinearLayout.LayoutParams plp = Ui.lpWrap();
+        plp.leftMargin = dp(6);
+        tRow.addView(pro, plp);
+        col.addView(tRow);
+        TextView sub = Ui.tv(this, "WebDAV / NAS / HTTP 目录直接下载：EPUB、TXT、音频；PDF / Word 需配置 AI API 转阅读版", 10.5f, Ui.TEXT3, false);
+        sub.setLineSpacing(dp(2), 1.35f);
+        LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
+        slp.topMargin = dp(2);
+        col.addView(sub, slp);
+        card.addView(col);
+        card.addView(Ui.tv(this, "›", 18, Ui.TEXT3, false));
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!MeTab.isProActive(MainActivity.this)) {
+                    MeTab.showProLockDialog(MainActivity.this, "云盘 / NAS 导入",
+                            "第三方云盘与 NAS 直连导入属于 NOMI PRO 权益；不赞助仍可正常使用本地阅读、听书、离线语音与发现页公版资源。");
+                    return;
+                }
+                startActivity(new Intent(MainActivity.this, CloudDriveActivity.class));
+            }
+        });
+        return card;
     }
 
     private LinearLayout kingItem(String glyph, String label, View.OnClickListener l) {
@@ -2009,6 +2067,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                     //noinspection ResultOfMethodCallIgnored
                     f.delete();
                 }
+                MusicStore.forgetTrack(MainActivity.this, name);
                 DURATION_CACHE.remove(name);
                 if (wasCur) {
                     Ambience.stopMusic();
