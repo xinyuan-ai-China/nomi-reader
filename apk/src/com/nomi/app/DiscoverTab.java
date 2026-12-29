@@ -614,7 +614,9 @@ public final class DiscoverTab {
 
         LinearLayout top = Ui.row(a);
         top.setGravity(Gravity.TOP);
-        top.addView(Ui.bookCover(a, r.title, r.author, 56, 74, 8));
+        // v1.1.0: real remote cover (book cover / album artwork) with placeholder fallback.
+        boolean isMusic = "音频".equals(r.type);
+        top.addView(RemoteCover.cover(a, r.title, r.author, 56, 74, 8, isMusic, Community.coverCandidates(r)));
         LinearLayout col = Ui.col(a);
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         colLp.leftMargin = dp(a, 11);
@@ -655,6 +657,15 @@ public final class DiscoverTab {
         de.setEllipsize(TextUtils.TruncateAt.END);
         de.setPadding(0, dp(a, 3), 0, 0);
         col.addView(de);
+
+        // v1.1.0: richer metadata fetched from the source (album / genre / duration / tags...)
+        if (r.metaLine != null && r.metaLine.trim().length() > 0) {
+            TextView ml = Ui.tv(a, r.metaLine.trim(), 10.5f, Ui.TEXT2, false);
+            ml.setSingleLine(true);
+            ml.setEllipsize(TextUtils.TruncateAt.END);
+            ml.setPadding(0, dp(a, 3), 0, 0);
+            col.addView(ml);
+        }
 
         // v1.1.0: AI 推荐理由 / 扩展关键词标注
         if (r.aiNote != null && r.aiNote.trim().length() > 0) {

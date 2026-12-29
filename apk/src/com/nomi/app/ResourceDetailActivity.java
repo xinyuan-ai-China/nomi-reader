@@ -79,6 +79,8 @@ public final class ResourceDetailActivity extends Activity {
         i.putExtra("desc", res.desc);
         i.putExtra("downloadUrl", res.downloadUrl);
         i.putExtra("previewUrl", res.previewUrl);
+        i.putExtra("coverUrl", res.coverUrl);
+        i.putExtra("metaLine", res.metaLine);
         i.putExtra("rating", res.rating);
         i.putExtra("ratingsCount", res.ratingsCount);
         i.putExtra("mine", res.mine);
@@ -106,6 +108,8 @@ public final class ResourceDetailActivity extends Activity {
         x.desc = nvl(i.getStringExtra("desc"));
         x.downloadUrl = nvl(i.getStringExtra("downloadUrl"));
         x.previewUrl = nvl(i.getStringExtra("previewUrl"));
+        x.coverUrl = nvl(i.getStringExtra("coverUrl"));
+        x.metaLine = nvl(i.getStringExtra("metaLine"));
         x.rating = i.getDoubleExtra("rating", 0);
         x.ratingsCount = i.getIntExtra("ratingsCount", 0);
         x.mine = i.getBooleanExtra("mine", false);
@@ -204,7 +208,7 @@ public final class ResourceDetailActivity extends Activity {
         // ---- 2. 头部区
         LinearLayout head = Ui.row(this);
         head.setGravity(Gravity.TOP);
-        head.addView(Ui.bookCover(this, r.title, r.author, 86, 115, 12));
+        head.addView(RemoteCover.cover(this, r.title, r.author, 86, 115, 12, "音频".equals(r.type), Community.coverCandidates(r)));
         LinearLayout hcol = Ui.col(this);
         LinearLayout.LayoutParams hclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         hclp.leftMargin = dp(14);
@@ -308,6 +312,13 @@ public final class ResourceDetailActivity extends Activity {
         de.setMaxLines(2);
         de.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(de, Ui.lpMatchWrap());
+
+        if (r.metaLine != null && r.metaLine.trim().length() > 0) {
+            TextView ml = Ui.tv(this, r.metaLine.trim(), 11.5f, Ui.TEXT2, false);
+            ml.setLineSpacing(dp(2), 1.4f);
+            ml.setPadding(0, dp(8), 0, 0);
+            content.addView(ml, Ui.lpMatchWrap());
+        }
 
         // ---- 4.5 v1.1.0: AI 推荐理由 + 授权状态提示
         if (r.aiNote != null && r.aiNote.trim().length() > 0) {

@@ -63,6 +63,8 @@ public final class Community {
         /** v1.1.0: AI 增强检索给出的推荐理由（为空表示未启用或未推荐）。 */
         public String aiNote = "";
         public boolean aiRecommended = false;
+        /** v1.1.0: 音乐等资源的补充信息行（专辑 / 流派 / 时长 / 标签等，尽量从来源接口提取）。 */
+        public String metaLine = "";
     }
 
     /** v1.1.0: 发现页高级搜索选项（类型 / 来源 / 授权范围 / AI 增强）。 */
@@ -204,7 +206,57 @@ public final class Community {
         r.downloadUrl = url;
         r.rating = 4.6;
         r.ratingsCount = 128;
+        if (id != null && id.startsWith("pg-")) {
+            String digits = id.substring(3);
+            if (digits.matches("[0-9]+")) {
+                r.coverUrl = "https://www.gutenberg.org/cache/epub/" + digits + "/pg" + digits + ".cover.medium.jpg";
+            }
+        }
         return r;
+    }
+
+    /**
+     * v1.1.0: cover candidates for a discovered resource. The first entry is the source's own cover
+     * (when provided); books additionally fall back to the Open Library title cover API.
+     */
+    public static String[] coverCandidates(Resource r) {
+        List<String> out = new ArrayList<>();
+        if (r == null) {
+            return new String[0];
+        }
+        String c0 = r.coverUrl == null ? "" : r.coverUrl.trim();
+        if (c0.startsWith("http://") || c0.startsWith("https://")) {
+            out.add(c0);
+        }
+        if (!"音频".equals(r.type)) {
+            String ol = openLibraryCoverUrl(r.title);
+            if (ol.length() > 0 && !out.contains(ol)) {
+                out.add(ol);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** Open Library cover-by-title URL for a book title ("中文名（English Title）" uses the English part). */
+    public static String openLibraryCoverUrl(String title) {
+        String t = title == null ? "" : title.trim();
+        if (t.length() == 0) {
+            return "";
+        }
+        int l = t.lastIndexOf('（');
+        int rp = t.lastIndexOf('）');
+        if (l >= 0 && rp > l + 1 && hasCjk(t.substring(0, l))) {
+            String inner = t.substring(l + 1, rp).trim();
+            if (inner.length() > 0 && !hasCjk(inner)) {
+                t = inner;
+            }
+        }
+        // Drop a trailing parenthetical edition note for cleaner matching.
+        t = t.replaceAll("\\s*[（(][^（()）]*[)）]\\s*$", "").trim();
+        if (t.length() == 0) {
+            return "";
+        }
+        return "https://covers.openlibrary.org/b/title/" + enc(t) + "-M.jpg?default=false";
     }
 
     /** 中文热搜标签 → 古腾堡目录可命中的英文关键词；用于本地目录匹配与联网检索。 */
@@ -1328,7 +1380,35 @@ public final class Community {
                 r.license = (lic.length() > 0 ? "CC " + lic.toUpperCase(Locale.ROOT) + (ver.length() > 0 ? " " + ver : "") + " · 免费开放授权" : "免费开放授权");
                 long durRaw = o.optLong("duration", 0L);
                 int durSec = durRaw > 10000L ? (int) (durRaw / 1000L) : (int) durRaw;
+                StringBuilder tags = new StringBuilder();
+                JSONArray tagArr = o.optJSONArray("tags");
+                if (tagArr != null) {
+                    for (int k = 0; k < tagArr.length() && tags.length() < 40; k++) {
+                        JSONObject tg = tagArr.optJSONObject(k);
+                        String tn = tg == null ? "" : tg.optString("name", "").trim();
+                        if (tn.length() == 0) {
+                            continue;
+                        }
+                        if (tags.length() > 0) {
+                            tags.append(" / ");
+                        }
+                        tags.append(tn);
+                    }
+                }
+                String thumb = o.optString("thumbnail", "").trim();
+                if (thumb.startsWith("http://") || thumb.startsWith("https://")) {
+                    r.coverUrl = thumb;
+                }
+                String meta = "";
+                if (durSec > 0) {
+                    meta += "时长 " + fmtAudioDuration(durSec);
+                }
+                if (tags.length() > 0) {
+                    meta += (meta.length() > 0 ? " · " : "") + "标签 " + tags;
+                }
+                r.metaLine = meta;
                 r.desc = "免费开放授权音乐" + (durSec > 0 ? " · 时长 " + fmtAudioDuration(durSec) : "")
+                        + (tags.length() > 0 ? " · 标签 " + tags : "")
                         + "，加入音频资产后可在音乐页 / 混音中播放。";
                 r.downloadUrl = fileUrl;
                 r.previewUrl = o.optString("foreign_landing_url", "");
@@ -1344,7 +1424,7 @@ public final class Community {
     // ---- source 5: Wikimedia Commons audio files
     private static boolean searchCommonsAudio(String q, List<Resource> out) {
         String url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8"
-                + "&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&format=json&utf8=1&gsrsearch=" + enc(q + " filetype:audio");
+                + "&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=300&format=json&utf8=1&gsrsearch=" + enc(q + " filetype:audio");
         String body = httpGet(url, 5000);
         if (body == null) {
             return false;
@@ -1413,6 +1493,22 @@ public final class Community {
                     }
                 } catch (Throwable ignored) {
                 }
+                String thumb = info.optString("thumburl", "").trim();
+                if (thumb.startsWith("http://") || thumb.startsWith("https://")) {
+                    r.coverUrl = thumb;
+                }
+                String album = "";
+                if (ext != null) {
+                    album = stripHtml(optExt(ext, "Album"));
+                }
+                String meta = "";
+                if (album.length() > 0) {
+                    meta += "专辑《" + clip(album, 30) + "》";
+                }
+                if (durSec > 0) {
+                    meta += (meta.length() > 0 ? " · " : "") + "时长 " + fmtAudioDuration(durSec);
+                }
+                r.metaLine = meta;
                 r.desc = (desc.length() > 0 ? clip(desc, 70) + " · " : "维基共享资源免费音频")
                         + (durSec > 0 ? "时长 " + fmtAudioDuration(durSec) + " · " : "")
                         + "加入音频资产后可在音乐页 / 混音中播放。";
@@ -1564,15 +1660,38 @@ public final class Community {
                 r.type = "音频";
                 r.source = "iTunes Search API · Apple 音乐试听";
                 r.license = "免费试听片段（约 30 秒）";
+                String year = o.optString("releaseDate", "");
+                if (year.length() >= 4) {
+                    year = year.substring(0, 4);
+                }
+                String meta = "";
+                if (artist.length() > 0) {
+                    meta += "歌手 " + clip(artist, 30);
+                }
+                if (album.length() > 0) {
+                    meta += (meta.length() > 0 ? " · " : "") + "专辑《" + clip(album, 30) + "》";
+                }
+                if (genre.length() > 0) {
+                    meta += (meta.length() > 0 ? " · " : "") + "流派 " + genre;
+                }
+                if (year.length() == 4) {
+                    meta += (meta.length() > 0 ? " · " : "") + "发行 " + year;
+                }
+                if (durMs > 0) {
+                    meta += (meta.length() > 0 ? " · " : "") + "原曲时长 " + fmtAudioDuration((int) Math.round(durMs / 1000.0));
+                }
+                r.metaLine = meta;
                 r.desc = "Apple 音乐提供的免费试听片段（约 30 秒，非完整歌曲）"
                         + (album.length() > 0 ? " · 专辑《" + clip(album, 30) + "》" : "")
                         + (genre.length() > 0 ? " · " + genre : "")
                         + (durMs > 0 ? " · 原曲 " + fmtAudioDuration((int) Math.round(durMs / 1000.0)) : "")
                         + "，加入音频资产后可在音乐页 / 混音中播放。";
                 r.downloadUrl = preview;
+                r.previewUrl = o.optString("trackViewUrl", "").trim();
                 String art = o.optString("artworkUrl100", "").trim();
                 if (art.length() > 0) {
-                    r.coverUrl = art;
+                    // Ask Apple for a sharper 400x400 artwork instead of the 100x100 thumbnail.
+                    r.coverUrl = art.replace("100x100bb", "400x400bb");
                 }
                 out.add(r);
                 added++;
@@ -1675,6 +1794,10 @@ public final class Community {
                         + "，加入音频资产后可在音乐页 / 混音中播放。";
                 r.downloadUrl = "https://archive.org/download/" + enc(identifier) + "/" + enc(fileName);
                 r.previewUrl = "https://archive.org/details/" + enc(identifier);
+                // Archive.org serves an item thumbnail (album cover / item image) at services/img/<id>.
+                r.coverUrl = "https://archive.org/services/img/" + enc(identifier);
+                String creatorTxt = creator == null ? "" : creator.trim();
+                r.metaLine = creatorTxt.length() > 0 ? "创作者 " + clip(creatorTxt, 40) : "";
                 out.add(r);
                 added++;
             }
@@ -1859,9 +1982,11 @@ public final class Community {
             if (out.isFile() && out.length() > 500) {
                 return;
             }
-            String cover = r == null || r.coverUrl == null ? "" : r.coverUrl.trim();
-            if (cover.length() > 0 && tryDownloadCover(cover, out)) {
-                return;
+            String[] covers = coverCandidates(r);
+            for (String cover : covers) {
+                if (cover != null && cover.length() > 0 && tryDownloadCover(cover, out)) {
+                    return;
+                }
             }
             if (r != null && r.title != null && r.title.trim().length() > 0) {
                 String ol = "https://covers.openlibrary.org/b/title/" + enc(r.title.trim()) + "-L.jpg?default=false";
