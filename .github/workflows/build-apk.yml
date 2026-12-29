@@ -62,7 +62,8 @@ jobs:
             V="${GITHUB_REF#refs/tags/v}"
             VERSION_NAME="$V"
             IFS=. read -r MA MI PA <<< "${V%%-*}"
-            VERSION_CODE="$(( ${MA:-0} * 10000 + ${MI:-0} * 100 + ${PA:-0} ))"
+            # v1.1.0 = 11000: MA*10000 + MI*1000 + PA*100 (1.0.0 -> 10000, 1.2.0 -> 12000, 2.0.0 -> 20000)
+            VERSION_CODE="$(( ${MA:-0} * 10000 + ${MI:-0} * 1000 + ${PA:-0} * 100 ))"
           else
             VERSION_NAME="dev-${GITHUB_RUN_NUMBER}"
             VERSION_CODE=1
