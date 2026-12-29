@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.net.wifi.WifiManager;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
@@ -300,6 +301,7 @@ public final class PlaybackService extends Service {
     private ExecutorService bg;
     private ExecutorService net;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private NotificationManager nm;
 
     private volatile int token = 0;
@@ -622,6 +624,45 @@ public final class PlaybackService extends Service {
             startForeground(NOTIF_ID, buildNotification("准备朗读…"));
         } catch (Throwable ignored) {
         }
+        updatePlaybackLocks();
+    }
+
+    /** v1.1.0: keep CPU (and Wi-Fi for remote TTS) awake only while actually playing/preparing. */
+    private void updatePlaybackLocks() {
+        boolean need = statePlaying || statePreparing;
+        try {
+            if (need) {
+                if (wakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nomi:playback");
+                        wakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (wakeLock != null) {
+                    // Refresh the timeout on every state change so long listening sessions never lose the lock.
+                    wakeLock.acquire(12 * 60 * 60 * 1000L);
+                }
+                if (wifiLock == null) {
+                    WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                    if (wm != null) {
+                        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "nomi:playback-wifi");
+                        wifiLock.setReferenceCounted(false);
+                    }
+                }
+                if (wifiLock != null && !wifiLock.isHeld()) {
+                    wifiLock.acquire();
+                }
+            } else {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -644,8 +685,23 @@ public final class PlaybackService extends Service {
             nextSeg();
         } else if (ACTION_PREV.equals(action)) {
             prevSeg();
+        } else if (action.length() == 0) {
+            // v1.1.0: the system recreated the sticky service after the process was killed while
+            // the screen was off. Resume narration from the persisted position.
+            if (!statePlaying && !statePreparing && script == null) {
+                String bid = Prefs.lastBookId(this);
+                if (bid != null && bid.length() > 0 && Library.get(this, bid) != null) {
+                    beginPlay(bid, Prefs.lastPlayChapter(this), Prefs.lastPlayMode(this), Prefs.lastPlaySeg(this));
+                }
+            }
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Swiping the app from recents must not interrupt narration; keep the foreground service alive.
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -674,6 +730,12 @@ public final class PlaybackService extends Service {
         if (wakeLock != null && wakeLock.isHeld()) {
             try {
                 wakeLock.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            try {
+                wifiLock.release();
             } catch (Throwable ignored) {
             }
         }
@@ -739,6 +801,7 @@ public final class PlaybackService extends Service {
         stateScript = null;
         markPlaying(false);
         statePreparing = true;
+        updatePlaybackLocks();
         statePaused = false;
         status = "正在准备…";
         Prefs.setLastPlay(this, bookId, chapterIdx, Math.max(0, startSeg), md);
@@ -879,6 +942,7 @@ public final class PlaybackService extends Service {
                 stateSegCount = 0;
                 statePreparing = false;
                 markPlaying(false);
+                updatePlaybackLocks();
                 status = "加载失败：" + shortMsg(t);
                 setNotice(status);
                 updateNotification();
@@ -1350,6 +1414,10 @@ public final class PlaybackService extends Service {
                     return true;
                 }
             });
+            try {
+                mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+            } catch (Throwable ignored) {
+            }
             mp.prepare();
             mp.start();
             remotePlayer = mp;
@@ -1481,6 +1549,7 @@ public final class PlaybackService extends Service {
         stateSegCount = 0;
         markPlaying(false);
         statePreparing = true;
+        updatePlaybackLocks();
         stateScript = null;
         status = "正在准备下一章…";
         updateNotification();
@@ -1509,6 +1578,7 @@ public final class PlaybackService extends Service {
         stateSegCount = 0;
         markPlaying(false);
         statePreparing = false;
+        updatePlaybackLocks();
         status = msg;
         updateNotification();
         scheduleStop(2600);
@@ -1529,6 +1599,7 @@ public final class PlaybackService extends Service {
             flushListenTime();
             statePlaying = false;
         }
+        updatePlaybackLocks();
     }
 
     private void flushListenTime() {
@@ -1603,6 +1674,7 @@ public final class PlaybackService extends Service {
         stateSegCount = 0;
         markPlaying(false);
         statePreparing = false;
+        updatePlaybackLocks();
         stateChapterTitle = "";
         status = "已停止";
         SleepTimer.cancel();
@@ -1633,6 +1705,7 @@ public final class PlaybackService extends Service {
         stateSegCount = 0;
         markPlaying(false);
         statePreparing = false;
+        updatePlaybackLocks();
         status = "睡眠定时已到，晚安";
         setNotice("睡眠定时已到，晚安");
         SleepTimer.cancel();
@@ -1686,6 +1759,7 @@ public final class PlaybackService extends Service {
         stateSegCount = 0;
         markPlaying(false);
         statePreparing = false;
+        updatePlaybackLocks();
         status = "本章播完，晚安";
         setNotice("本章播完，晚安");
         SleepTimer.cancel();

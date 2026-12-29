@@ -15,10 +15,12 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 
 /**
  * Foreground service for the PURE MUSIC layer (v0.7.0): gives the imported-music playlist its own
@@ -49,6 +51,8 @@ public final class MusicService extends Service {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationManager nm;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private MediaSession session;
     private BroadcastReceiver noisyReceiver;
     private boolean noisyRegistered = false;
@@ -158,9 +162,59 @@ public final class MusicService extends Service {
             if (ms >= 0) {
                 Ambience.seekMusic(ms);
             }
+        } else if (action.length() == 0) {
+            // v1.1.0: recreated by the system (sticky) after the process was killed while the screen was off.
+            if (!Ambience.musicPlaying() && !Ambience.isMusicPaused() && Prefs.musicActive(this)) {
+                Ambience.playMusic(this, Prefs.musicVolume(this));
+                if (Prefs.musicPausedState(this) && Ambience.musicPlaying()) {
+                    Ambience.toggleMusic(this);
+                }
+            }
         }
         refreshFromState();
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    /** v1.1.0: keep CPU + Wi-Fi awake while the pure-music layer is actually playing. */
+    private void updateLocks(boolean playing) {
+        try {
+            if (playing) {
+                if (wakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nomi:music");
+                        wakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (wakeLock != null) {
+                    wakeLock.acquire(12 * 60 * 60 * 1000L);
+                }
+                if (wifiLock == null) {
+                    WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                    if (wm != null) {
+                        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "nomi:music-wifi");
+                        wifiLock.setReferenceCounted(false);
+                    }
+                }
+                if (wifiLock != null && !wifiLock.isHeld()) {
+                    wifiLock.acquire();
+                }
+            } else {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Keep playing even when the task is swiped away from recents.
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -184,6 +238,7 @@ public final class MusicService extends Service {
         } catch (Throwable ignored) {
         }
         session = null;
+        updateLocks(false);
         if (instance == this) {
             instance = null;
         }
@@ -244,9 +299,11 @@ public final class MusicService extends Service {
         }
         boolean active = Ambience.musicPlaying() || Ambience.isMusicPaused();
         if (!active) {
+            updateLocks(false);
             shutdownSelf();
             return;
         }
+        updateLocks(Ambience.musicPlaying());
         syncSession();
         if (nm != null) {
             try {

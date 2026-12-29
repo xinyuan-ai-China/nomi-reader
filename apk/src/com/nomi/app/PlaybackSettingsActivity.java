@@ -5,7 +5,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,6 +37,7 @@ public final class PlaybackSettingsActivity extends Activity {
     private TextView valToc;
     private TextView valCollection;
     private TextView valTimer;
+    private TextView valKeep;
     private String coverKey = "";
     private boolean built = false;
 
@@ -60,6 +64,47 @@ public final class PlaybackSettingsActivity extends Activity {
         }
         if (built) {
             refreshInfo();
+            updateKeepRow();
+        }
+    }
+
+    private boolean ignoringBatteryOptimizations() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void updateKeepRow() {
+        if (valKeep == null) {
+            return;
+        }
+        boolean ok = ignoringBatteryOptimizations();
+        valKeep.setText(ok ? "已开启" : "去开启");
+        valKeep.setTextColor(ok ? Ui.BRAND : Ui.TEXT3);
+    }
+
+    private void requestBackgroundExemption() {
+        if (ignoringBatteryOptimizations()) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t) {
+                Ui.toast(this, "系统未提供电池优化设置入口");
+            }
+            return;
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t2) {
+                Ui.toast(this, "请到系统设置 → 电池 → 电池优化中允许诺眠后台运行");
+            }
         }
     }
 
@@ -258,6 +303,21 @@ public final class PlaybackSettingsActivity extends Activity {
             }
         }), Ui.lpMatchWrap());
         page.addView(gSleep, Ui.lpMatchWrap());
+
+        // ---------------- 分组「后台保活」
+        page.addView(Ui.sectionTitle(this, "后台保活"));
+        LinearLayout gKeep = Ui.listGroup(this);
+        valKeep = rowItem(gKeep, "⛨", "忽略电池优化", "允许本应用在息屏与深度休眠时继续朗读 / 播放音乐（系统设置 → 电池优化）", "", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestBackgroundExemption();
+            }
+        });
+        page.addView(gKeep, Ui.lpMatchWrap());
+        TextView keepNote = Ui.tv(this, "息屏后播放中断通常由系统省电策略清理后台造成。开启「忽略电池优化」并在最近任务中锁定本应用可显著减少卡顿；不同品牌手机还可在系统管家中允许自启动与后台运行。", 11, Ui.TEXT3, false);
+        keepNote.setLineSpacing(dp(2), 1.4f);
+        keepNote.setPadding(dp(2), dp(10), dp(2), 0);
+        page.addView(keepNote, Ui.lpMatchWrap());
 
         TextView note = Ui.tv(this, "以上设置只作用于当前播放，不会改写全局默认；全部播放相关选项都集中在这里。", 11, Ui.TEXT3, false);
         note.setLineSpacing(dp(2), 1.4f);

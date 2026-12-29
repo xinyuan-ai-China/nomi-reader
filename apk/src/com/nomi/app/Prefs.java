@@ -531,6 +531,46 @@ public final class Prefs {
         return (mins / 60) + " 小时 " + (mins % 60) + " 分";
     }
 
+    // ---------- v1.1.0: background keep-alive & sleep timer persistence ----------
+    public static long sleepTimerEnd(Context c) {
+        return sp(c).getLong("sleep_end", 0L);
+    }
+
+    public static String sleepTimerLabel(Context c) {
+        return sp(c).getString("sleep_label", "");
+    }
+
+    public static void setSleepTimerState(Context c, long endElapsed, String label) {
+        sp(c).edit()
+                .putLong("sleep_end", Math.max(0L, endElapsed))
+                .putString("sleep_label", label == null ? "" : label)
+                .apply();
+    }
+
+    /** True while the pure-music player was playing or paused (used to restore after process death). */
+    public static boolean musicActive(Context c) {
+        return sp(c).getBoolean("music_active", false);
+    }
+
+    public static boolean musicPausedState(Context c) {
+        return sp(c).getBoolean("music_paused", false);
+    }
+
+    public static void setMusicActive(Context c, boolean active, boolean paused) {
+        sp(c).edit()
+                .putBoolean("music_active", active)
+                .putBoolean("music_paused", paused)
+                .apply();
+    }
+
+    public static String musicPlaylist(Context c) {
+        return sp(c).getString("music_playlist", "all");
+    }
+
+    public static void setMusicPlaylist(Context c, String id) {
+        sp(c).edit().putString("music_playlist", id == null || id.length() == 0 ? "all" : id).apply();
+    }
+
     public static LlmClient.LlmConfig llm(Context c) {
         LlmClient.LlmConfig cfg = new LlmClient.LlmConfig();
         cfg.baseUrl = llmBase(c);
