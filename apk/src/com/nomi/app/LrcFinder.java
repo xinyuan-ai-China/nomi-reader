@@ -95,9 +95,11 @@ public final class LrcFinder {
                         if (title.length() == 0) {
                             msg = "无法从文件名识别歌名";
                         } else {
+                            // v1.1.0: try 「歌名 - 歌手」 and 「歌手 - 歌名」 both ways, plus embedded tags.
+                            String[][] queries = queryCandidates(app, audio, audioFileName, q);
                             String lrc = null;
                             try {
-                                lrc = searchLrclib(title, artist);
+                                lrc = searchLrclib(queries);
                                 if (lrc != null && lrc.trim().length() > 0) {
                                     src = "LRCLIB";
                                 }
@@ -105,7 +107,7 @@ public final class LrcFinder {
                             }
                             if (lrc == null || lrc.trim().length() == 0) {
                                 try {
-                                    lrc = searchNetease(title, artist);
+                                    lrc = searchNetease(queries);
                                     if (lrc != null && lrc.trim().length() > 0) {
                                         src = "网易云音乐";
                                     }
@@ -159,107 +161,239 @@ public final class LrcFinder {
         return new String[]{title, artist};
     }
 
+    /**
+     * Build ordered {title, artist} candidates: filename interpretation(s) in both orders,
+     * 「歌名 - 歌手」 and 「歌手 - 歌名」, then embedded title/artist tags (and their swap).
+     */
+    private static String[][] queryCandidates(Context app, File audio, String fileName, String[] fallback) {
+        java.util.ArrayList<String[]> list = new java.util.ArrayList<>();
+        addCandidate(list, fallback[0], fallback[1]);
+        String base = fileName == null ? "" : fileName;
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            base = base.substring(0, dot);
+        }
+        base = base.replace('_', ' ').trim();
+        int sep = base.indexOf(" - ");
+        if (sep > 0 && sep + 3 < base.length()) {
+            String a = base.substring(0, sep).trim();
+            String b = base.substring(sep + 3).trim();
+            // A - B may be 「歌名 - 歌手」 or 「歌手 - 歌名」: try both.
+            addCandidate(list, a, b);
+            addCandidate(list, b, a);
+        } else if (base.length() > 0) {
+            addCandidate(list, base, "");
+        }
+        try {
+            MusicMeta.Meta m = MusicMeta.read(app, audio);
+            if (m != null && m.title != null && m.title.trim().length() > 0) {
+                String mt = m.title.trim();
+                String ma = m.artist == null ? "" : m.artist.trim();
+                addCandidate(list, mt, ma);
+                if (ma.length() > 0) {
+                    addCandidate(list, ma, mt);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return list.toArray(new String[0][]);
+    }
+
+    private static void addCandidate(java.util.List<String[]> list, String title, String artist) {
+        if (title == null) {
+            return;
+        }
+        String t = title.trim();
+        String a = artist == null ? "" : artist.trim();
+        if (t.length() == 0) {
+            return;
+        }
+        String key = (t + "\u0001" + a).toLowerCase(Locale.ROOT);
+        for (String[] x : list) {
+            if ((x[0] + "\u0001" + x[1]).toLowerCase(Locale.ROOT).equals(key)) {
+                return;
+            }
+        }
+        list.add(new String[]{t, a});
+    }
+
+    /** Compare one result (track name / artist name) against one {title, artist} candidate. */
+    private static int scoreMatch(String title, String artist, String trRaw, String arRaw) {
+        String tl = title == null ? "" : title.toLowerCase(Locale.ROOT).trim();
+        String al = artist == null ? "" : artist.toLowerCase(Locale.ROOT).trim();
+        String tr = trRaw == null ? "" : trRaw.toLowerCase(Locale.ROOT).trim();
+        String ar = arRaw == null ? "" : arRaw.toLowerCase(Locale.ROOT).trim();
+        int score = 0;
+        if (tr.length() > 0 && tl.length() > 0 && (tr.equals(tl) || tr.contains(tl) || tl.contains(tr))) {
+            score += tr.equals(tl) ? 3 : 2;
+        }
+        if (al.length() > 0 && ar.length() > 0 && (ar.equals(al) || ar.contains(al) || al.contains(ar))) {
+            score += ar.equals(al) ? 3 : 2;
+        }
+        return score;
+    }
+
+    private static int bestScore(String[][] queries, String tr, String ar) {
+        int best = 0;
+        for (String[] q : queries) {
+            int s = scoreMatch(q[0], q[1], tr, ar);
+            if (s > best) {
+                best = s;
+            }
+        }
+        return best;
+    }
+
     // ---------------------------------------------------------------- LRCLIB
 
-    private static String searchLrclib(String title, String artist) throws Exception {
-        String url = "https://lrclib.net/api/search?track_name=" + enc(title)
-                + (artist.length() > 0 ? "&artist_name=" + enc(artist) : "");
-        String body = httpGet(url, 7000);
-        if (body == null) {
-            return null;
-        }
-        JSONArray arr = new JSONArray(body);
-        String tl = title.toLowerCase(Locale.ROOT);
-        String al = artist.toLowerCase(Locale.ROOT);
+    private static String searchLrclib(String[][] queries) throws Exception {
         String bestSynced = null;
         int bestSyncedScore = -1;
         String bestPlain = null;
         int bestPlainScore = -1;
-        int limit = Math.min(arr.length(), 10);
-        for (int i = 0; i < limit; i++) {
-            JSONObject o = arr.optJSONObject(i);
-            if (o == null || o.optBoolean("instrumental", false)) {
+        for (String[] q : queries) {
+            String title = q[0];
+            String artist = q[1];
+            String url = "https://lrclib.net/api/search?track_name=" + enc(title)
+                    + (artist.length() > 0 ? "&artist_name=" + enc(artist) : "");
+            String body = httpGet(url, 7000);
+            if (body == null) {
                 continue;
             }
-            String tr = o.optString("trackName", "").toLowerCase(Locale.ROOT);
-            String ar = o.optString("artistName", "").toLowerCase(Locale.ROOT);
-            int score = 0;
-            if (tr.length() > 0 && (tr.equals(tl) || tr.contains(tl) || tl.contains(tr))) {
-                score += 2;
+            JSONArray arr;
+            try {
+                arr = new JSONArray(body);
+            } catch (Throwable t) {
+                continue;
             }
-            if (al.length() > 0 && ar.length() > 0 && (ar.equals(al) || ar.contains(al) || al.contains(ar))) {
-                score += 2;
-            }
-            // normalize score so a title match alone wins over a random entry
-            String sl = o.optString("syncedLyrics", "");
-            String pl = o.optString("plainLyrics", "");
-            if (sl != null && sl.trim().length() > 0 && score > bestSyncedScore) {
-                bestSynced = sl;
-                bestSyncedScore = score;
-            }
-            if (pl != null && pl.trim().length() > 0 && score > bestPlainScore) {
-                bestPlain = pl;
-                bestPlainScore = score;
+            int limit = Math.min(arr.length(), 10);
+            for (int i = 0; i < limit; i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null || o.optBoolean("instrumental", false)) {
+                    continue;
+                }
+                String tr = o.optString("trackName", "");
+                String ar = o.optString("artistName", "");
+                int score = scoreMatch(title, artist, tr, ar);
+                if (score <= 0) {
+                    continue;
+                }
+                String sl = o.optString("syncedLyrics", "");
+                String pl = o.optString("plainLyrics", "");
+                if (sl != null && sl.trim().length() > 0 && score > bestSyncedScore) {
+                    bestSynced = sl;
+                    bestSyncedScore = score;
+                }
+                if (pl != null && pl.trim().length() > 0 && score > bestPlainScore) {
+                    bestPlain = pl;
+                    bestPlainScore = score;
+                }
             }
         }
-        // Prefer time-synced lyrics; accept the first entry only when nothing scored positively.
-        if (bestSynced != null && (bestSyncedScore > 0 || bestPlain == null)) {
+        // Free-text fallback (LRCLIB q=) across all candidate orders when structured search found nothing.
+        if (bestSynced == null && bestPlain == null) {
+            for (String[] q : queries) {
+                String kw = (q[0] + " " + q[1]).trim();
+                String body = httpGet("https://lrclib.net/api/search?q=" + enc(kw), 7000);
+                if (body == null) {
+                    continue;
+                }
+                JSONArray arr;
+                try {
+                    arr = new JSONArray(body);
+                } catch (Throwable t) {
+                    continue;
+                }
+                int limit = Math.min(arr.length(), 10);
+                for (int i = 0; i < limit; i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null || o.optBoolean("instrumental", false)) {
+                        continue;
+                    }
+                    String tr = o.optString("trackName", "");
+                    String ar = o.optString("artistName", "");
+                    int score = bestScore(queries, tr, ar);
+                    if (score <= 0) {
+                        continue;
+                    }
+                    String sl = o.optString("syncedLyrics", "");
+                    String pl = o.optString("plainLyrics", "");
+                    if (sl != null && sl.trim().length() > 0 && score > bestSyncedScore) {
+                        bestSynced = sl;
+                        bestSyncedScore = score;
+                    }
+                    if (pl != null && pl.trim().length() > 0 && score > bestPlainScore) {
+                        bestPlain = pl;
+                        bestPlainScore = score;
+                    }
+                }
+            }
+        }
+        // Prefer time-synced lyrics; only accept entries that actually matched a candidate.
+        if (bestSynced != null && bestSyncedScore > 0) {
             return bestSynced;
         }
-        if (bestPlain != null && (bestPlainScore > 0 || bestSynced == null)) {
+        if (bestPlain != null && bestPlainScore > 0) {
             return bestPlain;
         }
-        return bestSynced != null ? bestSynced : bestPlain;
+        return null;
     }
 
     // ---------------------------------------------------------------- NetEase fallback
 
-    private static String searchNetease(String title, String artist) throws Exception {
-        String kw = (artist.length() > 0 ? artist + " " : "") + title;
-        String body = httpGet("https://music.163.com/api/search/get?s=" + enc(kw) + "&type=1&limit=5&offset=0", 7000);
-        if (body == null) {
-            return null;
-        }
-        JSONObject j = new JSONObject(body);
-        JSONObject result = j.optJSONObject("result");
-        JSONArray songs = result == null ? null : result.optJSONArray("songs");
-        if (songs == null || songs.length() == 0) {
-            return null;
-        }
-        String tl = title.toLowerCase(Locale.ROOT);
-        String al = artist.toLowerCase(Locale.ROOT);
+    private static String searchNetease(String[][] queries) throws Exception {
         long bestId = -1;
-        int bestScore = -1;
-        for (int i = 0; i < songs.length(); i++) {
-            JSONObject s = songs.optJSONObject(i);
-            if (s == null) {
+        int bestScore = 0;
+        for (String[] q : queries) {
+            String title = q[0];
+            String artist = q[1];
+            String kw = (artist.length() > 0 ? artist + " " : "") + title;
+            String body = httpGet("https://music.163.com/api/search/get?s=" + enc(kw) + "&type=1&limit=5&offset=0", 7000);
+            if (body == null) {
                 continue;
             }
-            String nm = s.optString("name", "").toLowerCase(Locale.ROOT);
-            StringBuilder ars = new StringBuilder();
-            JSONArray artists = s.optJSONArray("artists");
-            if (artists != null) {
-                for (int k = 0; k < artists.length(); k++) {
-                    JSONObject ar = artists.optJSONObject(k);
-                    if (ar != null) {
-                        ars.append(ar.optString("name", "").toLowerCase(Locale.ROOT)).append(' ');
+            JSONObject j;
+            JSONArray songs;
+            try {
+                j = new JSONObject(body);
+                JSONObject result = j.optJSONObject("result");
+                songs = result == null ? null : result.optJSONArray("songs");
+            } catch (Throwable t) {
+                continue;
+            }
+            if (songs == null || songs.length() == 0) {
+                continue;
+            }
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject s = songs.optJSONObject(i);
+                if (s == null) {
+                    continue;
+                }
+                String nm = s.optString("name", "");
+                StringBuilder ars = new StringBuilder();
+                JSONArray artists = s.optJSONArray("artists");
+                if (artists != null) {
+                    for (int k = 0; k < artists.length(); k++) {
+                        JSONObject ar = artists.optJSONObject(k);
+                        if (ar != null) {
+                            if (ars.length() > 0) {
+                                ars.append(' ');
+                            }
+                            ars.append(ar.optString("name", ""));
+                        }
                     }
                 }
+                int score = scoreMatch(title, artist, nm, ars.toString());
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestId = s.optLong("id", -1L);
+                }
             }
-            String ar = ars.toString();
-            int score = 0;
-            if (nm.length() > 0 && (nm.equals(tl) || nm.contains(tl) || tl.contains(nm))) {
-                score += 2;
-            }
-            if (al.length() > 0 && ar.contains(al)) {
-                score += 2;
-            }
-            if (score > bestScore) {
-                bestScore = score;
-                bestId = s.optLong("id", -1L);
+            if (bestScore >= 4) {
+                break; // strong match (title + artist)
             }
         }
-        if (bestId <= 0) {
+        if (bestId <= 0 || bestScore <= 0) {
             return null;
         }
         String lyBody = httpGet("https://music.163.com/api/song/lyric?id=" + bestId + "&lv=1&kv=1&tv=-1", 7000);

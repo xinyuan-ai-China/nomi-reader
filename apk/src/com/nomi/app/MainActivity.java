@@ -1838,7 +1838,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 }
             }));
         }
-        box.addView(sheetAction("⌕", "联网匹配歌词", "按歌名 / 歌手检索免费歌词（LRCLIB / 网易云音乐），匹配后自动保存为同名 .lrc", false, new View.OnClickListener() {
+        box.addView(sheetAction("⌕", "联网匹配歌词", "按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取音频内嵌标签），来源 LRCLIB / 网易云音乐，匹配后自动保存为同名 .lrc", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 closeSheets();

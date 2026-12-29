@@ -784,7 +784,7 @@ public final class MusicActivity extends Activity {
             if (lyrSource != null) {
                 lyrSource.setText("《" + title + "》 · 暂无歌词");
             }
-            addLyricsHint("暂无歌词\n\n正在自动联网匹配歌词（按歌名 / 歌手检索免费歌词并保存为 .lrc）；\n也可以点击下方按钮导入本地 .lrc 歌词文件，或点击音乐文件选择「联网匹配歌词」重试；\n也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
+            addLyricsHint("暂无歌词\n\n正在自动联网匹配歌词（同时按「歌名 - 歌手」与「歌手 - 歌名」双向检索，并参考音频内嵌标签，匹配后保存为 .lrc）；\n也可以点击下方按钮导入本地 .lrc 歌词文件，或点击音乐文件选择「联网匹配歌词」重试；\n也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
             addLyricsPickBtn(nm);
             requestOnlineLrc(nm, false);
             return;
@@ -1175,7 +1175,7 @@ public final class MusicActivity extends Activity {
                 pickLrcFor(nm);
             }
         }));
-        box.addView(editAction("⌕", "联网匹配歌词", "按歌名 / 歌手检索免费歌词（LRCLIB / 网易云音乐）并保存为同名 .lrc", false, new View.OnClickListener() {
+        box.addView(editAction("⌕", "联网匹配歌词", "按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取音频内嵌标签），来源 LRCLIB / 网易云音乐，并保存为同名 .lrc", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissEditSheet();
