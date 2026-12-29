@@ -707,12 +707,31 @@ class SponsorPausedTests(ServerTestCase):
         page = self.api("GET", "/").raw.decode("utf-8")
         self.assertIn("个人收款码赞助已经暂停", page)
 
+    def test_enabled_flag_without_qr_file_still_unavailable(self) -> None:
+        # The repo no longer ships a real collection QR; even with the flag on,
+        # nothing is served unless an operator explicitly places a file.
+        self.start_server(sponsor_qr_enabled=True)
+        info = self.api("GET", "/api/v1/pay/sponsor")
+        self.assertEqual(info.status, 200, info.body)
+        self.assertIs(info.body["enabled"], False)
+        self.assertEqual(info.body["qrUrl"], "")
+        qr = self.api("GET", "/sponsor-qr.jpg")
+        self.assertEqual(qr.status, 404)
+        self.assertEqual(qr.body["code"], "not_found")
+
 
 class SponsorClaimTests(ServerTestCase):
     ADMIN = "test-admin-token-456"
 
     def setUp(self) -> None:
         super().setUp()
+        # Flow tests opt in explicitly and point the server at a throwaway test
+        # image; the real repo no longer contains a personal collection QR.
+        original_path = nomi_server.SPONSOR_QR_PATH
+        tmp_qr = Path(self._tmp.name) / "sponsor_test.jpg"
+        tmp_qr.write_bytes(b"\xff\xd8\xff\xd9")
+        nomi_server.SPONSOR_QR_PATH = tmp_qr
+        self.addCleanup(setattr, nomi_server, "SPONSOR_QR_PATH", original_path)
         self.start_server(pay_mock=False, admin_token=self.ADMIN, sponsor_qr_enabled=True)
 
     def admin(self, method: str, path: str, **kwargs: Any) -> ApiResponse:

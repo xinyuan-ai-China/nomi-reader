@@ -291,8 +291,8 @@ NOMI_PAY_MOCK=0
 > 为什么不自动到账：微信个人收款码没有商户回调，服务端拿不到逐笔到账通知，只能靠「付款备注中的专属备注码 + 人工比对收款记录」识别。PRO 权益仍由 `users.pro_until` 唯一决定，管理员点通过后由服务端自动发放，不需要手工改到期时间。
 
 **收款码放置与替换（仅启用时）**
-1. 收款码文件固定为 `server/static/sponsor_wechat_qr.jpg`（JPEG，约 145 KB；客户端下载上限 2 MB，请勿放大图）。启用后 `GET /sponsor-qr.jpg` 直接返回该文件，`GET /api/v1/pay/sponsor` 的 `enabled` 取决于开关是否为 1 且文件是否存在。
-2. 更换收款码：把新的个人收款码保存为 JPEG 覆盖 `server/static/sponsor_wechat_qr.jpg`，`docker compose up -d --build` 重建容器（`Dockerfile` 的 `COPY server/ /app/server/` 会带入 `server/static/`）。App 每次打开赞助面板都会优先下载服务端收款码，因此无需发新版 APK；`apk/res/drawable/sponsor_wechat_qr.jpg` 只是离线兜底图，若换码且希望离线兜底也同步，需更新该资源后重新构建 APK。
+1. 仓库已删除真实个人收款码，不再附带 `server/static/sponsor_wechat_qr.jpg`。`enabled` 需要同时满足 `NOMI_SPONSOR_QR_ENABLED=1` **且**服务器本地存在 `server/static/sponsor_wechat_qr.jpg`；缺文件时 `GET /sponsor-qr.jpg` 返回 404、`enabled=false`。**请勿把真实收款码提交到公开仓库**（旧历史 / 旧 Release APK 中曾包含的旧码建议在微信侧重置 / 更换使其失效）。
+2. 确需临时启用时：在服务器本地把收款码保存为 JPEG 放到 `server/static/sponsor_wechat_qr.jpg`（不要超过客户端 2 MB 下载上限），在 `server/.env` 设 `NOMI_SPONSOR_QR_ENABLED=1`，再 `docker compose up -d --build` 重建容器（`Dockerfile` 的 `COPY server/ /app/server/` 会带入 `server/static/`）。新版 App 内置的 `apk/res/drawable/sponsor_wechat_qr.jpg` 已是「在线开通暂未开放」中性占位图，不再包含真实收款码。
 3. 启用时自检：`server/.env` 中 `NOMI_SPONSOR_QR_ENABLED=1` 且重建容器后，`curl -s https://nomi-reader.duckdns.org/api/v1/pay/sponsor` 中 `"enabled": true`，且 `curl -sI https://nomi-reader.duckdns.org/sponsor-qr.jpg` 返回 `200 image/jpeg`。默认暂停状态下前者应为 `"enabled": false`、后者应为 `404`。
 
 **一条赞助的完整生命周期**

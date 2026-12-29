@@ -181,8 +181,8 @@
 
 ### 收款码
 
-- `GET /sponsor-qr.jpg`（无需鉴权，需开启开关）：返回服务端托管的个人收款码 JPEG（`server/static/sponsor_wechat_qr.jpg`，`Cache-Control: public, max-age=3600`）。未开启开关时返回 404 `sponsor_disabled`；已开启但文件缺失时返回 `404 {"ok":false,"code":"not_found","error":"尚未配置收款码"}`。
-- 客户端优先展示服务端收款码（上限 2 MB），下载失败回退内置 `R.drawable.sponsor_wechat_qr`。
+- `GET /sponsor-qr.jpg`（无需鉴权，需开启开关）：返回运维放置在 `server/static/sponsor_wechat_qr.jpg` 的个人收款码 JPEG（`Cache-Control: public, max-age=3600`）。仓库已不再附带该文件（原真实收款码已删除，请勿再提交真实收款码）；未开启开关时返回 404 `sponsor_disabled`；已开启但文件缺失时返回 `404 {"ok":false,"code":"not_found","error":"尚未配置收款码"}`，且 `GET /api/v1/pay/sponsor` 返回 `enabled=false`。
+- 客户端优先展示服务端收款码（上限 2 MB），下载失败回退内置 `R.drawable.sponsor_wechat_qr`（新版已替换为「在线开通暂未开放」中性占位图，不含真实收款码）。
 
 ### 赞助信息
 

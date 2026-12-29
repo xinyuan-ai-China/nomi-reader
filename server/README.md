@@ -55,7 +55,7 @@ NOMI_DEV_MODE=1 NOMI_PAY_MOCK=1 python server/nomi_server.py
 | `NOMI_WECHAT_PAY_MODE` | `h5` | `h5`（跳转微信 H5 支付）或 `native`（扫码页，需 `segno`） |
 | `NOMI_PAY_MOCK` | `0` | 仅开发：`1` 开启 `POST /api/v1/pay/mock/{orderId}`，必须配合 `NOMI_DEV_MODE=1` |
 | `NOMI_SPONSOR_QR_ENABLED` | `0`（默认关闭） | 个人收款码赞助开关。`0` 时 `/sponsor-qr.jpg` 404、`/api/v1/pay/sponsor` 返回 `enabled=false`、创建 / 提交人工核对记录返回 403 `sponsor_disabled`；仅显式设 `1` 才启用 |
-| （无环境变量） | `server/static/sponsor_wechat_qr.jpg` | 个人收款码图片（仅 `NOMI_SPONSOR_QR_ENABLED=1` 时对外提供）；`GET /sponsor-qr.jpg` 返回 JPEG，文件缺失时该接口 404、`GET /api/v1/pay/sponsor` 的 `enabled=false` |
+| （无环境变量） | `server/static/sponsor_wechat_qr.jpg`（仓库未附带） | 个人收款码图片。仓库已删除原真实收款码，仅当 `NOMI_SPONSOR_QR_ENABLED=1` **且**运维自行放置该文件时才对外提供；文件缺失时 `GET /sponsor-qr.jpg` 404、`GET /api/v1/pay/sponsor` 的 `enabled=false` |
 
 ## 微信支付商户配置摘要
 
@@ -80,7 +80,7 @@ NOMI_DEV_MODE=1 NOMI_PAY_MOCK=1 python server/nomi_server.py
 5. 管理员在 `/admin` →「赞助核验」或直接调用 `POST /api/v1/admin/sponsor-claims/{id}/approve` / `reject`：核对微信收款记录中的「金额 + 备注码 + 付款提示」；通过时服务端自动 `grant_pro_days` 发放对应天数并写入 `pro_grants`（`source="sponsor_qr"`、`order_id=claimId`），记录状态 `approved`；重复通过幂等、不重复发放；拒绝记录状态 `rejected` 且之后不可再通过（409 `claim_not_pending`），拒绝原因 `adminNote` 会显示给用户。
 6. `created` / `pending` 状态可由用户 `POST /api/v1/pay/sponsor-claims/{id}/cancel` 取消（`canceled`），之后可重新创建；`approved` / `rejected` / `canceled` 均为终态。用户只能看到自己的记录，越权一律 404 `claim_not_found`。
 
-替换收款码：把新的微信个人收款码保存为 JPEG 覆盖 `server/static/sponsor_wechat_qr.jpg`（约 145 KB 即可，不要超过客户端 2 MB 下载上限），重新构建 / 重启容器即可；旧版 App 内置图仅作为下载失败时的兜底。
+启用时放置收款码：仓库已移除真实个人收款码，且**不要把真实收款码再提交到公开仓库**；确需临时启用时，在服务器本地把收款码保存为 `server/static/sponsor_wechat_qr.jpg`（JPEG，不要超过客户端 2 MB 下载上限）并设置 `NOMI_SPONSOR_QR_ENABLED=1` 后重建容器。新版 App 的内置兜底图已换成中性占位图，不会再兜底显示真实收款码。
 
 ## curl 示例（开发模式）
 
@@ -179,4 +179,4 @@ curl -s -X POST $BASE/api/v1/auth/logout -H "Authorization: Bearer $TOKEN"
 python -m unittest discover -s server/tests -v
 ```
 
-测试在临时目录与 `127.0.0.1` 随机端口启动真实 HTTP 服务（`dev_mode=True`），共 33 项，覆盖：健康检查、仅验证码登录 / 自动注册 / 旧密码路由 404、账号资料 / 改邮箱 / 验证码注销、登录设备上限与移除、内容偏好画像校验、模拟支付下单 / 入账 / 顺延 / 过期关闭 / 金额与交易号校验、支付页、管理后台鉴权 / 用户详情 / PRO 补发撤销 / 兑换码生命周期 / 订单统计、个人收款码赞助默认暂停（`enabled=false`、二维码 404、下单 `pay_not_configured`、创建 / 提交 403、列表可用、官网暂停说明）、显式开启后的个人收款码赞助（收款码 JPEG、方案校验、服务端金额、幂等创建、越权 404、提交 / 列表、管理员筛选、通过发放 365 天、重复通过不重复发放、`proSource=sponsor_qr`、发放记录、拒绝、取消后重建、官网与后台赞助页面文案 / CSP）、配置解析。安装 `cryptography` 后额外测试微信支付回调验签与解密（未安装则跳过）。
+测试在临时目录与 `127.0.0.1` 随机端口启动真实 HTTP 服务（`dev_mode=True`），共 34 项，覆盖：健康检查、仅验证码登录 / 自动注册 / 旧密码路由 404、账号资料 / 改邮箱 / 验证码注销、登录设备上限与移除、内容偏好画像校验、模拟支付下单 / 入账 / 顺延 / 过期关闭 / 金额与交易号校验、支付页、管理后台鉴权 / 用户详情 / PRO 补发撤销 / 兑换码生命周期 / 订单统计、个人收款码赞助默认暂停（`enabled=false`、二维码 404、下单 `pay_not_configured`、创建 / 提交 403、列表可用、官网暂停说明、开启开关但无收款码文件时仍不可用）、显式开启后的个人收款码赞助（临时测试图片 JPEG、方案校验、服务端金额、幂等创建、越权 404、提交 / 列表、管理员筛选、通过发放 365 天、重复通过不重复发放、`proSource=sponsor_qr`、发放记录、拒绝、取消后重建、官网与后台赞助页面文案 / CSP）、配置解析。安装 `cryptography` 后额外测试微信支付回调验签与解密（未安装则跳过）。
