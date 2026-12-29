@@ -7,6 +7,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -18,6 +21,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -147,14 +151,14 @@ public final class MeTab {
         TextView gLabel = Ui.tv(a, "NOMI PRO", 11, 0xFFE8C89B, true);
         gLabel.setLetterSpacing(0.12f);
         gTop.addView(gLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView gLeft = Ui.tv(a, pro ? ("PRO 剩余 " + remainingDays(until) + " 天") : "未开通 · 微信支付开通", 11, 0xFFD9B274, false);
+        TextView gLeft = Ui.tv(a, pro ? ("PRO 剩余 " + remainingDays(until) + " 天") : "免费版照常好用 · 可自愿赞助", 11, 0xFFD9B274, false);
         gTop.addView(gLeft);
         gold.addView(gTop, Ui.lpMatchWrap());
 
-        TextView gTitle = Ui.tv(a, "NOMI PRO · 解锁云端同步与专属语音", 18, 0xFFFDF8EF, true);
+        TextView gTitle = Ui.tv(a, "NOMI PRO · 一份自愿的小小赞助", 18, 0xFFFDF8EF, true);
         gTitle.setPadding(0, Ui.dp(a, 10), 0, 0);
         gold.addView(gTitle);
-        TextView gDesc = Ui.tv(a, "¥6.6 / 月 或 ¥60 / 年 · 微信支付 · 服务端校验自动到账 · 云端同步 · 三方云盘 · 专属 TTS · AI 音乐", 11, 0xFFBFC3CE, false);
+        TextView gDesc = Ui.tv(a, "不开 PRO，阅读、听书、书签、导入与离线语音照常使用。PRO 只是把云端同步、三方云盘、专属 TTS 与 AI 音乐这些有服务器成本的小功能，留给愿意搭把手的人：¥6.6 / 月 或 ¥60 / 年。", 11, 0xFFBFC3CE, false);
         gDesc.setPadding(0, Ui.dp(a, 4), 0, 0);
         gold.addView(gDesc);
 
@@ -183,7 +187,7 @@ public final class MeTab {
         gold.addView(benefits, Ui.lpMatchWrap());
 
         TextView cta = new TextView(a);
-        cta.setText(pro ? "NOMI PRO 生效中 · 查看或续费" : "开通 NOMI PRO · ¥6.6 / 月 或 ¥60 / 年");
+        cta.setText(pro ? "NOMI PRO 生效中 · 查看或续期" : "了解 NOMI PRO · 自愿赞助");
         cta.setTextSize(13.5f);
         cta.setTypeface(Ui.SANS_BOLD);
         cta.setTextColor(0xFF2A1E0C);
@@ -192,7 +196,7 @@ public final class MeTab {
         cta.setBackground(Ui.goldBtn(a, 999));
         cta.setClickable(true);
         cta.setFocusable(true);
-        cta.setContentDescription("NOMI PRO 开通：60 元每年或 6.6 元每月");
+        cta.setContentDescription("了解 NOMI PRO：自愿赞助，60 元每年或 6.6 元每月");
         cta.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -201,7 +205,7 @@ public final class MeTab {
         });
         gold.addView(cta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 40)));
 
-        TextView gNote = Ui.tv(a, "微信支付成功后权益自动到账 · 服务端校验 · 到期后保留基础功能", 9.5f, 0xA6C9CDD8, false);
+        TextView gNote = Ui.tv(a, "先说明：不开 PRO 也能正常使用绝大部分功能 · 到期自动回到免费版，不扣费", 9.5f, 0xA6C9CDD8, false);
         gNote.setGravity(Gravity.CENTER);
         gNote.setPadding(0, Ui.dp(a, 8), 0, 0);
         gold.addView(gNote, Ui.lpMatchWrap());
@@ -216,19 +220,11 @@ public final class MeTab {
         TextView secTitle = Ui.sectionTitle(a, "我的");
         root.addView(secTitle);
         LinearLayout group = Ui.listGroup(a);
-        final int nPub = Community.publications(a).size();
         final int nCol = Community.collections(a).size();
         final int nBm = Bookmarks.list(a).size();
         final int nHis = History.list(a).size();
         final int nFav = favoritesCount(a);
 
-        group.addView(Ui.listRow(a, "⇧", "我的发布", "已提交或草稿状态的资源", nPub + " 个资源", false, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                a.startActivity(new Intent(a, MyPublishActivity.class));
-            }
-        }), Ui.lpMatchWrap());
-        Ui.listDivider(a, group, 56);
         group.addView(Ui.listRow(a, "❖", "我的集锦", "收藏的句子、章节与混音配方", nCol + " 段", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -373,28 +369,28 @@ public final class MeTab {
         LinearLayout box = Ui.col(a);
         final AccountStore.Profile p = AccountStore.current(a);
         final boolean pro = p.loggedIn && p.proActive && p.proUntil > System.currentTimeMillis();
-        TextView big = Ui.tv(a, pro ? ("NOMI PRO 生效中 · 剩余 " + remainingDays(p.proUntil) + " 天") : "NOMI PRO · 量力而行就好", 17, Ui.TEXT, true);
+        TextView big = Ui.tv(a, pro ? ("NOMI PRO 生效中 · 剩余 " + remainingDays(p.proUntil) + " 天") : "NOMI PRO · 不开也能好好用，想支持再开", 17, Ui.TEXT, true);
         box.addView(big);
         String subText = pro
-                ? "到期时间：" + formatDate(p.proUntil) + "（" + (p.proSource.length() > 0 ? p.proSource : "已开通") + "）· 到期后自动回到基础功能"
-                : "说句实在话：诺眠是开发者一个人维护的小项目，服务器、短信、AI 模型都要花钱。如果你觉得它还不错、愿意搭把手，下面是两个量力而行的方案 🥺";
+                ? "到期时间：" + formatDate(p.proUntil) + "（" + (p.proSource.length() > 0 ? p.proSource : "已开通") + "）· 到期后自动回到免费版，已下载的书和本机数据都不受影响。谢谢你愿意搭把手 🤍"
+                : "先把话说清楚：不开 PRO，诺眠的阅读、听书、书签、导入、离线语音等绝大部分功能都能照常使用。PRO 更像是「觉得这个东西还不错，给作者续杯咖啡」——服务器、模型和声线确实要花钱，所以把这几个有持续成本的小功能放在这里。量力而行，别勉强。";
         TextView exp = Ui.tv(a, subText, 12.5f, Ui.TEXT2, false);
         exp.setLineSpacing(Ui.dp(a, 2), 1.45f);
         exp.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 10));
         box.addView(exp, Ui.lpMatchWrap());
 
-        TextView plans = Ui.tv(a, "开通 NOMI PRO 解锁：\n1. 账号云同步：进度 / 书签 / 历史 / 偏好跨设备同步；\n2. 第三方云盘：WebDAV / 自定义 HTTP 备份；\n3. 诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言；\n4. AI 创作歌曲、AI 哄睡音乐。", 12.5f, Ui.TEXT2, false);
+        TextView plans = Ui.tv(a, "PRO 解锁的小功能（以及为什么收一点点钱）：\n1. 账号云同步：进度 / 书签 / 历史 / 偏好跨设备同步（要养服务器）；\n2. 第三方云盘：WebDAV / 自定义 HTTP 备份；\n3. 诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言；\n4. AI 创作歌曲、AI 哄睡音乐（模型按次计费）。", 12.5f, Ui.TEXT2, false);
         plans.setLineSpacing(Ui.dp(a, 3), 1.45f);
         plans.setPadding(0, 0, 0, Ui.dp(a, 12));
         box.addView(plans, Ui.lpMatchWrap());
 
         if (!p.loggedIn) {
-            TextView loginTip = Ui.tv(a, "购买与到账需要先登录账号（邮箱验证码即可）", 12, Ui.ACCENT, true);
+            TextView loginTip = Ui.tv(a, "赞助与到账需要先登录账号（邮箱验证码即可）", 12, Ui.ACCENT, true);
             loginTip.setPadding(0, 0, 0, Ui.dp(a, 8));
             box.addView(loginTip, Ui.lpMatchWrap());
         }
 
-        TextView yearly = Ui.optionRow(a, "¥60 / 年（推荐 · 约 ¥5/月）· 微信支付", true, false);
+        TextView yearly = Ui.optionRow(a, "¥60 / 年（推荐 · 约 ¥5/月）", true, false);
         yearly.setGravity(Gravity.CENTER);
         yearly.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -404,7 +400,7 @@ public final class MeTab {
         });
         box.addView(yearly);
 
-        TextView monthly = Ui.optionRow(a, "¥6.6 / 月 · 微信支付", false, false);
+        TextView monthly = Ui.optionRow(a, "¥6.6 / 月", false, false);
         monthly.setGravity(Gravity.CENTER);
         monthly.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -425,12 +421,12 @@ public final class MeTab {
         });
         box.addView(redeem);
 
-        TextView note = Ui.tv(a, "不赞助也能继续用阅读、听书、书签等基础功能，量力而行，别勉强 🤍 支付成功后由服务端向微信核验并自动到账，一般几秒内生效。", 11.5f, Ui.TEXT3, false);
+        TextView note = Ui.tv(a, "如果微信支付还没开通，会直接给你个人收款码：扫码后填上 8 位专属备注码，作者核对到账后手动点通过，一般 24 小时内到账。不着急，也不用有负担——不赞助同样能继续用。", 11.5f, Ui.TEXT3, false);
         note.setLineSpacing(Ui.dp(a, 2), 1.45f);
         note.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));
         box.addView(note, Ui.lpMatchWrap());
 
-        TextView cancel = Ui.optionRow(a, "先不用，继续用基础功能", false, false);
+        TextView cancel = Ui.optionRow(a, "先不赞助，继续用免费功能", false, false);
         cancel.setGravity(Gravity.CENTER);
         cancel.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -439,7 +435,7 @@ public final class MeTab {
             }
         });
         box.addView(cancel);
-        holder[0] = Ui.bottomSheet(a, "NOMI PRO · ¥6.6/月 或 ¥60/年", box);
+        holder[0] = Ui.bottomSheet(a, "NOMI PRO · 一份自愿的小小赞助", box);
     }
 
     /** Starts a WeChat Pay order, opens the system browser and polls the server until PRO is active. */
@@ -469,6 +465,10 @@ public final class MeTab {
             public void run(AccountStore.Order order, Throwable err) {
                 if (err != null) {
                     dismissQuietly(waiting[0]);
+                    if (err instanceof AccountStore.ApiException && "pay_not_configured".equals(((AccountStore.ApiException) err).code)) {
+                        startSponsorClaim(a, host, plan);
+                        return;
+                    }
                     toastErr(a, err);
                     return;
                 }
@@ -595,6 +595,414 @@ public final class MeTab {
         handler.postDelayed(poll[0], 2500L);
     }
 
+    // ---------------------------------------------------------------- 个人收款码赞助（过渡方案）
+
+    /** Views / state shared by the manual-QR sponsor sheet and its polling callbacks. */
+    private static final class SponsorUi {
+        Dialog dialog;
+        AccountStore.SponsorClaim claim;
+        TextView status;
+        TextView submit;
+        TextView cancel;
+        TextView refresh;
+        EditText payer;
+        final long[] pollDeadline = new long[]{0L};
+    }
+
+    private static void copySponsorRemark(Activity a, String code) {
+        try {
+            ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("诺眠赞助备注码", code));
+            }
+        } catch (Throwable ignored) {
+        }
+        Ui.toast(a, "备注码已复制：" + code + "，付款时记得填在备注里");
+    }
+
+    /** Creates (or reopens) the active claim, then shows the QR + remark-code sheet. */
+    private static void startSponsorClaim(final Activity a, final MeTab.Host host, final String plan) {
+        if (a == null || a.isFinishing()) {
+            return;
+        }
+        if (!AccountStore.isLoggedIn(a)) {
+            openAuthUi(a, host);
+            return;
+        }
+        final Context app = a.getApplicationContext();
+        final Dialog[] waiting = new Dialog[1];
+        LinearLayout box = Ui.col(a);
+        TextView msg = Ui.tv(a, "正在准备收款码和专属备注码…", 13, Ui.TEXT_SOFT, false);
+        box.addView(msg, Ui.lpMatchWrap());
+        TextView tip = Ui.tv(a, "微信支付尚未配置时，会用个人收款码 + 人工核对的方式发放 PRO。", 11.5f, Ui.TEXT3, false);
+        tip.setPadding(0, Ui.dp(a, 8), 0, 0);
+        box.addView(tip, Ui.lpMatchWrap());
+        holderSet(waiting, Ui.bottomSheet(a, "扫码赞助 NOMI PRO", box));
+        runBg(a, new BgTask<AccountStore.SponsorClaim>() {
+            @Override
+            public AccountStore.SponsorClaim run() throws Exception {
+                return AccountStore.createSponsorClaim(app, plan);
+            }
+        }, new UiDone<AccountStore.SponsorClaim>() {
+            @Override
+            public void run(AccountStore.SponsorClaim claim, Throwable err) {
+                dismissQuietly(waiting[0]);
+                if (err != null) {
+                    if (isExpired(err)) {
+                        Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                        afterProChanged(a, host);
+                    } else {
+                        toastErr(a, err);
+                    }
+                    return;
+                }
+                if (claim == null || claim.claimId.length() == 0 || claim.remarkCode.length() == 0) {
+                    Ui.toast(a, "暂时拿不到收款信息，请稍后重试");
+                    return;
+                }
+                showSponsorSheet(a, host, claim);
+            }
+        });
+    }
+
+    private static void showSponsorSheet(final Activity a, final MeTab.Host host, final AccountStore.SponsorClaim claim) {
+        if (a == null || a.isFinishing()) {
+            return;
+        }
+        final SponsorUi ui = new SponsorUi();
+        ui.claim = claim;
+        final Context app = a.getApplicationContext();
+        LinearLayout box = Ui.col(a);
+
+        String planName = claim.planLabel != null && claim.planLabel.length() > 0 ? claim.planLabel : claim.plan;
+        String amount = String.format(Locale.US, "¥%.2f", claim.amountFen / 100.0);
+        TextView planLine = Ui.tv(a, "本次赞助：" + planName + " · " + amount + "（对应 " + claim.days + " 天 NOMI PRO）", 13.5f, 0xFFE8C89B, true);
+        box.addView(planLine, Ui.lpMatchWrap());
+
+        TextView intro = Ui.tv(a, "这次用个人收款码，不走自动扣款，也不搞倒计时催单。按上面的金额扫码，在微信付款页面点「添加备注」，填上下面这串专属备注码——这是作者在收款记录里认出「这笔是哪个诺眠账号」的唯一线索。", 12.5f, Ui.TEXT2, false);
+        intro.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        intro.setPadding(0, Ui.dp(a, 7), 0, Ui.dp(a, 10));
+        box.addView(intro, Ui.lpMatchWrap());
+
+        final ImageView qr = new ImageView(a);
+        qr.setAdjustViewBounds(true);
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qr.setBackground(Ui.bg(0xFFFFFFFF, 18, a));
+        int qp = Ui.dp(a, 8);
+        qr.setPadding(qp, qp, qp, qp);
+        qr.setContentDescription("微信收款码");
+        qr.setImageResource(R.drawable.sponsor_wechat_qr);
+        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 228));
+        box.addView(qr, qlp);
+        // Prefer the server-hosted QR so the author can rotate it without shipping a new APK.
+        runBg(a, new BgTask<Bitmap>() {
+            @Override
+            public Bitmap run() throws Exception {
+                byte[] bytes = AccountStore.fetchSponsorQr(app);
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            }
+        }, new UiDone<Bitmap>() {
+            @Override
+            public void run(Bitmap value, Throwable err) {
+                if (err == null && value != null) {
+                    qr.setImageBitmap(value);
+                }
+            }
+        });
+
+        TextView remarkLabel = Ui.tv(a, "你的专属备注码（付款时填在备注里）", 12, Ui.TEXT2, false);
+        remarkLabel.setPadding(0, Ui.dp(a, 12), 0, Ui.dp(a, 4));
+        box.addView(remarkLabel, Ui.lpMatchWrap());
+        TextView remark = Ui.tv(a, claim.remarkCode, 27, 0xFFE8C89B, true);
+        remark.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        remark.setLetterSpacing(0.12f);
+        remark.setGravity(Gravity.CENTER);
+        remark.setTextIsSelectable(true);
+        remark.setBackground(Ui.bg(0x14F3DFBE, 14, a));
+        remark.setPadding(0, Ui.dp(a, 10), 0, Ui.dp(a, 10));
+        box.addView(remark, Ui.lpMatchWrap());
+
+        TextView copy = Ui.ghostBtn(a, "复制备注码", 42);
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = Ui.dp(a, 8);
+        copy.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copySponsorRemark(a, ui.claim == null ? claim.remarkCode : ui.claim.remarkCode);
+            }
+        });
+        box.addView(copy, clp);
+
+        ui.status = Ui.tv(a, "", 12.5f, Ui.TEXT, false);
+        ui.status.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        ui.status.setBackground(Ui.bg(Ui.ACCENT_SOFT, 12, a));
+        int sp = Ui.dp(a, 10);
+        ui.status.setPadding(sp, sp, sp, sp);
+        LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
+        slp.topMargin = Ui.dp(a, 12);
+        box.addView(ui.status, slp);
+
+        ui.payer = Ui.edit(a, "付款人微信昵称 / 交易单号后 4 位（选填，方便核对）", "", false);
+        LinearLayout.LayoutParams plp = Ui.lpMatchWrap();
+        plp.topMargin = Ui.dp(a, 8);
+        box.addView(ui.payer, plp);
+
+        ui.submit = Ui.primaryBtn(a, "我已付款，提交核对");
+        LinearLayout.LayoutParams subLp = Ui.lpMatchWrap();
+        subLp.topMargin = Ui.dp(a, 10);
+        ui.submit.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                submitSponsor(a, host, ui);
+            }
+        });
+        box.addView(ui.submit, subLp);
+
+        ui.refresh = Ui.ghostBtn(a, "刷新核对结果", 42);
+        LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
+        rlp.topMargin = Ui.dp(a, 8);
+        ui.refresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (ui.claim == null) {
+                    return;
+                }
+                ui.pollDeadline[0] = System.currentTimeMillis() + 10 * 60 * 1000L;
+                setBusy(ui.refresh, true, "查询中…", "刷新核对结果");
+                refreshSponsorOnce(a, host, ui, true);
+            }
+        });
+        box.addView(ui.refresh, rlp);
+
+        ui.cancel = Ui.ghostBtn(a, "换方案 / 取消这次赞助", 42);
+        LinearLayout.LayoutParams calp = Ui.lpMatchWrap();
+        calp.topMargin = Ui.dp(a, 8);
+        ui.cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                AccountStore.SponsorClaim c = ui.claim;
+                if (c == null || (!"created".equals(c.status) && !"pending".equals(c.status))) {
+                    dismissQuietly(ui.dialog);
+                    return;
+                }
+                setBusy(ui.cancel, true, "取消中…", "换方案 / 取消这次赞助");
+                runBg(a, new BgTask<AccountStore.SponsorClaim>() {
+                    @Override
+                    public AccountStore.SponsorClaim run() throws Exception {
+                        return AccountStore.cancelSponsorClaim(app, ui.claim.claimId);
+                    }
+                }, new UiDone<AccountStore.SponsorClaim>() {
+                    @Override
+                    public void run(AccountStore.SponsorClaim value, Throwable err) {
+                        setBusy(ui.cancel, false, "取消中…", "换方案 / 取消这次赞助");
+                        if (err != null) {
+                            if (isExpired(err)) {
+                                dismissQuietly(ui.dialog);
+                                Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                                afterProChanged(a, host);
+                            } else {
+                                applySponsorState(a, ui);
+                                toastErr(a, err);
+                            }
+                            return;
+                        }
+                        dismissQuietly(ui.dialog);
+                        Ui.toast(a, "已取消这次赞助，没有扣费也没有发放权益");
+                        showProSheet(a, host);
+                    }
+                });
+            }
+        });
+        box.addView(ui.cancel, calp);
+
+        TextView note = Ui.tv(a, "不赞助也能正常用阅读、听书等绝大部分功能。这里只是给觉得诺眠还不错的人一个搭把手的方式，量力而行，别勉强 🤍", 11.5f, Ui.TEXT3, false);
+        note.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        note.setPadding(0, Ui.dp(a, 10), 0, 0);
+        box.addView(note, Ui.lpMatchWrap());
+
+        applySponsorState(a, ui);
+        ui.dialog = Ui.bottomSheet(a, "扫码赞助 NOMI PRO", box);
+        if ("pending".equals(ui.claim.status)) {
+            ui.pollDeadline[0] = System.currentTimeMillis() + 10 * 60 * 1000L;
+            scheduleSponsorPoll(a, host, ui);
+        }
+    }
+
+    private static void applySponsorState(Activity a, SponsorUi ui) {
+        AccountStore.SponsorClaim c = ui.claim;
+        if (c == null) {
+            return;
+        }
+        String st = c.status == null ? "" : c.status;
+        if ("created".equals(st)) {
+            ui.payer.setVisibility(View.VISIBLE);
+            ui.submit.setVisibility(View.VISIBLE);
+            ui.submit.setEnabled(true);
+            ui.submit.setAlpha(1f);
+            ui.submit.setText("我已付款，提交核对");
+            ui.refresh.setVisibility(View.GONE);
+            ui.cancel.setVisibility(View.VISIBLE);
+            ui.cancel.setText("换方案 / 取消这次赞助");
+            ui.status.setText("第 3 步：付完后回到这里点「我已付款」，作者核对到账后就会自动开通。");
+        } else if ("pending".equals(st)) {
+            ui.payer.setVisibility(View.GONE);
+            ui.submit.setVisibility(View.GONE);
+            ui.refresh.setVisibility(View.VISIBLE);
+            ui.cancel.setVisibility(View.VISIBLE);
+            ui.cancel.setText("取消这次赞助");
+            ui.status.setText("已提交，等作者核对。一般 24 小时内到账；通过后这里会自动更新，不用一直盯着。");
+        } else if ("approved".equals(st)) {
+            ui.payer.setVisibility(View.GONE);
+            ui.submit.setVisibility(View.GONE);
+            ui.refresh.setVisibility(View.GONE);
+            ui.cancel.setVisibility(View.VISIBLE);
+            ui.cancel.setText("好的，谢谢");
+            ui.status.setText("已核对到账，NOMI PRO 已发放 🎉 谢谢你愿意搭把手，慢慢听书吧。");
+        } else if ("rejected".equals(st)) {
+            ui.payer.setVisibility(View.GONE);
+            ui.submit.setVisibility(View.GONE);
+            ui.refresh.setVisibility(View.GONE);
+            ui.cancel.setVisibility(View.VISIBLE);
+            ui.cancel.setText("关闭");
+            String why = c.adminNote != null && c.adminNote.length() > 0 ? c.adminNote : "没有核对到对应款项";
+            ui.status.setText("这次没核对上：" + why + "。可能是付款备注没写上备注码，或金额对不上；可以关闭后重新发起，或发邮件联系作者。");
+        } else {
+            ui.payer.setVisibility(View.GONE);
+            ui.submit.setVisibility(View.GONE);
+            ui.refresh.setVisibility(View.GONE);
+            ui.cancel.setVisibility(View.VISIBLE);
+            ui.cancel.setText("关闭");
+            ui.status.setText("这次赞助已取消，没有扣费也没有发放权益。想支持的话可以重新选择方案。");
+        }
+    }
+
+    private static void submitSponsor(final Activity a, final MeTab.Host host, final SponsorUi ui) {
+        if (ui == null || ui.claim == null || !"created".equals(ui.claim.status) || ui.submit == null || !ui.submit.isEnabled()) {
+            return;
+        }
+        final Context app = a.getApplicationContext();
+        final String payer = ui.payer == null ? "" : ui.payer.getText().toString().trim();
+        final String claimId = ui.claim.claimId;
+        setBusy(ui.submit, true, "提交中…", "我已付款，提交核对");
+        runBg(a, new BgTask<AccountStore.SponsorClaim>() {
+            @Override
+            public AccountStore.SponsorClaim run() throws Exception {
+                return AccountStore.submitSponsorClaim(app, claimId, payer, "");
+            }
+        }, new UiDone<AccountStore.SponsorClaim>() {
+            @Override
+            public void run(AccountStore.SponsorClaim value, Throwable err) {
+                if (err != null) {
+                    setBusy(ui.submit, false, "提交中…", "我已付款，提交核对");
+                    if (isExpired(err)) {
+                        dismissQuietly(ui.dialog);
+                        Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                        afterProChanged(a, host);
+                    } else {
+                        toastErr(a, err);
+                    }
+                    return;
+                }
+                if (value != null) {
+                    ui.claim = value;
+                }
+                applySponsorState(a, ui);
+                Ui.toast(a, "已提交，等作者核对到账");
+                ui.pollDeadline[0] = System.currentTimeMillis() + 10 * 60 * 1000L;
+                scheduleSponsorPoll(a, host, ui);
+            }
+        });
+    }
+
+    private static void scheduleSponsorPoll(final Activity a, final MeTab.Host host, final SponsorUi ui) {
+        if (ui == null || ui.dialog == null || !ui.dialog.isShowing() || ui.claim == null || !"pending".equals(ui.claim.status)) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        if (ui.pollDeadline[0] <= 0L) {
+            ui.pollDeadline[0] = now + 10 * 60 * 1000L;
+        }
+        long remaining = ui.pollDeadline[0] - now;
+        if (remaining <= 0L) {
+            return;
+        }
+        final Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (ui.dialog == null || !ui.dialog.isShowing() || ui.claim == null || !"pending".equals(ui.claim.status)) {
+                    return;
+                }
+                refreshSponsorOnce(a, host, ui, true);
+            }
+        }, Math.min(5000L, remaining));
+    }
+
+    /** Fetches the claim status once; when approved also refreshes the profile and the "我的" tab. */
+    private static void refreshSponsorOnce(final Activity a, final MeTab.Host host, final SponsorUi ui, final boolean reschedule) {
+        if (ui == null || ui.claim == null) {
+            return;
+        }
+        final Context app = a.getApplicationContext();
+        final String claimId = ui.claim.claimId;
+        runBg(a, new BgTask<AccountStore.SponsorClaim>() {
+            @Override
+            public AccountStore.SponsorClaim run() throws Exception {
+                List<AccountStore.SponsorClaim> all = AccountStore.listSponsorClaims(app);
+                for (AccountStore.SponsorClaim c : all) {
+                    if (c != null && claimId.equals(c.claimId)) {
+                        return c;
+                    }
+                }
+                return null;
+            }
+        }, new UiDone<AccountStore.SponsorClaim>() {
+            @Override
+            public void run(AccountStore.SponsorClaim value, Throwable err) {
+                setBusy(ui.refresh, false, "查询中…", "刷新核对结果");
+                if (err != null) {
+                    if (isExpired(err)) {
+                        dismissQuietly(ui.dialog);
+                        Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                        afterProChanged(a, host);
+                        return;
+                    }
+                    if (!reschedule) {
+                        toastErr(a, err);
+                    } else {
+                        scheduleSponsorPoll(a, host, ui);
+                    }
+                    return;
+                }
+                if (value == null) {
+                    if (reschedule) {
+                        scheduleSponsorPoll(a, host, ui);
+                    }
+                    return;
+                }
+                String prev = ui.claim.status == null ? "" : ui.claim.status;
+                ui.claim = value;
+                applySponsorState(a, ui);
+                if ("approved".equals(value.status) && !"approved".equals(prev)) {
+                    runBg(a, new BgTask<AccountStore.Profile>() {
+                        @Override
+                        public AccountStore.Profile run() throws Exception {
+                            return AccountStore.refresh(app);
+                        }
+                    }, new UiDone<AccountStore.Profile>() {
+                        @Override
+                        public void run(AccountStore.Profile profile, Throwable refreshErr) {
+                            Ui.toast(a, "赞助已核对，NOMI PRO 已到账 🎉");
+                            afterProChanged(a, host);
+                        }
+                    });
+                } else if ("pending".equals(value.status) && reschedule) {
+                    scheduleSponsorPoll(a, host, ui);
+                }
+            }
+        });
+    }
+
     private static void showRedeemDialog(final Activity a, final MeTab.Host host) {
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
@@ -674,19 +1082,19 @@ public final class MeTab {
         }
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
-        TextView emoji = Ui.tv(a, "🥺", 36, Ui.TEXT, false);
+        TextView emoji = Ui.tv(a, "🌙", 34, Ui.TEXT, false);
         emoji.setGravity(Gravity.CENTER);
         box.addView(emoji, Ui.lpMatchWrap());
-        TextView title = Ui.tv(a, (featureName == null || featureName.length() == 0 ? "这个功能" : featureName) + " 是 NOMI PRO 的一部分", 17, Ui.TEXT, true);
+        TextView title = Ui.tv(a, (featureName == null || featureName.length() == 0 ? "这个小功能" : featureName) + " 是 NOMI PRO 的一部分", 17, Ui.TEXT, true);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 6));
         box.addView(title, Ui.lpMatchWrap());
-        String why = reason != null && reason.length() > 0 ? reason : "开发者一个人维护服务器、AI 模型和声线也不容易，这部分功能需要一点会员费来分摊成本。";
-        TextView body = Ui.tv(a, why + "\n\n不赞助也完全能用阅读、听书、书签等基础功能；觉得值再开，量力而行，别勉强。", 12.5f, Ui.TEXT2, false);
+        String why = reason != null && reason.length() > 0 ? reason : "这部分功能要养服务器、跑模型，一个人维护起来确实要花点钱，所以放进了 NOMI PRO。";
+        TextView body = Ui.tv(a, "先把话说清楚：不开 PRO，阅读、听书、书签、导入和离线语音这些绝大部分功能都能照常使用，不会因为没赞助就变残废。\n\n" + why + "\n\nPRO 只是给愿意搭把手的人一点小回礼，觉得值再开，量力而行，别勉强 🤍", 12.5f, Ui.TEXT2, false);
         body.setLineSpacing(Ui.dp(a, 2), 1.45f);
         body.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 12));
         box.addView(body, Ui.lpMatchWrap());
-        TextView go = Ui.primaryBtn(a, "了解 NOMI PRO · ¥6.6/月 或 ¥60/年");
+        TextView go = Ui.primaryBtn(a, "看看 NOMI PRO（¥6.6/月 或 ¥60/年）");
         go.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -697,7 +1105,7 @@ public final class MeTab {
         LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
         glp.topMargin = Ui.dp(a, 4);
         box.addView(go, glp);
-        TextView later = Ui.ghostBtn(a, "先不用，继续用基础功能");
+        TextView later = Ui.ghostBtn(a, "先不用，继续用免费功能");
         LinearLayout.LayoutParams llp = Ui.lpMatchWrap();
         llp.topMargin = Ui.dp(a, 8);
         later.setOnClickListener(new View.OnClickListener() {
@@ -772,22 +1180,6 @@ public final class MeTab {
         }
     }
 
-    private static Community.Resource publicationResource(Context c, Community.Publication p) {
-        Community.Resource r = new Community.Resource();
-        r.id = "pub-" + p.id;
-        r.title = p.title == null ? "" : p.title;
-        r.author = p.author == null ? "" : p.author;
-        r.type = "音频".equals(p.type) ? "音频" : "公版书";
-        r.source = "诺眠用户发布";
-        r.license = "用户声明合法授权";
-        r.desc = p.desc == null ? "" : p.desc;
-        r.rating = 4.8;
-        r.ratingsCount = Math.max(1, Community.comments(c, r.id).size());
-        r.localPublish = true;
-        r.mine = true;
-        return r;
-    }
-
     private static void showFavorites(final Activity a) {
         final Dialog[] holder = new Dialog[1];
         final java.util.List<Community.Resource> found = new java.util.ArrayList<>();
@@ -804,14 +1196,6 @@ public final class MeTab {
                     if (x != null && id.equals(x.id)) {
                         r = x;
                         break;
-                    }
-                }
-                if (r == null) {
-                    for (Community.Publication pb : Community.publications(a)) {
-                        if (pb != null && id.equals("pub-" + pb.id)) {
-                            r = publicationResource(a, pb);
-                            break;
-                        }
                     }
                 }
                 if (r == null) {
@@ -2500,7 +2884,7 @@ public final class MeTab {
                         return;
                     }
                     if (!"off".equals(types[which]) && !isProActive(a)) {
-                        showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
+                        showProLockDialog(a, "云端同步 / 第三方云盘", "云端同步和第三方云盘要养服务器，所以放进了 NOMI PRO；不赞助也能继续用本地阅读、听书和离线语音。");
                         return;
                     }
                     typeSel[0] = types[which];
@@ -2517,7 +2901,7 @@ public final class MeTab {
                     return;
                 }
                 if (!"off".equals(typeSel[0]) && !isProActive(a)) {
-                    showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
+                    showProLockDialog(a, "云端同步 / 第三方云盘", "云端同步和第三方云盘要养服务器，所以放进了 NOMI PRO；不赞助也能继续用本地阅读、听书和离线语音。");
                     return;
                 }
                 SyncClient.Config nc = readSyncConfig(a, typeSel[0], eDavUrl, eUser, ePass, ePath, eHttpUrl, eToken);
@@ -2547,7 +2931,7 @@ public final class MeTab {
                     return;
                 }
                 if (!isProActive(a)) {
-                    showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
+                    showProLockDialog(a, "云端同步 / 第三方云盘", "云端同步和第三方云盘要养服务器，所以放进了 NOMI PRO；不赞助也能继续用本地阅读、听书和离线语音。");
                     return;
                 }
                 if ("account".equals(type)) {

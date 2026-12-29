@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 
 /**
  * v2 新能力的本地数据层：发现页联网检索与收藏、评论 / 评分 / 点赞 / 回复、
- * 发布资源（草稿 / 审核中 / 已发布 / 已下架）、集锦（句子 · 章节 · 混音配方）与 AI 音乐记录。
+ * 集锦（句子 · 章节 · 混音配方）与 AI 音乐记录。
  * 全部数据默认只保存在本机 filesDir/community.json。
  */
 public final class Community {
@@ -59,7 +59,6 @@ public final class Community {
         public String coverUrl = "";
         public double rating = 0;
         public int ratingsCount = 0;
-        public boolean localPublish = false;
         public boolean mine = false;
     }
 
@@ -73,23 +72,6 @@ public final class Community {
         public int likes = 0;
         public boolean liked = false;
         public boolean mine = false;
-    }
-
-    public static class Publication {
-        public String id = "";
-        public String type = "书籍"; // 书籍 / 音频 / 歌单
-        public String title = "";
-        public String author = "";
-        public String source = "";
-        public String desc = "";
-        public String tags = "";
-        public String fileName = "";
-        public String filePath = "";
-        public long fileSize = 0L;
-        public String status = "draft"; // draft / review / published / offline
-        public long createdAt = 0L;
-        public long updatedAt = 0L;
-        public int plays = 0;
     }
 
     public static class CollectionItem {
@@ -273,7 +255,7 @@ public final class Community {
         return list;
     }
 
-    /** 发现页检索：本地已发布内容 + 离线精选公版书 + 多个免费公开来源（书本与音乐，并行请求，互不阻塞）。 */
+    /** 发现页检索：离线精选公版书 + 多个免费公开来源（书本与音乐，并行请求，互不阻塞）。 */
     public static void search(final Context c, final String query, final SearchDone done) {
         final Handler h = new Handler(Looper.getMainLooper());
         final String q = query == null ? "" : query.trim();
@@ -281,29 +263,7 @@ public final class Community {
             @Override
             public void run() {
                 List<Resource> out = new ArrayList<>();
-                // 1) locally published items (mine or from this device's published list)
-                for (Publication p : publications(c)) {
-                    if (!"published".equals(p.status)) {
-                        continue;
-                    }
-                    if (q.length() > 0 && !(p.title + " " + p.author + " " + p.tags + " " + p.desc).toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
-                        continue;
-                    }
-                    Resource r = new Resource();
-                    r.id = "pub-" + p.id;
-                    r.title = p.title;
-                    r.author = p.author;
-                    r.type = "音频".equals(p.type) ? "音频" : "公版书";
-                    r.source = "诺眠用户发布";
-                    r.license = "用户声明合法授权";
-                    r.desc = p.desc;
-                    r.localPublish = true;
-                    r.mine = true;
-                    r.rating = 4.8;
-                    r.ratingsCount = Math.max(1, comments(c, r.id).size());
-                    out.add(r);
-                }
-                // 2) curated offline catalog (always available)
+                // 1) curated offline catalog (always available)
                 String mapped = mapQuery(q).toLowerCase(Locale.ROOT);
                 String ql = q.toLowerCase(Locale.ROOT);
                 List<Resource> base = curated();
@@ -402,8 +362,8 @@ public final class Community {
                 Collections.sort(out, new Comparator<Resource>() {
                     @Override
                     public int compare(Resource a, Resource b) {
-                        int pa = a.localPublish ? 0 : ("音频".equals(a.type) ? 2 : 1);
-                        int pb = b.localPublish ? 0 : ("音频".equals(b.type) ? 2 : 1);
+                        int pa = "音频".equals(a.type) ? 2 : 1;
+                        int pb = "音频".equals(b.type) ? 2 : 1;
                         return pa - pb;
                     }
                 });
@@ -1109,29 +1069,6 @@ public final class Community {
         if (r == null) {
             throw new Exception("资源不存在");
         }
-        // 本地发布的资源：直接导入本机副本文件（音频进音乐库，书稿走 importUri）
-        if (r.localPublish) {
-            String pid = r.id != null && r.id.startsWith("pub-") ? r.id.substring(4) : r.id;
-            Publication p = getPublication(c, pid);
-            if (p == null) {
-                throw new Exception("发布记录不存在");
-            }
-            File f = new File(p.filePath == null ? "" : p.filePath);
-            if (!f.exists()) {
-                throw new Exception("发布文件已不在本机");
-            }
-            if ("音频".equals(p.type)) {
-                File mf = Library.importMusic(c, Uri.fromFile(f));
-                Prefs.setMusicTrack(c, mf.getName());
-                Library.Book fake = new Library.Book();
-                fake.id = mf.getName();
-                fake.title = mf.getName();
-                fake.author = p.author == null ? "" : p.author;
-                fake.format = "audio";
-                return fake;
-            }
-            return Library.importUri(c, Uri.fromFile(f));
-        }
         // 免费在线音乐（Openverse / 维基共享资源等）：下载音频文件并复制到本机音乐库
         if ("音频".equals(r.type)) {
             String url = r.downloadUrl == null ? "" : r.downloadUrl.trim();
@@ -1391,18 +1328,6 @@ public final class Community {
         if (r == null) {
             return "";
         }
-        if (r.localPublish) {
-            String pid = r.id != null && r.id.startsWith("pub-") ? r.id.substring(4) : r.id;
-            Publication p = getPublication(c, pid);
-            if (p == null) {
-                throw new Exception("发布记录不存在");
-            }
-            if ("音频".equals(p.type)) {
-                return "♪ 音频资源：" + (p.fileName == null ? p.title : p.fileName) + "（加入资产后即可在混音音乐层播放）";
-            }
-            String raw = Library.readText(new File(p.filePath == null ? "" : p.filePath));
-            return clipPreview(raw);
-        }
         if ("音频".equals(r.type)) {
             return "♪ 免费音乐：" + r.title + "\n来源：" + r.source + " · " + r.license
                     + "\n\n点击「加入音频资产」下载到本机音乐库后，即可在音乐页 / 混音中播放。";
@@ -1609,133 +1534,6 @@ public final class Community {
             }
         }
         return n;
-    }
-
-    // ---------------------------------------------------------------- publications
-
-    public static List<Publication> publications(Context c) {
-        List<Publication> out = new ArrayList<>();
-        synchronized (Community.class) {
-            JSONArray a = arr(data(c), "publications");
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject o = a.optJSONObject(i);
-                if (o == null) {
-                    continue;
-                }
-                Publication p = new Publication();
-                p.id = s(o, "id");
-                p.type = s(o, "type");
-                p.title = s(o, "title");
-                p.author = s(o, "author");
-                p.source = s(o, "source");
-                p.desc = s(o, "desc");
-                p.tags = s(o, "tags");
-                p.fileName = s(o, "fileName");
-                p.filePath = s(o, "filePath");
-                p.fileSize = o.optLong("fileSize", 0L);
-                p.status = s(o, "status");
-                p.createdAt = o.optLong("createdAt", 0L);
-                p.updatedAt = o.optLong("updatedAt", 0L);
-                p.plays = o.optInt("plays", 0);
-                out.add(p);
-            }
-        }
-        Collections.sort(out, new Comparator<Publication>() {
-            @Override
-            public int compare(Publication a, Publication b) {
-                return Long.compare(b.updatedAt, a.updatedAt);
-            }
-        });
-        return out;
-    }
-
-    public static Publication getPublication(Context c, String id) {
-        for (Publication p : publications(c)) {
-            if (p.id.equals(id)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
-    public static Publication savePublication(Context c, Publication p) {
-        synchronized (Community.class) {
-            if (p.id == null || p.id.length() == 0) {
-                p.id = "p" + System.currentTimeMillis();
-                p.createdAt = System.currentTimeMillis();
-            }
-            p.updatedAt = System.currentTimeMillis();
-            JSONArray a = arr(data(c), "publications");
-            JSONObject o = toJson(p);
-            boolean replaced = false;
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject old = a.optJSONObject(i);
-                if (old != null && p.id.equals(s(old, "id"))) {
-                    try {
-                        a.put(i, o);
-                    } catch (Throwable ignored) {
-                    }
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) {
-                a.put(o);
-            }
-            save(c);
-            return p;
-        }
-    }
-
-    private static JSONObject toJson(Publication p) {
-        JSONObject o = new JSONObject();
-        try {
-            o.put("id", p.id);
-            o.put("type", p.type);
-            o.put("title", p.title);
-            o.put("author", p.author);
-            o.put("source", p.source);
-            o.put("desc", p.desc);
-            o.put("tags", p.tags);
-            o.put("fileName", p.fileName);
-            o.put("filePath", p.filePath);
-            o.put("fileSize", p.fileSize);
-            o.put("status", p.status);
-            o.put("createdAt", p.createdAt);
-            o.put("updatedAt", p.updatedAt);
-            o.put("plays", p.plays);
-        } catch (Throwable ignored) {
-        }
-        return o;
-    }
-
-    /** 下架：从发现页移除，但本地资产不受影响。 */
-    public static void setPublicationStatus(Context c, String id, String status) {
-        synchronized (Community.class) {
-            Publication p = getPublication(c, id);
-            if (p != null) {
-                p.status = status;
-                savePublication(c, p);
-            }
-        }
-    }
-
-    public static void deletePublication(Context c, String id) {
-        synchronized (Community.class) {
-            JSONArray a = arr(data(c), "publications");
-            JSONArray keep = new JSONArray();
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject o = a.optJSONObject(i);
-                if (o != null && !id.equals(s(o, "id"))) {
-                    keep.put(o);
-                }
-            }
-            try {
-                data(c).put("publications", keep);
-            } catch (Throwable ignored) {
-            }
-            save(c);
-        }
     }
 
     // ---------------------------------------------------------------- collections (集锦)

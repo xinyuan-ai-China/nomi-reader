@@ -98,6 +98,11 @@ PLANS: dict[str, dict[str, Any]] = {
 }
 ORDER_PENDING_TTL_MS = 30 * 60 * 1000
 
+# Static personal collection QR (no merchant account): users pay by scanning the QR,
+# put a unique remark code in the transfer note, then submit a claim for manual review.
+SPONSOR_QR_PATH = Path(__file__).resolve().parent / "static" / "sponsor_wechat_qr.jpg"
+_SPONSOR_REMARK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
 # User portrait (preference tags for AI recommendations) — allowlist only, no book text.
 PORTRAIT_LIST_KEYS = ("genres", "themes", "moods", "listenTimes")
 PORTRAIT_MAX_ITEMS = 16
@@ -594,6 +599,25 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_txn
     ON orders(provider, provider_txn_id) WHERE provider_txn_id <> '';
+
+CREATE TABLE IF NOT EXISTS sponsor_claims (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    plan         TEXT NOT NULL,
+    amount_fen   INTEGER NOT NULL,
+    days         INTEGER NOT NULL,
+    remark_code  TEXT NOT NULL UNIQUE,
+    status       TEXT NOT NULL DEFAULT 'created',
+    payer_name   TEXT NOT NULL DEFAULT '',
+    user_note    TEXT NOT NULL DEFAULT '',
+    admin_note   TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    submitted_at INTEGER NOT NULL DEFAULT 0,
+    reviewed_at  INTEGER NOT NULL DEFAULT 0,
+    reviewed_by  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sponsor_claims_user ON sponsor_claims(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sponsor_claims_status ON sponsor_claims(status, created_at);
 
 CREATE TABLE IF NOT EXISTS pro_grants (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1561,6 +1585,10 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", f"{API_PREFIX}/pay/redeem"): "_handle_redeem",
     ("POST", f"{API_PREFIX}/pay/mock"): "_handle_mock_pay",
     ("POST", f"{API_PREFIX}/pay/wechat/notify"): "_handle_wechat_notify",
+    # 个人收款码赞助（无商户资质时的过渡方案：专属备注码 + 人工核对后自动发放 PRO）
+    ("GET", f"{API_PREFIX}/pay/sponsor"): "_handle_sponsor_info",
+    ("GET", f"{API_PREFIX}/pay/sponsor-claims"): "_handle_list_sponsor_claims",
+    ("POST", f"{API_PREFIX}/pay/sponsor-claims"): "_handle_create_sponsor_claim",
 }
 
 KNOWN_PATHS = frozenset(path for _, path in ROUTES)
@@ -1729,6 +1757,28 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _send_sponsor_qr(self) -> None:
+        try:
+            body = SPONSOR_QR_PATH.read_bytes()
+        except OSError:
+            self._send_json(404, {"ok": False, "code": "not_found", "error": "尚未配置收款码"})
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_security_headers()
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if getattr(self, "command", None) == "HEAD":
+            return
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
     # -- HTTP method entry points -----------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
@@ -1764,6 +1814,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         if method in ("GET", "HEAD") and path in ("/icon.png", "/favicon.ico", "/apple-touch-icon.png"):
             self._send_icon()
             return
+        if method in ("GET", "HEAD") and path == "/sponsor-qr.jpg":
+            self._send_sponsor_qr()
+            return
         if method in ("GET", "HEAD") and path in ("/", "/index.html"):
             if not self.server.rate_allow(f"landing:{self._client_ip()}", 120, 60.0):
                 self._send_json(429, {"ok": False, "code": "rate_limited", "error": "请求过于频繁，请稍后再试"}, {"Retry-After": "60"})
@@ -1781,6 +1834,16 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         if path.startswith(f"{API_PREFIX}/admin/"):
             self._dispatch_admin(method, path, query)
             return
+        if method == "POST" and path.startswith(f"{API_PREFIX}/pay/sponsor-claims/"):
+            rest = path[len(f"{API_PREFIX}/pay/sponsor-claims/"):].strip("/")
+            cid, _, action = rest.rpartition("/")
+            if cid and "/" not in cid and action in ("submit", "cancel"):
+                cid = unquote(cid)
+                if action == "submit":
+                    self._run_handler(lambda: self._handle_submit_sponsor_claim(cid))
+                else:
+                    self._run_handler(lambda: self._handle_cancel_sponsor_claim(cid))
+                return
         if method == "GET" and path.startswith(f"{API_PREFIX}/pay/orders/"):
             oid = unquote(path[len(f"{API_PREFIX}/pay/orders/"):]).strip("/")
             self._run_handler(lambda: self._handle_get_order(oid))
@@ -2013,6 +2076,26 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     offset = 0
                 status, payload = self._admin_orders(q, st, limit, offset)
+            elif method == "GET" and path == f"{base}/sponsor-claims":
+                q = (query.get("q") or [""])[0]
+                st = (query.get("status") or [""])[0]
+                try:
+                    limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
+                except ValueError:
+                    limit = 50
+                try:
+                    offset = max(0, int((query.get("offset") or ["0"])[0]))
+                except ValueError:
+                    offset = 0
+                status, payload = self._admin_sponsor_claims(q, st, limit, offset)
+            elif method == "POST" and path.startswith(f"{base}/sponsor-claims/") and path.endswith("/approve"):
+                cid = unquote(path[len(f"{base}/sponsor-claims/"):-len("/approve")]).strip("/")
+                body = self._json_object_body()
+                status, payload = self._admin_review_sponsor_claim(cid, True, body)
+            elif method == "POST" and path.startswith(f"{base}/sponsor-claims/") and path.endswith("/reject"):
+                cid = unquote(path[len(f"{base}/sponsor-claims/"):-len("/reject")]).strip("/")
+                body = self._json_object_body()
+                status, payload = self._admin_review_sponsor_claim(cid, False, body)
             elif method == "GET" and path == f"{base}/redeem-codes":
                 status, payload = self._admin_redeem_codes()
             elif method == "POST" and path == f"{base}/redeem-codes":
@@ -2136,6 +2219,15 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "SELECT COUNT(*) FROM users WHERE pro_until > ? AND pro_until <= ?",
                 (now, now + 7 * 86400000),
             ).fetchone()[0]
+            pending_sponsor_claims = conn.execute(
+                "SELECT COUNT(*) FROM sponsor_claims WHERE status = 'pending'"
+            ).fetchone()[0]
+            sponsor_claims_total = conn.execute(
+                "SELECT COUNT(*) FROM sponsor_claims"
+            ).fetchone()[0]
+            sponsor_claims_approved = conn.execute(
+                "SELECT COUNT(*) FROM sponsor_claims WHERE status = 'approved'"
+            ).fetchone()[0]
         themes: dict[str, int] = {}
         fonts: dict[str, int] = {}
         speeds: list[float] = []
@@ -2188,6 +2280,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "revenueFen": int(revenue),
                 "revenue7dFen": int(revenue7),
                 "pendingOrders": pending_orders,
+                "pendingSponsorClaims": pending_sponsor_claims,
+                "sponsorClaims": sponsor_claims_total,
+                "sponsorClaimsApproved": sponsor_claims_approved,
                 "devices": devices,
                 "redeemCodes": redeem_total,
                 "redeemUsed": redeem_used,
@@ -2355,6 +2450,91 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         assert updated is not None
         return 200, {"ok": True, "user": self._admin_user_row(updated, now)}
+
+    def _admin_sponsor_claims(self, q: str, status: str, limit: int, offset: int) -> tuple[int, dict[str, Any]]:
+        where = []
+        params: list[Any] = []
+        if q:
+            where.append(
+                "(c.id LIKE ? OR c.remark_code LIKE ? OR c.user_id LIKE ? OR c.payer_name LIKE ? "
+                "OR c.user_note LIKE ? OR u.email LIKE ? OR u.nickname LIKE ?)"
+            )
+            like = f"%{q}%"
+            params += [like, like, like, like, like, like, like]
+        if status in ("created", "pending", "approved", "rejected", "canceled"):
+            where.append("c.status = ?")
+            params.append(status)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self.server.db.transaction(immediate=False) as conn:
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM sponsor_claims c LEFT JOIN users u ON u.id = c.user_id {clause}",
+                params,
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT c.*, u.email AS user_email, u.nickname AS user_nickname, u.pro_until AS user_pro_until "
+                f"FROM sponsor_claims c LEFT JOIN users u ON u.id = c.user_id {clause} "
+                f"ORDER BY CASE WHEN c.status = 'pending' THEN 0 ELSE 1 END, c.created_at DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        now = self.server.now_ms()
+        items = []
+        for r in rows:
+            item = self._sponsor_claim_json(r)
+            item.update({
+                "userId": r["user_id"],
+                "email": r["user_email"] or "",
+                "nickname": r["user_nickname"] or "",
+                "proActive": int(r["user_pro_until"] or 0) > now,
+                "proUntil": int(r["user_pro_until"] or 0),
+            })
+            items.append(item)
+        return 200, {"ok": True, "total": total, "limit": limit, "offset": offset, "claims": items}
+
+    def _admin_review_sponsor_claim(self, claim_id: str, approve: bool, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if not claim_id:
+            raise ApiError(400, "invalid_claim", "缺少赞助记录 ID")
+        note = body.get("note")
+        note_text = note.strip()[:200] if isinstance(note, str) else ""
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "claim_not_found", "赞助记录不存在")
+            if approve:
+                if row["status"] == "approved":
+                    pass  # idempotent replay: never grant twice
+                elif row["status"] != "pending":
+                    raise ApiError(409, "claim_not_pending", "只有用户已提交、待核对的赞助才能通过")
+                else:
+                    grant_note = f"收款码赞助 {row['remark_code']}" + (f" · {note_text}" if note_text else "")
+                    self.server.grant_pro_days(
+                        conn, row["user_id"], int(row["days"]),
+                        plan=str(row["plan"]), source="sponsor_qr", now=now,
+                        order_id=row["id"], operator="admin", note=grant_note[:200],
+                    )
+                    conn.execute(
+                        "UPDATE sponsor_claims SET status = 'approved', reviewed_at = ?, reviewed_by = 'admin', "
+                        "admin_note = ? WHERE id = ? AND status = 'pending'",
+                        (now, note_text, claim_id),
+                    )
+            else:
+                if row["status"] == "rejected":
+                    pass  # idempotent replay
+                elif row["status"] != "pending":
+                    raise ApiError(409, "claim_not_pending", "只有待核对的赞助才能拒绝")
+                else:
+                    conn.execute(
+                        "UPDATE sponsor_claims SET status = 'rejected', reviewed_at = ?, reviewed_by = 'admin', "
+                        "admin_note = ? WHERE id = ? AND status = 'pending'",
+                        (now, note_text or "未核对到对应款项", claim_id),
+                    )
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()
+        assert row is not None
+        payload: dict[str, Any] = {"ok": True, "claim": self._sponsor_claim_json(row)}
+        if user is not None:
+            payload["user"] = self._admin_user_row(user, now)
+        return 200, payload
 
     def _admin_orders(self, q: str, status: str, limit: int, offset: int) -> tuple[int, dict[str, Any]]:
         where = []
@@ -2938,6 +3118,147 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             "wechatPay": self.server.config.wechat_configured and self.server.pay_provider is not None,
         }
 
+    # -- 个人收款码赞助 -----------------------------------------------------
+
+    def _sponsor_claim_json(self, row: sqlite3.Row) -> dict[str, Any]:
+        plan = str(row["plan"] or "")
+        return {
+            "claimId": row["id"],
+            "plan": plan,
+            "planLabel": str((PLANS.get(plan) or {}).get("label") or plan),
+            "amountFen": int(row["amount_fen"]),
+            "days": int(row["days"]),
+            "remarkCode": row["remark_code"],
+            "status": row["status"],
+            "payerName": row["payer_name"],
+            "userNote": row["user_note"],
+            "adminNote": row["admin_note"],
+            "createdAt": int(row["created_at"]),
+            "submittedAt": int(row["submitted_at"] or 0),
+            "reviewedAt": int(row["reviewed_at"] or 0),
+        }
+
+    def _handle_sponsor_info(self) -> tuple[int, dict[str, Any]]:
+        plans = [
+            {
+                "id": pid,
+                "label": p["label"],
+                "days": p["days"],
+                "amountFen": p["amount_fen"],
+                "priceYuan": f"{p['amount_fen'] / 100:.2f}".rstrip("0").rstrip("."),
+            }
+            for pid, p in PLANS.items()
+        ]
+        return 200, {
+            "ok": True,
+            "enabled": SPONSOR_QR_PATH.exists(),
+            "qrUrl": f"{SITE_URL}/sponsor-qr.jpg",
+            "manualReview": True,
+            "reviewHint": "付款时在备注里填专属备注码；提交后由作者人工核对，一般 24 小时内到账。",
+            "plans": plans,
+            "wechatPay": self.server.config.wechat_configured and self.server.pay_provider is not None,
+        }
+
+    def _handle_list_sponsor_claims(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        with self.server.db.transaction(immediate=False) as conn:
+            rows = conn.execute(
+                "SELECT * FROM sponsor_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
+                (user["id"],),
+            ).fetchall()
+        return 200, {"ok": True, "claims": [self._sponsor_claim_json(r) for r in rows]}
+
+    def _handle_create_sponsor_claim(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("sponsor_claim", 20, 600.0)
+        body = self._json_object_body()
+        plan_id = body.get("plan")
+        if not isinstance(plan_id, str) or plan_id not in PLANS:
+            raise ApiError(400, "invalid_plan", "请选择有效的赞助方案")
+        plan = PLANS[plan_id]
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM sponsor_claims WHERE user_id = ? AND status IN ('created', 'pending') "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+            if existing is not None:
+                return 200, {"ok": True, "claim": self._sponsor_claim_json(existing), "existing": True}
+            claim_id = ""
+            for _ in range(20):
+                candidate = "S" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + secrets.token_hex(3).upper()
+                if conn.execute("SELECT 1 FROM sponsor_claims WHERE id = ?", (candidate,)).fetchone() is None:
+                    claim_id = candidate
+                    break
+            if not claim_id:
+                raise RuntimeError("Could not allocate sponsor claim id")
+            remark = ""
+            for _ in range(40):
+                candidate = "NM" + "".join(secrets.choice(_SPONSOR_REMARK_ALPHABET) for _ in range(6))
+                if conn.execute("SELECT 1 FROM sponsor_claims WHERE remark_code = ?", (candidate,)).fetchone() is None:
+                    remark = candidate
+                    break
+            if not remark:
+                raise RuntimeError("Could not allocate sponsor remark code")
+            conn.execute(
+                "INSERT INTO sponsor_claims(id, user_id, plan, amount_fen, days, remark_code, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'created', ?)",
+                (claim_id, user["id"], plan_id, int(plan["amount_fen"]), int(plan["days"]), remark, now),
+            )
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+        assert row is not None
+        return 201, {"ok": True, "claim": self._sponsor_claim_json(row), "existing": False}
+
+    def _handle_submit_sponsor_claim(self, claim_id: str) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("sponsor_submit", 30, 600.0)
+        body = self._json_object_body()
+        payer = body.get("payerName")
+        payer_text = payer.strip()[:60] if isinstance(payer, str) else ""
+        note = body.get("userNote")
+        note_text = note.strip()[:200] if isinstance(note, str) else ""
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None or row["user_id"] != user["id"]:
+                raise ApiError(404, "claim_not_found", "赞助记录不存在")
+            if row["status"] == "created":
+                conn.execute(
+                    "UPDATE sponsor_claims SET status = 'pending', payer_name = ?, user_note = ?, "
+                    "submitted_at = ? WHERE id = ?",
+                    (payer_text, note_text, now, claim_id),
+                )
+            elif row["status"] == "pending":
+                # Idempotent re-submit: let the user enrich the matching hint while waiting.
+                conn.execute(
+                    "UPDATE sponsor_claims SET payer_name = CASE WHEN ? <> '' THEN ? ELSE payer_name END, "
+                    "user_note = CASE WHEN ? <> '' THEN ? ELSE user_note END WHERE id = ?",
+                    (payer_text, payer_text, note_text, note_text, claim_id),
+                )
+            else:
+                raise ApiError(409, "claim_closed", "这条赞助记录已处理，不能重复提交")
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+        assert row is not None
+        return 200, {"ok": True, "claim": self._sponsor_claim_json(row)}
+
+    def _handle_cancel_sponsor_claim(self, claim_id: str) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None or row["user_id"] != user["id"]:
+                raise ApiError(404, "claim_not_found", "赞助记录不存在")
+            if row["status"] not in ("created", "pending"):
+                raise ApiError(409, "claim_closed", "这条赞助记录已处理，不能取消")
+            conn.execute(
+                "UPDATE sponsor_claims SET status = 'canceled', reviewed_at = ?, admin_note = '用户取消' WHERE id = ?",
+                (now, claim_id),
+            )
+            row = conn.execute("SELECT * FROM sponsor_claims WHERE id = ?", (claim_id,)).fetchone()
+        assert row is not None
+        return 200, {"ok": True, "claim": self._sponsor_claim_json(row)}
+
     def _create_order_id(self) -> str:
         # WeChat requires 6-32 chars of [0-9A-Za-z_-]; prefix N + UTC time + random.
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
@@ -2956,7 +3277,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(
                 503,
                 "pay_not_configured",
-                "在线支付暂未配置，请稍后再试或联系客服；已兑换的会员码仍可使用",
+                "微信支付暂未开通，可使用个人收款码赞助（专属备注码 + 人工核对）；已兑换的会员码仍可使用",
             )
         now = self.server.now_ms()
         order_id = self._create_order_id()
@@ -3288,7 +3609,7 @@ LANDING_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="诺眠 Nomi：本地优先的安卓听书、阅读与音乐伴侣。离线神经网络语音、歌词同步、AI 识谱与音乐，可选邮箱账号云同步。">
+<meta name="description" content="诺眠 Nomi：本地优先的安卓听书、阅读与音乐伴侣。离线神经网络语音、歌词同步、AI 识谱与音乐，可选邮箱账号云同步；不开 PRO 也能用绝大部分功能。">
 <meta name="theme-color" content="#080b16">
 <title>诺眠 Nomi · 本地优先的安卓听书与阅读伴侣</title>
 <link rel="icon" type="image/png" href="/icon.png">
@@ -3457,7 +3778,7 @@ details:hover{border-color:var(--line2)}
   </div>
   <div class="mock" aria-hidden="true">
     <div class="float-tag"><b>离线朗读</b>无需联网也能听</div>
-    <div class="float-tag gold"><b>NOMI PRO</b>云端同步 · 大师声线</div>
+    <div class="float-tag gold"><b>NOMI PRO</b>自愿小赞助 · 云端同步 · 大师声线</div>
     <div class="screen">
       <div class="top"><span>诺眠 Nomi</span><span>朗读 · 音乐</span></div>
       <div>
@@ -3529,20 +3850,20 @@ details:hover{border-color:var(--line2)}
     <div>
       <div class="kicker" style="color:var(--gold)">Support &amp; PRO</div>
       <h2>NOMI PRO</h2>
-      <p class="pro-lead">说句实在话：诺眠是开发者一个人维护的小项目，服务器、AI 模型和声线都要花钱。觉得它还不错、愿意搭把手的话，可以开通 NOMI PRO；不赞助也完全能用阅读、听书、书签等基础功能，量力而行，别勉强。</p>
+      <p class="pro-lead">先把话说清楚：不开 NOMI PRO，阅读、听书、书签、导入与离线语音这些绝大部分功能都能照常使用，没有时间限制，也不会变残废。诺眠是开发者一个人维护的小项目，服务器、AI 模型和声线确实要花钱，所以把这几项有持续成本的小功能放进了 PRO，当作一份自愿的小小赞助——觉得它还不错、愿意搭把手再开，量力而行，别勉强 🤍</p>
       <div class="plans">
-        <div class="plan hot"><div><b>年度 NOMI PRO<span class="badge-hot">推荐</span></b><small>约 ¥5 / 月，一次开通 365 天</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
-        <div class="plan"><div><b>月度 NOMI PRO</b><small>先试一个月，30 天</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
+        <div class="plan hot"><div><b>年度 NOMI PRO<span class="badge-hot">推荐</span></b><small>约 ¥5 / 月，一次赞助 365 天</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
+        <div class="plan"><div><b>月度 NOMI PRO</b><small>先赞助一个月，30 天</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
       </div>
       <a class="btn btn-gold btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载 App 了解 NOMI PRO</a>
-      <div class="pro-note">在 App 内「我的 → NOMI PRO」选择方案后跳转微信支付；支付结果由官方服务器向微信支付核验并自动到账，权益跟随账号、多设备生效。一次性付费，不自动续费、不自动扣款，到期后自动回到基础功能。</div>
+      <div class="pro-note">在 App 内「我的 → NOMI PRO」选择方案：微信支付可用时会跳转微信支付，由服务器向微信支付核验后自动到账。微信支付暂未开通时，会直接展示个人收款码：付款时在备注里填上 App 生成的 8 位专属备注码，回来点「我已付款」，作者核对到账后点通过即可自动发放，一般 24 小时内到账。权益跟随账号、多设备生效；一次性赞助，不自动续费、不自动扣款，到期后自动回到完整的免费功能。</div>
     </div>
     <ul>
       <li>账号云端同步：进度 / 书签 / 历史 / 偏好跨设备同步</li>
       <li>第三方云盘接口：WebDAV / 自定义 HTTP 备份</li>
       <li>诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言</li>
       <li>AI 创作歌曲 · AI 哄睡音乐</li>
-      <li>服务器权威校验 PRO 权益，支持兑换码与多设备管理</li>
+      <li>一次赞助、不自动续费；服务器权威校验权益，支持兑换码与多设备管理</li>
     </ul>
   </div>
 </section>
@@ -3556,7 +3877,7 @@ details:hover{border-color:var(--line2)}
   <div class="trust">
     <div class="card"><h3>默认本地处理</h3><p>书籍、音乐文件、朗读缓存与阅读设置默认保存在手机本机；不登录、不开启云同步时，不会向账号服务上传阅读数据。</p></div>
     <div class="card"><h3>官方账号服务 HTTPS</h3><p>App 内置官方账号服务地址 <code>https://nomi-reader.duckdns.org</code>，无需填写网址，登录令牌不会被重定向到第三方服务器。</p></div>
-    <div class="card"><h3>不保存密码</h3><p>仅邮箱验证码登录，客户端只保存登录令牌与公开资料，不保存密码；同一账号最多同时登录 3 台设备，可在「登录设备」中查看并移除。支付由微信支付完成，我们不会保存你的银行卡号或支付密码。</p></div>
+    <div class="card"><h3>不保存密码</h3><p>仅邮箱验证码登录，客户端只保存登录令牌与公开资料，不保存密码；同一账号最多同时登录 3 台设备，可在「登录设备」中查看并移除。支付通过微信支付或「个人收款码 + 备注码人工核对」完成，我们不会保存你的银行卡号或支付密码。</p></div>
     <div class="card"><h3>开源客户端 · 明确许可</h3><p>客户端以 AGPL-3.0 开源，欢迎审阅与反馈；官方账号、云同步、支付、PRO 校验与运营后台由独立运营服务提供，相关闭源实现不随客户端源码授权；品牌与 Logo 不授权。</p></div>
   </div>
 </section>
@@ -3567,11 +3888,11 @@ details:hover{border-color:var(--line2)}
     <h2 class="section-title">常见问题</h2>
   </div>
   <div class="faq">
-    <details open><summary>诺眠是免费的吗？</summary><p>本地阅读、听书、离线语音与音乐基础功能免费使用，下载 App 无需付费。NOMI PRO 是付费增值服务（¥6.6 / 月 或 ¥60 / 年，微信支付，不自动续费），解锁账号云同步、WebDAV / 自定义 HTTP 云盘接口、诺眠专属 TTS 声线（云深 / 景行 / 清风 / 墨言）以及 AI 创作歌曲 / AI 哄睡音乐。不购买也能继续使用基础功能。</p></details>
-    <details><summary>支付成功后多久到账？可以退款吗？</summary><p>在 App 内选择方案后跳转微信支付，支付结果由官方服务器向微信支付核验，通常几秒内自动到账并绑定账号；如未到账，回到 App 等待轮询或重新进入「我的」即可。NOMI PRO 为虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请通过邮件联系开发者处理。</p></details>
-    <details><summary>会收集我的哪些信息？</summary><p>账号服务仅保存邮箱、昵称、签名、登录设备信息（随机设备标识、型号、IP、最近活跃时间）、订单与会员期限，以及你主动填写的内容偏好标签（类型、主题、情绪、常听时段、职业、声线偏好与反馈）与匿名统计开关。不会上传书籍正文、书签内容、音频文件或界面素材；偏好可随时在「内容偏好」修改或清空。</p></details>
+    <details open><summary>诺眠是免费的吗？不开 PRO 会怎样？</summary><p>下载 App 无需付费，不开 NOMI PRO 也能正常使用阅读、听书、书签、导入、本地音乐、离线语音等绝大部分功能，没有时间限制。NOMI PRO 是一份自愿的小小赞助（¥6.6 / 月 或 ¥60 / 年，不自动续费），对应的是几项有持续成本的小功能：账号云同步、WebDAV / 自定义 HTTP 云盘接口、诺眠专属 TTS 声线（云深 / 景行 / 清风 / 墨言）以及 AI 创作歌曲 / AI 哄睡音乐。量力而行，不开也完全没关系。</p></details>
+    <details><summary>赞助后多久到账？个人收款码怎么核对？可以退款吗？</summary><p>微信支付可用时，在 App 内选择方案后跳转微信支付，支付结果由服务器向微信支付核验，通常几秒内自动到账并绑定账号；如未到账，回到 App 等待轮询或重新进入「我的」即可。微信支付暂未开通时，App 会展示个人收款码并生成一串 8 位专属备注码（形如 NMA1B2C3）：请在微信付款页面点「添加备注」填入该备注码，付完回到 App 点「我已付款」，可顺手填一下付款人微信昵称后几位方便核对；作者核对收款记录后会在后台点通过，系统自动发放对应天数 PRO，一般 24 小时内到账。静态收款码无法全自动识别到账，所以这一步需要人工核对，感谢理解。</p><p>NOMI PRO 为虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请通过邮件联系开发者处理。</p></details>
+    <details><summary>会收集我的哪些信息？</summary><p>账号服务仅保存邮箱、昵称、签名、登录设备信息（随机设备标识、型号、IP、最近活跃时间）、订单 / 赞助记录与会员期限（含专属备注码、你主动填写的付款提示与核对备注），以及你主动填写的内容偏好标签（类型、主题、情绪、常听时段、职业、声线偏好与反馈）与匿名统计开关。不会上传书籍正文、书签内容、音频文件或界面素材；偏好可随时在「内容偏好」修改或清空。</p></details>
     <details><summary>不登录可以使用吗？</summary><p>可以。不登录也能使用本地的阅读、听书、离线朗读与音乐功能；「发现」联网检索和账号云同步需要登录后使用，登录仅使用邮箱验证码，无密码。</p></details>
-    <details><summary>我的书和进度会上传吗？</summary><p>默认只保存在本机。只有你主动登录并开启账号云同步，或配置 WebDAV / 自定义 HTTP 备份后，进度、书签、历史与偏好等 JSON 数据才会发送到对应服务；书籍与音乐文件本身不会上传，因此免费服务器也不托管社区大文件。</p></details>
+    <details><summary>我的书和进度会上传吗？</summary><p>默认只保存在本机。只有你主动登录并开启账号云同步，或配置 WebDAV / 自定义 HTTP 备份后，进度、书签、历史与偏好等 JSON 数据才会发送到对应服务；书籍与音乐文件本身不会上传。诺眠当前也不提供应用内上传文件或发布资源的功能；未来如开放轻量社区，服务器只保存讨论、简介与外部链接等元数据，文件由分享者自有的第三方云盘承载。</p></details>
     <details><summary>客户端开源吗？可以自己学习或反馈吗？</summary><p>客户端代码以 AGPL-3.0 开源，欢迎查看源码和反馈问题。品牌名称、Logo 以及官方线上服务（账号、云同步、支付、PRO 权益校验与运营后台）不随客户端开源许可授权。</p></details>
     <details><summary>为什么下载后提示“未知来源”？</summary><p>安卓安装非应用商店 APK 时会显示该提示。请从本页或官方 GitHub Release 下载最新版；安装包由官方 GitHub Actions 构建，使用统一签名，可在已安装旧版上覆盖升级。</p></details>
   </div>
@@ -3699,6 +4020,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
       <button id="nav-overview" class="on" onclick="showTab('overview')">概览</button>
       <button id="nav-users" onclick="showTab('users')">用户与 PRO</button>
       <button id="nav-orders" onclick="showTab('orders')">支付订单</button>
+      <button id="nav-sponsor" onclick="showTab('sponsor')">赞助核验</button>
       <button id="nav-redeem" onclick="showTab('redeem')">兑换码</button>
     </nav>
     <div class="row" style="margin-left:auto">
@@ -3737,6 +4059,23 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
       </div>
     </section>
 
+    <section class="tab" id="tab-sponsor">
+      <div class="panel" style="padding:16px 18px 12px">
+        <h3>个人收款码赞助 · 人工核对</h3>
+        <p class="muted" style="line-height:1.7;margin:0">用户扫码付款并在备注中填写专属备注码后提交核验。请对照微信收款记录核对「金额 + 备注码 + 付款人提示」，一致后点「通过」，系统会自动给该账号发放对应天数 PRO；点「拒绝」不会发放权益，并在用户端显示原因。已通过的记录若需撤回，请到「用户与 PRO」撤销 PRO。</p>
+        <div class="bar">
+          <input id="sq" type="search" placeholder="备注码 / 用户 ID / 邮箱 / 昵称 / 付款提示" onkeydown="if(event.key==='Enter'){sOffset=0;loadSponsor()}">
+          <select id="sstatus"><option value="pending">待核对</option><option value="">全部状态</option><option value="created">未提交付款</option><option value="approved">已通过</option><option value="rejected">已拒绝</option><option value="canceled">用户取消</option></select>
+          <button onclick="sOffset=0;loadSponsor()">筛选赞助</button>
+          <span class="muted" id="sponsorCount"></span>
+        </div>
+      </div>
+      <div class="panel" style="padding:6px 10px 10px">
+        <table><thead><tr><th>备注码</th><th>用户</th><th>方案 / 金额</th><th>付款提示</th><th>状态</th><th>提交时间</th><th>操作</th></tr></thead><tbody id="sponsorRows"></tbody></table>
+        <div class="pager"><button class="ghost small" onclick="sPage(-1)">上一页</button><span class="muted" id="sPageInfo"></span><button class="ghost small" onclick="sPage(1)">下一页</button></div>
+      </div>
+    </section>
+
     <section class="tab" id="tab-redeem">
       <div class="panel">
         <h3>生成会员兑换码</h3>
@@ -3762,7 +4101,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
 
 <script>
 let token=localStorage.getItem('nomi_admin_token')||'';
-let uOffset=0,oOffset=0,uTotal=0,oTotal=0;const PAGE=50;
+let uOffset=0,oOffset=0,sOffset=0,uTotal=0,oTotal=0,sTotal=0;const PAGE=50;
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmt(t){if(!t)return '—';try{return new Date(Number(t)).toLocaleString('zh-CN',{hour12:false})}catch(e){return '—'}}
@@ -3771,7 +4110,7 @@ async function api(path,opt){opt=opt||{};opt.headers=Object.assign({'X-Admin-Tok
 function saveToken(){const t=$('token').value.trim();if(!t){$('loginErr').textContent='请输入管理员令牌';return}token=t;localStorage.setItem('nomi_admin_token',t);enter()}
 function logout(){localStorage.removeItem('nomi_admin_token');token='';location.reload()}
 async function enter(){$('loginErr').textContent='';if(!token){$('login').style.display='block';$('app').style.display='none';return}try{await api('/stats');$('login').style.display='none';$('app').style.display='block';await loadAll()}catch(e){$('loginErr').textContent=e.message;$('login').style.display='block';$('app').style.display='none'}}
-function showTab(name){['overview','users','orders','redeem'].forEach(n=>{const t=$('tab-'+n),b=$('nav-'+n);if(t)t.classList.toggle('on',n===name);if(b)b.classList.toggle('on',n===name)});if(name==='orders')loadOrders();if(name==='redeem')loadRedeem();if(name==='users')loadUsers()}
+function showTab(name){['overview','users','orders','sponsor','redeem'].forEach(n=>{const t=$('tab-'+n),b=$('nav-'+n);if(t)t.classList.toggle('on',n===name);if(b)b.classList.toggle('on',n===name)});if(name==='orders')loadOrders();if(name==='sponsor')loadSponsor();if(name==='redeem')loadRedeem();if(name==='users')loadUsers()}
 async function loadAll(){try{await Promise.all([loadStats(),loadUsers()])}catch(e){alert(e.message)}}
 
 // ---------------- 概览 ----------------
@@ -3790,6 +4129,7 @@ async function loadStats(){const j=await api('/stats');const s=j.stats;
     ['已收集画像',s.portraitUsers,'用户偏好 / 标签（已授权）'],
     ['今日验证码',s.todayCodes,'上限 '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],
     ['兑换码',s.redeemCodes,'累计兑换 '+s.redeemUsed+' 次'],
+    ['赞助核验',s.pendingSponsorClaims,'待核对 · 累计通过 '+s.sponsorClaimsApproved+' 笔'],
     ['已禁用用户',s.disabledUsers,'—']
   ];
   $('cards').innerHTML=primary.concat(others).map(x=>'<div class="card'+(x[3]?' gold':'')+'"><div class="k">'+esc(x[0])+'</div><div class="v">'+esc(x[1])+'</div><div class="sub">'+esc(x[2])+'</div></div>').join('');
@@ -3848,6 +4188,16 @@ async function loadOrders(){try{const q=encodeURIComponent($('oq').value.trim())
   $('oPageInfo').textContent=(oOffset+1)+'–'+Math.min(oOffset+PAGE,oTotal)+' / '+oTotal;
 }catch(e){alert(e.message)}}
 function oPage(d){oOffset=Math.max(0,oOffset+d*PAGE);loadOrders()}
+
+// ---------------- 赞助核验 ----------------
+function sponsorStatus(s){return {created:'<span class="tag">未提交付款</span>',pending:'<span class="tag warn">待核对</span>',approved:'<span class="tag ok">已通过</span>',rejected:'<span class="tag bad">已拒绝</span>',canceled:'<span class="tag">用户取消</span>'}[s]||'<span class="tag">'+esc(s)+'</span>'}
+async function loadSponsor(){try{const q=encodeURIComponent($('sq').value.trim()),st=encodeURIComponent($('sstatus').value);const j=await api('/sponsor-claims?limit='+PAGE+'&offset='+sOffset+'&q='+q+'&status='+st);sTotal=j.total;
+  $('sponsorCount').textContent='共 '+j.total+' 条赞助记录';
+  $('sponsorRows').innerHTML=j.claims.length?j.claims.map(c=>{const hint=(c.payerName?'<div>'+esc(c.payerName)+'</div>':'')+(c.userNote?'<div class="muted">'+esc(c.userNote)+'</div>':'')+(c.payerName||c.userNote?'':'<span class="muted">—</span>');const ops=c.status==='pending'?'<div class="row"><button class="gold small" onclick="reviewSponsor(\''+esc(c.claimId)+'\',true)">通过并发 PRO</button><button class="danger small" onclick="reviewSponsor(\''+esc(c.claimId)+'\',false)">拒绝</button></div>':(c.adminNote?'<span class="muted">'+esc(c.adminNote)+'</span>':'<span class="muted">—</span>');return '<tr style="cursor:default"><td><code style="color:var(--gold);font-size:13px">'+esc(c.remarkCode)+'</code><div class="muted">'+esc(c.claimId)+'</div></td><td><b>'+esc(c.nickname||'—')+'</b> <a href="javascript:void(0)" onclick="showUser(\''+esc(c.userId)+'\')">查看</a><div class="muted">'+esc(c.email||c.userId)+'</div></td><td>'+esc(c.planLabel||c.plan)+'<div class="muted">'+esc(money(c.amountFen))+' · +'+esc(c.days)+' 天</div></td><td>'+hint+'</td><td>'+sponsorStatus(c.status)+(c.reviewedAt?'<div class="muted" style="margin-top:4px">'+esc(fmt(c.reviewedAt))+'</div>':'')+'</td><td>'+esc(fmt(c.submittedAt||c.createdAt))+'</td><td>'+ops+'</td></tr>'}).join(''):'<tr><td colspan="7" class="empty">没有符合条件的赞助记录</td></tr>';
+  $('sPageInfo').textContent=(sOffset+1)+'–'+Math.min(sOffset+PAGE,sTotal)+' / '+sTotal;
+}catch(e){alert(e.message)}}
+function sPage(d){sOffset=Math.max(0,sOffset+d*PAGE);loadSponsor()}
+async function reviewSponsor(id,approve){const tip=approve?'请先核对微信收款记录。可填写核对备注（仅内部记录）：':'拒绝原因（会显示给用户，选填）：';const note=prompt(tip,approve?'已核对收款':'未核对到对应备注码的款项');if(note===null)return;try{const j=await api('/sponsor-claims/'+encodeURIComponent(id)+'/'+(approve?'approve':'reject'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:note.trim()})});alert(approve?'已通过，NOMI PRO 已发放：'+money(j.claim.amountFen)+' / +'+j.claim.days+' 天':'已拒绝该赞助记录');await loadSponsor();loadStats()}catch(e){alert(e.message)}}
 
 // ---------------- 兑换码 ----------------
 async function loadRedeem(){try{const j=await api('/redeem-codes');$('redeemRows').innerHTML=j.codes.length?j.codes.map(c=>'<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+'</td><td>'+(c.expiresAt?esc(fmt(c.expiresAt)):'永久')+'</td><td>'+(c.disabled?'<span class="tag bad">已停用</span>':(c.usedCount>=c.maxUses?'<span class="tag">已用完</span>':'<span class="tag ok">可用</span>'))+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>').join(''):'<tr><td colspan="9" class="empty">还没有兑换码</td></tr>'}catch(e){alert(e.message)}}

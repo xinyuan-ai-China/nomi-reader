@@ -115,6 +115,24 @@ public final class AccountStore {
         public String proPlan = "";
     }
 
+    /** A manual sponsor claim for the static WeChat collection QR (remark code + admin review). */
+    public static class SponsorClaim {
+        public String claimId = "";
+        public String plan = "";
+        public String planLabel = "";
+        public int amountFen = 0;
+        public int days = 0;
+        public String remarkCode = "";
+        /** created / pending / approved / rejected / canceled */
+        public String status = "";
+        public String payerName = "";
+        public String userNote = "";
+        public String adminNote = "";
+        public long createdAt = 0L;
+        public long submittedAt = 0L;
+        public long reviewedAt = 0L;
+    }
+
     /** A signed-in device recorded by the server. */
     public static class Device {
         public String deviceId = "";
@@ -196,6 +214,27 @@ public final class AccountStore {
         out.proUntil = o.optLong("proUntil", 0L);
         out.proPlan = str(o, "proPlan");
         return out;
+    }
+
+    private static SponsorClaim toSponsorClaim(JSONObject o) throws ApiException {
+        if (o == null) {
+            throw new ApiException(200, "bad_response", "账号服务器返回的数据不完整，请检查服务端版本");
+        }
+        SponsorClaim c = new SponsorClaim();
+        c.claimId = str(o, "claimId");
+        c.plan = str(o, "plan");
+        c.planLabel = str(o, "planLabel");
+        c.amountFen = o.optInt("amountFen", 0);
+        c.days = o.optInt("days", 0);
+        c.remarkCode = str(o, "remarkCode");
+        c.status = str(o, "status");
+        c.payerName = str(o, "payerName");
+        c.userNote = str(o, "userNote");
+        c.adminNote = str(o, "adminNote");
+        c.createdAt = o.optLong("createdAt", 0L);
+        c.submittedAt = o.optLong("submittedAt", 0L);
+        c.reviewedAt = o.optLong("reviewedAt", 0L);
+        return c;
     }
 
     private static void purgeLegacy(SharedPreferences p) {
@@ -600,6 +639,95 @@ public final class AccountStore {
             return saveUser(c, user);
         }
         return refresh(c);
+    }
+
+    // -- 个人收款码赞助（过渡方案：备注码 + 作者人工核对） -------------------
+
+    /** Lists this account's sponsor claims, newest first. Blocking. */
+    public static List<SponsorClaim> listSponsorClaims(Context c) throws ApiException {
+        JSONObject r = apiRequest(c, "GET", "/pay/sponsor-claims", null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        List<SponsorClaim> out = new ArrayList<>();
+        JSONArray arr = r.optJSONArray("claims");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                try {
+                    out.add(toSponsorClaim(arr.optJSONObject(i)));
+                } catch (ApiException ignored) {
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Creates (or returns the already active) sponsor claim for the plan; remark code comes from server. Blocking. */
+    public static SponsorClaim createSponsorClaim(Context c, String plan) throws ApiException {
+        String pid = plan == null ? "" : plan.trim();
+        if (!"month".equals(pid) && !"year".equals(pid)) {
+            throw new ApiException(0, "invalid_plan", "请选择有效的赞助方案");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "plan", pid);
+        JSONObject r = apiRequest(c, "POST", "/pay/sponsor-claims", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toSponsorClaim(r.optJSONObject("claim"));
+    }
+
+    /** Marks a claim as paid and sends the optional payer hint for manual matching. Blocking. */
+    public static SponsorClaim submitSponsorClaim(Context c, String claimId, String payerName, String userNote) throws ApiException {
+        String id = claimId == null ? "" : claimId.trim();
+        if (id.length() == 0) {
+            throw new ApiException(0, "invalid_claim", "缺少赞助记录编号");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "payerName", payerName == null ? "" : payerName.trim());
+        put(body, "userNote", userNote == null ? "" : userNote.trim());
+        JSONObject r = apiRequest(c, "POST", "/pay/sponsor-claims/" + id + "/submit", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toSponsorClaim(r.optJSONObject("claim"));
+    }
+
+    /** Cancels an unpaid / unreviewed claim so the user can pick another plan. Blocking. */
+    public static SponsorClaim cancelSponsorClaim(Context c, String claimId) throws ApiException {
+        String id = claimId == null ? "" : claimId.trim();
+        if (id.length() == 0) {
+            throw new ApiException(0, "invalid_claim", "缺少赞助记录编号");
+        }
+        JSONObject body = new JSONObject();
+        JSONObject r = apiRequest(c, "POST", "/pay/sponsor-claims/" + id + "/cancel", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toSponsorClaim(r.optJSONObject("claim"));
+    }
+
+    /** Downloads the server-hosted sponsor QR image (JPEG bytes) so the QR can be rotated without an app update. Blocking. */
+    public static byte[] fetchSponsorQr(Context c) throws Exception {
+        String base = serverUrl(c);
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(base + "/sponsor-qr.jpg").openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestMethod("GET");
+            conn.setUseCaches(false);
+            if (conn.getResponseCode() != 200) {
+                throw new IOException("HTTP " + conn.getResponseCode());
+            }
+            InputStream in = conn.getInputStream();
+            try {
+                return readAll(in, 2 * 1024 * 1024);
+            } finally {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ HTTP plumbing

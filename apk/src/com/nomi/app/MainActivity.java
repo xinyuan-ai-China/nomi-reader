@@ -32,7 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * v2 home: four tabs — 资产 (books + audio + bookmarks) · 发现 (search / publish / community) ·
+ * v2 home: four tabs — 资产 (books + audio + bookmarks) · 发现 (search / community) ·
  * 聆听 (player console, §5.7) · 我的 (personal homepage, §5.16).
  * Bottom floating glass capsule 高 60 / 左右 12 / 距底 22 with a glass mini player above it.
  */

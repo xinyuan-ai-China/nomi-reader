@@ -670,6 +670,167 @@ class PaymentTests(ServerTestCase):
 # ---------------------------------------------------------------------------
 
 
+class SponsorClaimTests(ServerTestCase):
+    ADMIN = "test-admin-token-456"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start_server(pay_mock=False, admin_token=self.ADMIN)
+
+    def admin(self, method: str, path: str, **kwargs: Any) -> ApiResponse:
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers["X-Admin-Token"] = self.ADMIN
+        return self.api(method, "/api/v1/admin" + path, headers=headers, **kwargs)
+
+    def test_sponsor_qr_info_and_manual_claim_flow(self) -> None:
+        info = self.api("GET", "/api/v1/pay/sponsor")
+        self.assertEqual(info.status, 200, info.body)
+        self.assertIs(info.body["enabled"], True)
+        self.assertIs(info.body["manualReview"], True)
+        self.assertTrue(info.body["qrUrl"].endswith("/sponsor-qr.jpg"))
+        self.assertEqual({p["id"]: p["amountFen"] for p in info.body["plans"]}, {"month": 660, "year": 6000})
+        qr = self.api("GET", "/sponsor-qr.jpg")
+        self.assertEqual(qr.status, 200)
+        self.assertTrue(qr.raw.startswith(b"\xff\xd8"))  # JPEG bytes
+
+        self.assert_error(
+            self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "year"}),
+            401, "unauthorized",
+        )
+        token, user = self.login_ok("sponsor@example.com", nickname="赞助者")
+        self.assert_error(
+            self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "lifetime"}, token=token),
+            400, "invalid_plan",
+        )
+        created = self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "year", "amountFen": 1}, token=token)
+        self.assertEqual(created.status, 201, created.body)
+        claim = created.body["claim"]
+        self.assertEqual(claim["claimId"][0], "S")
+        self.assertEqual(claim["plan"], "year")
+        self.assertEqual(claim["amountFen"], 6000)  # server-authoritative, client cannot choose amount
+        self.assertEqual(claim["days"], 365)
+        self.assertRegex(claim["remarkCode"], r"^NM[A-Z0-9]{6}$")
+        self.assertEqual(claim["status"], "created")
+        self.assertIs(created.body["existing"], False)
+
+        # Re-opening the sheet reuses the active claim instead of issuing endless remark codes.
+        again = self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "month"}, token=token)
+        self.assertEqual(again.status, 200, again.body)
+        self.assertIs(again.body["existing"], True)
+        self.assertEqual(again.body["claim"]["claimId"], claim["claimId"])
+
+        # Created claims are not shown as pending for review until the user says "I have paid".
+        self.assertEqual(self.admin("GET", "/sponsor-claims?status=pending").body["total"], 0)
+        other_token, _ = self.login_ok("not-owner@example.com")
+        self.assert_error(
+            self.api("POST", f"/api/v1/pay/sponsor-claims/{claim['claimId']}/submit", json_body={}, token=other_token),
+            404, "claim_not_found",
+        )
+        submitted = self.api(
+            "POST", f"/api/v1/pay/sponsor-claims/{claim['claimId']}/submit",
+            json_body={"payerName": "微信昵称尾字*圆", "userNote": "付了 60"}, token=token,
+        )
+        self.assertEqual(submitted.status, 200, submitted.body)
+        self.assertEqual(submitted.body["claim"]["status"], "pending")
+        self.assertEqual(submitted.body["claim"]["payerName"], "微信昵称尾字*圆")
+
+        pending = self.admin("GET", "/sponsor-claims?status=pending&q=sponsor%40example.com")
+        self.assertEqual(pending.status, 200, pending.body)
+        self.assertEqual(pending.body["total"], 1)
+        row = pending.body["claims"][0]
+        self.assertEqual(row["claimId"], claim["claimId"])
+        self.assertEqual(row["email"], "sponsor@example.com")
+        self.assertEqual(row["nickname"], "赞助者")
+        self.assertEqual(row["remarkCode"], claim["remarkCode"])
+        self.assertEqual(row["userNote"], "付了 60")
+        stats = self.admin("GET", "/stats").body["stats"]
+        self.assertEqual(stats["pendingSponsorClaims"], 1)
+
+        approved = self.admin(
+            "POST", f"/sponsor-claims/{claim['claimId']}/approve", json_body={"note": "收款备注已核对"},
+        )
+        self.assertEqual(approved.status, 200, approved.body)
+        self.assertEqual(approved.body["claim"]["status"], "approved")
+        self.assertEqual(approved.body["claim"]["adminNote"], "收款备注已核对")
+        self.assertIs(approved.body["user"]["proActive"], True)
+        until = approved.body["user"]["proUntil"]
+        now = self.server.now_ms()
+        self.assertAlmostEqual(until, now + 365 * 86_400_000, delta=5000)
+
+        # Idempotent replay: no double grant.
+        approved2 = self.admin("POST", f"/sponsor-claims/{claim['claimId']}/approve", json_body={})
+        self.assertEqual(approved2.status, 200, approved2.body)
+        self.assertEqual(approved2.body["user"]["proUntil"], until)
+
+        me = self.api("GET", "/api/v1/auth/me", token=token).body["user"]
+        self.assertIs(me["proActive"], True)
+        self.assertEqual(me["proPlan"], "year")
+        self.assertEqual(me["proSource"], "sponsor_qr")
+        self.assertEqual(me["proUntil"], until)
+        claims = self.api("GET", "/api/v1/pay/sponsor-claims", token=token)
+        self.assertEqual(claims.status, 200)
+        self.assertEqual(claims.body["claims"][0]["status"], "approved")
+        grants = self.admin("GET", f"/users/{user['id']}").body["user"]["proGrants"]
+        self.assertEqual(len(grants), 1)
+        self.assertEqual(grants[0]["source"], "sponsor_qr")
+        self.assertEqual(grants[0]["orderId"], claim["claimId"])
+        self.assertEqual(self.admin("GET", "/sponsor-claims?status=pending").body["total"], 0)
+
+    def test_sponsor_reject_and_cancel(self) -> None:
+        token, _ = self.login_ok("reject@example.com")
+        claim = self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "month"}, token=token).body["claim"]
+        self.api("POST", f"/api/v1/pay/sponsor-claims/{claim['claimId']}/submit", json_body={}, token=token)
+        rejected = self.admin(
+            "POST", f"/sponsor-claims/{claim['claimId']}/reject", json_body={"note": "备注对不上"},
+        )
+        self.assertEqual(rejected.status, 200, rejected.body)
+        self.assertEqual(rejected.body["claim"]["status"], "rejected")
+        self.assertIs(rejected.body["user"]["proActive"], False)
+        again = self.admin("POST", f"/sponsor-claims/{claim['claimId']}/reject", json_body={})
+        self.assertEqual(again.status, 200)
+        self.assert_error(
+            self.admin("POST", f"/sponsor-claims/{claim['claimId']}/approve", json_body={}),
+            409, "claim_not_pending",
+        )
+        self.assertEqual(self.api("GET", "/api/v1/auth/me", token=token).body["user"]["proActive"], False)
+        my_claims = self.api("GET", "/api/v1/pay/sponsor-claims", token=token).body["claims"]
+        self.assertEqual(my_claims[0]["status"], "rejected")
+        self.assertEqual(my_claims[0]["adminNote"], "备注对不上")
+        # A rejected claim is terminal: it cannot be canceled or approved afterwards.
+        self.assert_error(
+            self.api("POST", f"/api/v1/pay/sponsor-claims/{claim['claimId']}/cancel", token=token),
+            409, "claim_closed",
+        )
+
+        # A user can cancel an unsubmitted claim and then start a fresh one with another plan.
+        first = self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "year"}, token=token).body["claim"]
+        canceled = self.api("POST", f"/api/v1/pay/sponsor-claims/{first['claimId']}/cancel", token=token)
+        self.assertEqual(canceled.status, 200, canceled.body)
+        self.assertEqual(canceled.body["claim"]["status"], "canceled")
+        fresh = self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "month"}, token=token)
+        self.assertEqual(fresh.status, 201, fresh.body)
+        self.assertEqual(fresh.body["claim"]["plan"], "month")
+        self.assertNotEqual(fresh.body["claim"]["remarkCode"], first["remarkCode"])
+        self.assert_error(
+            self.api("POST", f"/api/v1/pay/sponsor-claims/{first['claimId']}/submit", json_body={}, token=token),
+            409, "claim_closed",
+        )
+        # Need admin auth for review endpoints.
+        self.assertEqual(self.api("GET", "/api/v1/admin/sponsor-claims").status, 401)
+
+    def test_sponsor_copy_and_pages(self) -> None:
+        landing = self.api("GET", "/")
+        self.assertEqual(landing.status, 200)
+        self.assertIn("text/html", landing.headers.get("content-type", ""))
+        self.assertIn("default-src 'none'", landing.headers.get("content-security-policy", ""))
+        html = landing.raw.decode("utf-8")
+        for text in ("自愿", "个人收款码", "备注码", "绝大部分功能", "人工核对", "不开 PRO"):
+            self.assertIn(text, html)
+        self.assertNotIn("卖惨", html)
+        admin = self.api("GET", "/admin").raw.decode("utf-8")
+        self.assertIn("个人收款码赞助", admin)
+
+
 class AdminTests(ServerTestCase):
     ADMIN = "test-admin-token-123"
 
@@ -820,7 +981,11 @@ class AdminTests(ServerTestCase):
         csp = page.headers.get("content-security-policy", "")
         self.assertIn("script-src 'unsafe-inline'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
-        self.assertIn("运营后台", page.raw.decode("utf-8"))
+        admin_html = page.raw.decode("utf-8")
+        self.assertIn("运营后台", admin_html)
+        self.assertIn("赞助核验", admin_html)
+        self.assertIn("tab-sponsor", admin_html)
+        self.assertIn("loadSponsor", admin_html)
 
 
 # ---------------------------------------------------------------------------

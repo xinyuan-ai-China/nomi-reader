@@ -28,7 +28,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * §5.3 发现页：联网检索公开来源（古腾堡计划等）与本地已发布内容，明确标注来源站点与授权类型；
+ * §5.3 发现页：联网检索公开来源（古腾堡计划等），明确标注来源站点与授权类型；
  * 每条资源可直接「加入资产」或进入资源详情页参与评论、评分。
  */
 public final class DiscoverTab {
@@ -54,7 +54,7 @@ public final class DiscoverTab {
     private DiscoverTab() {
     }
 
-    /** Called when the user asks for a fresh search (e.g. after publishing); keeps the last query. */
+    /** Called when the user asks for a fresh search; keeps the last query. */
     public static void reset() {
         cached = null;
         activeQuery = "";
@@ -75,22 +75,10 @@ public final class DiscoverTab {
         final LinearLayout content = Ui.col(a);
         content.setPadding(dp(a, 20), dp(a, 14), dp(a, 20), dp(a, 14));
 
-        // ---- 1. 大标题「发现」 + 发布按钮 36 + 头像 36
+        // ---- 1. 大标题「发现」 + 头像 36
         LinearLayout head = Ui.row(a);
         head.addView(Ui.h1(a, "发现"));
         head.addView(Ui.flex(a));
-        TextView pub = Ui.iconCircle(a, "↥");
-        pub.setTextSize(19);
-        pub.setContentDescription("发布资源");
-        pub.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                a.startActivity(new Intent(a, PublishActivity.class));
-            }
-        });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(a, 36), dp(a, 36));
-        plp.rightMargin = dp(a, 8);
-        head.addView(pub, plp);
         head.addView(avatarButton(a, host));
         content.addView(head, Ui.lpMatchWrap());
 
@@ -320,7 +308,7 @@ public final class DiscoverTab {
         if (cached == null) {
             stats.setText(loading ? "正在联网检索公开来源…" : "还没有检索结果");
             if (loading) {
-                listBox.addView(infoCard(a, "正在联网检索…", "正在向古腾堡计划 / 维基文库 / Openverse / 维基共享资源等免费公开来源查询书本与音乐，同时整理本地已发布内容。"));
+                listBox.addView(infoCard(a, "正在联网检索…", "正在向古腾堡计划 / 维基文库 / Openverse / 维基共享资源等免费公开来源查询书本与音乐。"));
             }
             return;
         }
@@ -435,7 +423,7 @@ public final class DiscoverTab {
         rate.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bot.addView(rate);
 
-        boolean addable = (r.downloadUrl != null && r.downloadUrl.length() > 0) || r.localPublish;
+        boolean addable = r.downloadUrl != null && r.downloadUrl.length() > 0;
         if (addable) {
             if (addedIds.contains(r.id)) {
                 bot.addView(Ui.statePill(a, "已加入资产", 1));

@@ -1297,7 +1297,7 @@ public final class PlaybackSheets {
                     @Override
                     public void onClick(View v) {
                         if (vi >= 4 && !MeTab.isProActive(a)) {
-                            MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比基础声线高一些，所以放进了 NOMI PRO。");
+                            MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比内置声线高一些，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用内置声线和离线语音。");
                             return;
                         }
                         Prefs.setNarratorVoice(a, String.valueOf(vi));
@@ -1317,7 +1317,7 @@ public final class PlaybackSheets {
                 @Override
                 public void onClick(View v) {
                     if (vi >= 4 && !MeTab.isProActive(a)) {
-                        MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比基础声线高一些，所以放进了 NOMI PRO。");
+                        MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比内置声线高一些，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用内置声线和离线语音。");
                         return;
                     }
                     if (parseInt(Prefs.narratorVoice(a), 0) == vi) {

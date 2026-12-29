@@ -79,7 +79,6 @@ public final class ResourceDetailActivity extends Activity {
         i.putExtra("previewUrl", res.previewUrl);
         i.putExtra("rating", res.rating);
         i.putExtra("ratingsCount", res.ratingsCount);
-        i.putExtra("localPublish", res.localPublish);
         i.putExtra("mine", res.mine);
         try {
             a.startActivity(i);
@@ -105,7 +104,6 @@ public final class ResourceDetailActivity extends Activity {
         x.previewUrl = nvl(i.getStringExtra("previewUrl"));
         x.rating = i.getDoubleExtra("rating", 0);
         x.ratingsCount = i.getIntExtra("ratingsCount", 0);
-        x.localPublish = i.getBooleanExtra("localPublish", false);
         x.mine = i.getBooleanExtra("mine", false);
         return x;
     }

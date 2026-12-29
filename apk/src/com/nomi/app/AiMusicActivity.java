@@ -78,7 +78,7 @@ public final class AiMusicActivity extends Activity {
             proLocked = true;
             setContentView(buildLocked());
             Ui.syncBars(this);
-            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
             return;
         }
         setContentView(build());
@@ -103,7 +103,7 @@ public final class AiMusicActivity extends Activity {
             stopPreview();
             setContentView(buildLocked());
             Ui.syncBars(this);
-            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
             return;
         }
         refreshGenerated();
@@ -159,21 +159,21 @@ public final class AiMusicActivity extends Activity {
         TextView emoji = Ui.tv(this, "🎵", 34, Ui.GOLD, true);
         emoji.setGravity(Gravity.CENTER);
         card.addView(emoji);
-        TextView msg = Ui.tv(this, "AI 创作歌曲 / AI 哄睡音乐 是 NOMI PRO 的一部分", 15.5f, Ui.TEXT, true);
+        TextView msg = Ui.tv(this, "AI 创作歌曲 / AI 哄睡音乐 是 NOMI PRO 的小礼物", 15.5f, Ui.TEXT, true);
         msg.setGravity(Gravity.CENTER);
         msg.setPadding(0, dp(8), 0, dp(6));
         card.addView(msg, Ui.lpMatchWrap());
-        TextView sub = Ui.tv(this, "不赞助也完全能用阅读、听书、书签等基础功能；觉得值再开，量力而行，别勉强。", 12.5f, Ui.TEXT2, false);
+        TextView sub = Ui.tv(this, "不开 PRO，阅读、听书、书签、导入和离线语音这些绝大部分功能都能照常使用；AI 音乐要按次调用模型，所以放在这里。觉得值再搭把手，量力而行，别勉强 🤍", 12.5f, Ui.TEXT2, false);
         sub.setGravity(Gravity.CENTER);
         sub.setLineSpacing(dp(2), 1.45f);
         card.addView(sub, Ui.lpMatchWrap());
-        TextView cta = Ui.primaryBtn(this, "了解 NOMI PRO · ¥6.6/月 或 ¥60/年");
+        TextView cta = Ui.primaryBtn(this, "看看 NOMI PRO（¥6.6/月 或 ¥60/年）");
         LinearLayout.LayoutParams ctaLp = Ui.lpMatchWrap();
         ctaLp.topMargin = dp(14);
         cta.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                MeTab.showProLockDialog(AiMusicActivity.this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+                MeTab.showProLockDialog(AiMusicActivity.this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
             }
         });
         card.addView(cta, ctaLp);

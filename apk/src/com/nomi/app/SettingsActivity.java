@@ -528,20 +528,6 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         note.setLineSpacing(dp(3), 1.45f);
         note.setPadding(0, dp(8), 0, dp(12));
         box.addView(note);
-        TextView mine = Ui.optionRow(this, "查看我的发布与评论", true, false);
-        mine.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
-                startActivity(new Intent(SettingsActivity.this, MyPublishActivity.class));
-            }
-        });
-        box.addView(mine);
         TextView cancel = Ui.optionRow(this, "关闭", false, false);
         cancel.setOnClickListener(new View.OnClickListener() {
             @Override

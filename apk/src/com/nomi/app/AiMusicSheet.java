@@ -108,7 +108,7 @@ public final class AiMusicSheet {
             @Override
             public void onClick(View v) {
                 if (!MeTab.isProActive(a)) {
-                    MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+                    MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
                     return;
                 }
                 showOther(a);
@@ -155,7 +155,7 @@ public final class AiMusicSheet {
             return;
         }
         if (!MeTab.isProActive(a)) {
-            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
             return;
         }
         LinearLayout box = Ui.col(a);
@@ -186,7 +186,7 @@ public final class AiMusicSheet {
             return;
         }
         if (!MeTab.isProActive(a)) {
-            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每次生成都有费用，所以放进了 NOMI PRO；不赞助也能照常阅读、听书、用离线语音。");
             return;
         }
         PlaybackSheets.dismissTracked();

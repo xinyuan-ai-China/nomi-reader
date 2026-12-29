@@ -67,15 +67,6 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".PublishActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
-
-        <activity
-            android:name=".MyPublishActivity"
-            android:exported="false" />
-
-        <activity
             android:name=".CollectionsActivity"
             android:exported="false" />
 

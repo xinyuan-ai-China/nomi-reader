@@ -4,17 +4,28 @@
 
 > 版本号保持 **1.0.0 / versionCode 10000**（`AndroidManifest.xml`、`BuildInfo.java`、`apk/build.sh` 同步），覆盖原 v1.0.0 安装包与标签。本机无 JDK / Android SDK，客户端改动仅做静态检查，APK 由 GitHub Actions 构建后需真机验收。
 
+### 赞助流程与社区收口修订（2026-12-29 续）
+- **PRO 语气重写（不再卖惨）**：官网 `LANDING_HTML`、客户端 `MeTab` / `AiMusicActivity` / `AiMusicSheet` / `PlaybackSheets` 与 `LegalDocs` 统一改为温和、有温度的说法——先说明「不开 PRO，阅读、听书、书签、导入、本地音乐、离线语音等绝大部分功能照常可用，没有时间限制」，PRO 定位为「一份自愿的小小赞助 / 给作者续杯咖啡」，能解锁账号云同步、WebDAV / 自定义 HTTP、诺眠专属 TTS 声线（云深 / 景行 / 清风 / 墨言）与 AI 创作歌曲 / AI 哄睡音乐这几项有持续成本的小功能；锁定弹窗与面板按钮均可直接关闭继续免费用，量力而行。
+- **个人收款码赞助（无商户资质过渡方案）**：服务端新增 `sponsor_claims` 表、`GET /api/v1/pay/sponsor`、`GET/POST /api/v1/pay/sponsor-claims`、`POST /api/v1/pay/sponsor-claims/{id}/submit|cancel`、`GET /sponsor-qr.jpg`（托管 `server/static/sponsor_wechat_qr.jpg`，可随时替换无需发版）以及后台 `GET /api/v1/admin/sponsor-claims`、`POST /api/v1/admin/sponsor-claims/{id}/approve|reject`。流程：服务端为每条赞助生成唯一 8 位备注码（`NM` + 6 位易读字符）→ 用户扫收款码并在微信转账备注中填写备注码、付款后在 App 点「我已付款」并可填付款人提示 → 状态 `pending` → 管理员在 `/admin`「赞助核验」对照微信收款记录核对后点通过 / 拒绝 → 通过时自动 `grant_pro_days` 发放对应天数（`pro_grants.source="sponsor_qr"`、`order_id=claimId`），重复通过幂等不重复发放；拒绝不发放且之后不可再通过；`created` / `pending` 可由用户取消，重复创建返回已有 active claim。金额、天数、方案完全由服务端 `PLANS` 决定，客户端不能指定金额。
+- **客户端赞助面板**：`AccountStore` 新增 `SponsorClaim` 模型与 `listSponsorClaims / createSponsorClaim / submitSponsorClaim / cancelSponsorClaim / fetchSponsorQr`；`MeTab` 新增 `startSponsorClaim / showSponsorSheet / applySponsorState / submitSponsor / scheduleSponsorPoll / refreshSponsorOnce`，展示服务端收款码（失败回退内置 `R.drawable.sponsor_wechat_qr`）、金额 / 方案、专属备注码与复制按钮、付款提示输入、提交 / 刷新 / 取消按钮，并在 `pending` 时每 5 秒轮询最多 10 分钟；`startProPurchase` 捕获 `pay_not_configured` 后自动进入收款码赞助流程；核对通过后自动刷新账号资料与「我的」页。恢复 `apk/res/drawable/sponsor_wechat_qr.jpg` 作为离线兜底图。
+- **管理后台 `/admin`**：新增「赞助核验」标签页（搜索、状态筛选、分页、通过并自动发 PRO / 拒绝并填备注），概览新增「赞助核验」统计卡（待核对、累计通过），`GET /api/v1/admin/stats` 增加 `pendingSponsorClaims / sponsorClaims / sponsorClaimsApproved`。
+- **社区上传 / 发布清理**：删除 `PublishActivity.java`、`MyPublishActivity.java` 及 Manifest 声明；`Community.java` 移除 `Publication`、`localPublish`、发布 / 草稿 / 审核读写与本地发布搜索、导入、试听分支；`DiscoverTab` 移除「发布资源」按钮与入口；`MeTab` 移除「我的发布」；`SettingsActivity` 移除「查看我的发布与评论」；`ResourceDetailActivity` 移除 `localPublish` extra。社区定为轻量方案：服务器只存讨论 / 简介 / 标签 / 外链元数据，文件由用户自有云盘承载，不托管 200MB 文件；本轮仅完成清理与架构收口，真正的云端社区 API / UI 尚未实现。
+- **法律与文档**：`LegalDocs` 将社区条款改写为轻量社区说明（不再提「个人上传 / 我的发布」），用户协议与用户说明补充个人收款码 + 专属备注码 + 人工核对流程与免费功能完整可用说明，隐私政策补充赞助记录（备注码、可选付款提示、核对备注）处理范围；同步更新 `LANDING_HTML`、`README.md`、`docs/account-sync-api.md`、`server/README.md`、`server/ADMIN_GUIDE.md`。
+- **测试**：新增 `SponsorClaimTests`（收款码信息与 JPEG、方案校验、服务端金额、幂等创建、越权 404、提交 / 列表、管理员过滤、通过发放 365 天、重复通过不重复发放、`proSource=sponsor_qr`、发放记录、拒绝、取消后重建），服务端自动化测试共 32 项全部通过（含官网与后台赞助页面文案 / CSP 断言）。
+
+### 会员与支付（NOMI PRO）——首版实现（同日，部分已被上文修订）
+
 ### 会员与支付（NOMI PRO）
-- **方案与价格**：¥6.6/月（30 天）、¥60/年（365 天），价格与天数由服务端权威决定；删除旧静态微信赞赏收款码图片（`apk/res/drawable/sponsor_wechat_qr.jpg`）与旧「赞助支持」占位页，统一为「NOMI PRO」面板。
+- **方案与价格**：¥6.6/月（30 天）、¥60/年（365 天），价格与天数由服务端权威决定；删除旧「赞助支持」占位页，统一为「NOMI PRO」面板。旧静态微信赞赏码图片曾一度删除，现已恢复并改作个人收款码赞助的离线兜底图（服务端托管版为 `server/static/sponsor_wechat_qr.jpg`）。
 - **微信支付 API v3**：服务端 `WeChatPayProvider` 支持 H5（默认）与 Native（可选扫码页，`segno` 生成 SVG）；`POST /api/v1/pay/orders` 统一下单，`GET /pay/{orderId}` 在系统浏览器完成 H5 跳转或展示二维码，`POST /api/v1/pay/wechat/notify` 使用微信支付平台证书验签 + AES-256-GCM 解密，校验商户号 / AppID / 金额 / 币种 / 交易号唯一后幂等入账；`GET /api/v1/pay/orders/{id}` 在 pending 时由服务端主动向微信查单补偿，超过 30 分钟置为 `closed`。
 - **服务端权威 PRO**：`users.pro_until` 为唯一权威字段，`proActive = pro_until > now`，购买按 `max(now, 当前到期) + 天数` 顺延并写入 `pro_grants` 发放记录；`public_user` 返回 `proActive / proUntil / proPlan / proSource`。客户端 `MeTab.isProActive` 只读登录账号的服务端缓存，移除本机 `pro_until`、`addProDays`、本机 7 天体验与本机兑换（删除 `RedeemCodes.java`），本地无法伪造 PRO。
 - **兑换码**：`POST /api/v1/pay/redeem` 由服务端校验哈希、每人每码一次、总次数上限、停用与过期；后台生成 16 位分组码，明文仅创建时返回一次。
 - **开发模拟支付**：`NOMI_PAY_MOCK=1` 必须同时 `NOMI_DEV_MODE=1`（否则启动报错），`POST /api/v1/pay/mock/{orderId}` 走同一入账函数；生产严禁开启。
 - **依赖**：新增 `server/requirements.txt`（`cryptography==43.0.3`、`segno==1.6.1`），`server/Dockerfile` 构建时安装并准备 `/secrets`；`server/docker-compose.yml` 增加微信支付证书只读挂载示例；`.env.example` 补充设备数与微信支付全部变量。
 
-### PRO 锁定与卖惨风弹窗
+### PRO 锁定与提示弹窗（首版）
 - **锁定范围**：AI 创作歌曲 / AI 哄睡音乐（`AiMusicSheet`、`AiMusicActivity` 拦截并展示锁定页）、诺眠专属 TTS 声线云深 / 景行 / 清风 / 墨言（`PlaybackSheets`）、账号云同步与 WebDAV / 自定义 HTTP 第三方云盘（`MeTab.showSync` 选择 / 保存 / 同步全拦截并保留 `SyncClient` 门控）；基础阅读、听书、基础声线、书签等保持免费。
-- **文案**：`MeTab.showProLockDialog` / `showProSheet` 采用开发者卖惨但不道德绑架的语气 + emoji，明确「不赞助也能用基础功能、量力而行」，提供 ¥60/年、¥6.6/月微信支付按钮与兑换码入口；点击后跳转系统浏览器、每 2 秒轮询订单最多 3 分钟，到账后刷新界面。
+- **文案**：`MeTab.showProLockDialog` / `showProSheet` 首版曾采用偏「卖惨」的语气，已在同日修订中统一改为温和、不施压的表述（见上方「赞助流程与社区收口修订」），明确免费功能完整可用、量力而行；提供 ¥60/年、¥6.6/月、兑换码入口，微信支付可用时跳转系统浏览器并轮询订单，未配置时自动切换个人收款码赞助流程。
 
 ### 登录、设备与用户画像
 - **仅验证码登录**：客户端移除密码登录、注册密码、修改密码、忘记密码全部入口；服务端删除 `/auth/register`、`/auth/login`、`/account/password`、`/auth/password/reset`，`PURPOSES` 仅保留 `login`、`change_email`、`delete`，注销账号只需验证码。
@@ -27,8 +38,8 @@
 ### 文档与其他
 - 更新 `LegalDocs`（用户协议 / 隐私政策 / 用户说明）：NOMI PRO 付费与微信支付、不自动续费、退款原则、兑换码规则；支付与会员信息、登录设备信息、内容偏好画像的收集范围；社区发布外链元数据方案说明。
 - 更新 `docs/account-sync-api.md`（全面改写为新接口契约）、`server/README.md`、`server/ADMIN_GUIDE.md`（微信支付商户配置与验证闭环）、官网介绍页 `LANDING_HTML`、`README.md`、`TRADEMARK.md`（移除收款码表述，改为官方支付渠道标识）。
-- 服务端测试重写为 29 项并全部通过：`python -m unittest discover -s server/tests -v`（含微信回调验签 / 解密测试，未安装 `cryptography` 时跳过）。
-- **社区 / 个人上传**：方向为轻量外链元数据（服务器只存标题 / 简介 / 标签 / 外链，文件由用户自有云盘承载；免费服务器不适合托管 200MB 文件），本轮未实现，后续单独迭代。
+- 服务端测试重写为 29 项并全部通过：`python -m unittest discover -s server/tests -v`（含微信回调验签 / 解密测试，未安装 `cryptography` 时跳过）；加入赞助核验与页面文案断言后共 32 项全部通过。
+- **社区 / 个人上传**：方向为轻量外链元数据（服务器只存标题 / 简介 / 标签 / 外链，文件由用户自有云盘承载；免费服务器不适合托管 200MB 文件）；同日修订已删除客户端上传 / 发布 / 草稿审核代码与入口，云端社区 API / UI 仍未实现，后续单独迭代。
 
 ---
 

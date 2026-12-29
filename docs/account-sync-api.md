@@ -2,7 +2,7 @@
 
 官方服务基地址：`https://nomi-reader.duckdns.org`（客户端内置，不可修改）。服务端参考实现见 `server/nomi_server.py`。
 
-> 许可边界：客户端以 AGPL-3.0 开源；官方账号服务、云同步、微信支付、PRO 权益校验与运营后台 `/admin` 为独立闭源运营服务，本接口文档仅描述公开可达的 HTTP 契约，不构成对服务端实现的授权。
+> 许可边界：客户端以 AGPL-3.0 开源；官方账号服务、云同步、支付 / 赞助（含官方收款码与专属备注码规则）、PRO 权益校验与运营后台 `/admin` 为独立闭源运营服务，本接口文档仅描述公开可达的 HTTP 契约，不构成对服务端实现的授权。
 
 ## 通用约定
 
@@ -31,7 +31,7 @@
 }
 ```
 
-- `proActive` / `proUntil` 是服务端唯一权威的 PRO 状态：`proActive = proUntil > now`。`proPlan` 为最近一次方案（`month` / `year` / `admin` / `redeem` 等），`proSource` 为最近一次来源（`wechat` / `redeem` / `admin` 等）。
+- `proActive` / `proUntil` 是服务端唯一权威的 PRO 状态：`proActive = proUntil > now`。`proPlan` 为最近一次方案（`month` / `year` / `admin` / `redeem` 等），`proSource` 为最近一次来源（`wechat` / `sponsor_qr` / `redeem` / `admin` 等）。
 - 客户端不得用本地计时器自行判定 PRO；离线时以最近一次缓存为准并校验 `proUntil > now`。
 
 ## 1. 健康检查
@@ -134,7 +134,7 @@
 
 成功 `201 { "ok": true, "order": { "orderId": "N...", "plan": "month", "amountFen": 660, "days": 30, "status": "pending", "payUrl": "https://nomi-reader.duckdns.org/pay/<orderId>", "mock": false, "expiresAt": ... } }`。
 
-- 未配置微信支付（且未开启开发模拟）返回 `503 pay_not_configured`。
+- 未配置微信支付（且未开启开发模拟）返回 `503 pay_not_configured`；客户端捕获该错误码后自动切换到第 8.5 节「个人收款码赞助」流程。
 - 订单 30 分钟有效，超时自动置为 `closed`。
 
 ### 查询订单 / 轮询
@@ -168,6 +168,88 @@
 
 需同时满足 `NOMI_DEV_MODE=1` 与 `NOMI_PAY_MOCK=1`（生产环境启动即报错）。此时 `POST /api/v1/pay/orders` 返回 `mock: true`，调用 `POST /api/v1/pay/mock/{orderId}`（Bearer，仅订单所有者）走与真实回调相同的入账函数 `_apply_payment_success`。
 
+## 8.5 个人收款码赞助（无商户资质时的过渡方案）
+
+当前没有个体工商户资质，线上通常不配置微信支付；`POST /api/v1/pay/orders` 返回 `503 pay_not_configured` 后，App 改走以下流程。金额、天数、方案完全由服务端 `PLANS` 决定；静态个人收款码无法由服务端自动识别到账，依靠「唯一专属备注码 + 用户提交已付款 + 管理员人工核对」完成发放。
+
+### 收款码
+
+- `GET /sponsor-qr.jpg`（无需鉴权）：返回服务端托管的个人收款码 JPEG（`server/static/sponsor_wechat_qr.jpg`，`Cache-Control: public, max-age=3600`）。文件缺失时返回 `404 {"ok":false,"code":"not_found","error":"尚未配置收款码"}`。
+- 客户端优先展示服务端收款码（上限 2 MB），下载失败回退内置 `R.drawable.sponsor_wechat_qr`。
+
+### 赞助信息
+
+`GET /api/v1/pay/sponsor`（无需鉴权）→
+
+```json
+{
+  "ok": true,
+  "enabled": true,
+  "qrUrl": "https://nomi-reader.duckdns.org/sponsor-qr.jpg",
+  "manualReview": true,
+  "reviewHint": "付款时在备注里填专属备注码；提交后由作者人工核对，一般 24 小时内到账。",
+  "plans": [
+    { "id": "month", "label": "月度 NOMI PRO", "days": 30, "amountFen": 660, "priceYuan": "6.6" },
+    { "id": "year", "label": "年度 NOMI PRO", "days": 365, "amountFen": 6000, "priceYuan": "60" }
+  ],
+  "wechatPay": false
+}
+```
+
+### 赞助记录对象
+
+```json
+{
+  "claimId": "S20261229143000A1B2C3",
+  "plan": "year",
+  "planLabel": "年度 NOMI PRO",
+  "amountFen": 6000,
+  "days": 365,
+  "remarkCode": "NMA1B2C3",
+  "status": "pending",
+  "payerName": "微信昵称尾字*圆",
+  "userNote": "付了 60",
+  "adminNote": "",
+  "createdAt": 1798500000000,
+  "submittedAt": 1798500060000,
+  "reviewedAt": 0
+}
+```
+
+- `claimId`：`S` + UTC 时间（`YYYYMMDDHHMMSS`）+ 6 位十六进制；`remarkCode`：`NM` + 6 位易读字符（字母表 `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`，去除易混淆的 I / O / 0 / 1），全局唯一。
+- 状态机：`created`（已生成备注码，用户尚未声明付款）→ `pending`（用户已提交「我已付款」，待管理员核对）→ `approved` / `rejected`；`created` / `pending` 可由用户 `canceled`。`approved` / `rejected` / `canceled` 为终态。管理后台不提供对已通过记录的在线撤销，如需撤回请走用户详情撤销 PRO。
+
+### 创建 / 列出我的赞助记录
+
+- `POST /api/v1/pay/sponsor-claims`（Bearer）：`{ "plan": "month" | "year" }`。忽略客户端传入的金额。限流 20 次 / 10 分钟。
+  - 新记录 `201 { "ok": true, "claim": {...}, "existing": false }`。
+  - 该用户已存在 `created` / `pending` 记录时不再新建，直接返回已有记录 `200 { "ok": true, "claim": {...}, "existing": true }`（避免重复发备注码）。
+  - 无效方案 `400 invalid_plan`。
+- `GET /api/v1/pay/sponsor-claims`（Bearer）→ `{ "ok": true, "claims": [...] }`，仅返回当前账号最近 20 条，按创建时间倒序；包含 `adminNote`（拒绝原因）。
+
+### 提交已付款 / 取消
+
+- `POST /api/v1/pay/sponsor-claims/{claimId}/submit`（Bearer）：`{ "payerName": "微信昵称尾字*圆", "userNote": "选填" }`（各截断至 60 / 200 字）。限流 30 次 / 10 分钟。
+  - `created` → `pending`，写入 `submittedAt`；`pending` 下重复提交只会补充非空字段（幂等补充，不改变状态）。
+  - `approved` / `rejected` / `canceled` 返回 `409 claim_closed`；非本人或不存在返回 `404 claim_not_found`。
+- `POST /api/v1/pay/sponsor-claims/{claimId}/cancel`（Bearer）：空对象 `{}`。
+  - 仅 `created` / `pending` 可取消，置为 `canceled`（`adminNote="用户取消"`）；其他状态 `409 claim_closed`；之后可重新创建新记录。
+
+### 管理员核对发放
+
+- `GET /api/v1/admin/sponsor-claims?status=&q=&limit=&offset=`：`status` 可过滤 `created` / `pending` / `approved` / `rejected` / `canceled`（空为全部）；`q` 匹配 `claimId`、`remarkCode`、`userId`、`payerName`、`userNote`、邮箱、昵称；`pending` 优先排序，其余按创建时间倒序。返回 `{ "ok": true, "total": N, "limit": ..., "offset": ..., "claims": [ ...含 userId / email / nickname / proActive / proUntil ] }`。
+- `POST /api/v1/admin/sponsor-claims/{claimId}/approve`：`{ "note": "已核对收款" }`（选填）。仅 `pending` 可通过：同一事务内调用与支付相同的 `grant_pro_days` 发放 `PLANS[claim.plan].days` 天并写 `pro_grants`（`source="sponsor_qr"`、`plan=claim.plan`、`order_id=claimId`），随后置 `approved`、写 `reviewedAt` / `reviewedBy=admin` / `adminNote`。重复通过幂等（直接返回当前记录，不重复发放）；非 `pending` 且非 `approved` 返回 `409 claim_not_pending`。
+- `POST /api/v1/admin/sponsor-claims/{claimId}/reject`：`{ "note": "未核对到对应款项" }`（`note` 会展示给用户，空则默认「未核对到对应款项」）。仅 `pending` 可拒绝；重复拒绝幂等；`approved` / `rejected` / `canceled` 后再拒绝或再通过返回 `409 claim_not_pending`。拒绝不发放任何权益。
+- 管理员操作成功均返回 `{ "ok": true, "claim": {...}, "user": { ...最新用户对象含 proActive / proUntil... } }`。
+- `GET /api/v1/admin/stats` 增加 `pendingSponsorClaims` / `sponsorClaims` / `sponsorClaimsApproved`。
+- 后台界面：「赞助核验」标签页（默认筛选 `pending`），点「通过并发 PRO」或「拒绝」时用 `prompt` 填写备注。
+
+### 安全与隐私
+
+- 专属备注码仅用于在微信收款记录中匹配到账，不包含账号信息；用户列表接口只返回本人记录，越权一律 404。
+- 管理员 `approve` 的发放与状态更新在同一 SQLite 事务中完成；`claimId` / `remarkCode` 均随机不可枚举。
+- 隐私政策说明：赞助记录会保存备注码、可选付款提示、核对备注，仅用于发放权益、对账与售后，不会公开展示。
+
 ## 9. 兑换码
 
 `POST /api/v1/pay/redeem`（Bearer）：`{ "code": "ABCD-EFGH-IJKL-MNOP" }`（不区分大小写，忽略空白与连字符）。
@@ -187,11 +269,12 @@
 
 仅运营方使用，需 `NOMI_ADMIN_TOKEN`；均位于 `/api/v1/admin`，详见 `server/ADMIN_GUIDE.md`：
 
-- `GET /stats`：运营统计（用户数、PRO 用户数、已支付订单数与收入、待支付订单、设备数、兑换码、画像填写人数等）。
+- `GET /stats`：运营统计（用户数、PRO 用户数、已支付订单数与收入、待支付订单、赞助核验待核对 / 累计 / 已通过数、设备数、兑换码、画像填写人数等）。
 - `GET /users?q=&limit=&offset=`、`GET /users/<id>`：用户列表 / 详情；详情包含 PRO 状态与到期时间、订单列表、`proGrants` 发放记录（对应订单 / 管理员操作）、画像、同步概况与登录设备。
 - `POST /users/<id>/disable`（`{"disabled":true/false}`）、`DELETE /users/<id>`、`DELETE /users/<id>/devices/<deviceId>`。
 - `POST /users/<id>/pro`：`{"action":"grant","days":30,"note":"..."}` 补发 PRO 天数，或 `{"action":"revoke"}` 立即撤销 PRO。
 - `GET /orders?status=&q=&limit=&offset=`：订单列表 / 按订单号、用户 ID、邮箱搜索。
+- `GET /sponsor-claims?status=&q=&limit=&offset=`、`POST /sponsor-claims/<claimId>/approve`、`POST /sponsor-claims/<claimId>/reject`：个人收款码赞助记录列表 / 通过并自动发放 PRO / 拒绝，契约见第 8.5 节。
 - `GET /redeem-codes`、`POST /redeem-codes`（`{"days":30,"count":1,"maxUses":1,"note":""}`，明文仅在创建时返回一次，列表只返回脱敏信息）、`POST /redeem-codes/<id>/disable`（`{"disabled":true/false}`）、`DELETE /redeem-codes/<id>`。
 
 ## 12. 微信支付配置摘要
@@ -201,5 +284,5 @@
 ## 安全要求
 
 - 会话令牌与兑换码仅存哈希；验证码以带 pepper 的 HMAC 保存；SQL 全部参数化；日志不打印令牌、验证码、密码或完整请求体。
-- 支付入账只认服务端验签 / 查单结果，客户端无法伪造 PRO。
+- 支付入账只认服务端验签 / 查单结果；个人收款码赞助只认管理员人工核对后的 `approve`；客户端无法伪造 PRO。
 - 限流：验证码每 IP 6 次/分钟、30 次/小时；登录 40 次/10 分钟；管理后台令牌错误 10 次/10 分钟封禁；每日验证码 / 注册额度；Nginx 分层限流与安全响应头。
