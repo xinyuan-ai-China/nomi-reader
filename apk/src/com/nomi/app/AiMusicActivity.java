@@ -65,6 +65,8 @@ public final class AiMusicActivity extends Activity {
         return Ui.dp(this, v);
     }
 
+    private boolean proLocked = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         Ui.init(this);
@@ -72,6 +74,13 @@ public final class AiMusicActivity extends Activity {
         Ui.init(this);
         Intent it = getIntent();
         songMode = it != null && PURPOSE_SONG.equals(it.getStringExtra(EXTRA_PURPOSE));
+        if (!MeTab.isProActive(this)) {
+            proLocked = true;
+            setContentView(buildLocked());
+            Ui.syncBars(this);
+            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            return;
+        }
         setContentView(build());
         Ui.syncBars(this);
         refreshTags();
@@ -84,6 +93,17 @@ public final class AiMusicActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (!Ui.ensureTheme(this)) {
+            return;
+        }
+        if (proLocked) {
+            return;
+        }
+        if (!MeTab.isProActive(this)) {
+            proLocked = true;
+            stopPreview();
+            setContentView(buildLocked());
+            Ui.syncBars(this);
+            MeTab.showProLockDialog(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
             return;
         }
         refreshGenerated();
@@ -104,6 +124,61 @@ public final class AiMusicActivity extends Activity {
     protected void onDestroy() {
         stopPreview();
         super.onDestroy();
+    }
+
+    /** Shown when the signed-in account does not have an active NOMI PRO entitlement. */
+    private View buildLocked() {
+        LinearLayout root = Ui.col(this);
+        root.setBackground(Ui.pageBg(this));
+        root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout top = Ui.row(this);
+        top.setPadding(dp(16), dp(10), dp(16), dp(8));
+        TextView back = Ui.iconCircle(this, "‹");
+        back.setTextSize(22);
+        back.setContentDescription("返回");
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        top.addView(back);
+        TextView title = Ui.tv(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", 15, Ui.TEXT, true);
+        title.setPadding(dp(10), 0, 0, 0);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(top, Ui.lpMatchWrap());
+
+        LinearLayout card = Ui.col(this);
+        card.setBackground(Ui.bg(Ui.FILL, 18, this));
+        card.setPadding(dp(18), dp(22), dp(18), dp(22));
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = dp(28);
+        clp.leftMargin = dp(18);
+        clp.rightMargin = dp(18);
+        TextView emoji = Ui.tv(this, "🎵", 34, Ui.GOLD, true);
+        emoji.setGravity(Gravity.CENTER);
+        card.addView(emoji);
+        TextView msg = Ui.tv(this, "AI 创作歌曲 / AI 哄睡音乐 是 NOMI PRO 的一部分", 15.5f, Ui.TEXT, true);
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(0, dp(8), 0, dp(6));
+        card.addView(msg, Ui.lpMatchWrap());
+        TextView sub = Ui.tv(this, "不赞助也完全能用阅读、听书、书签等基础功能；觉得值再开，量力而行，别勉强。", 12.5f, Ui.TEXT2, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setLineSpacing(dp(2), 1.45f);
+        card.addView(sub, Ui.lpMatchWrap());
+        TextView cta = Ui.primaryBtn(this, "了解 NOMI PRO · ¥6.6/月 或 ¥60/年");
+        LinearLayout.LayoutParams ctaLp = Ui.lpMatchWrap();
+        ctaLp.topMargin = dp(14);
+        cta.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                MeTab.showProLockDialog(AiMusicActivity.this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            }
+        });
+        card.addView(cta, ctaLp);
+        root.addView(card, clp);
+        return root;
     }
 
     private View build() {

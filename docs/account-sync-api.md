@@ -1,205 +1,205 @@
-# 诺眠账号与云同步 API（v1）
+# 诺眠账号 / PRO / 云同步 API（v1）
 
-客户端固定使用诺眠官方账号服务地址（当前为 `https://nomi-reader.duckdns.org`），用户界面不提供服务器地址输入，登录令牌不会被重定向到第三方服务器；本地调试可修改 `AccountStore.DEFAULT_SERVER_URL` 后重新构建。服务端参考实现位于仓库 `server/`（Python 3 标准库，无第三方依赖）。
+官方服务基地址：`https://nomi-reader.duckdns.org`（客户端内置，不可修改）。服务端参考实现见 `server/nomi_server.py`。
+
+> 许可边界：客户端以 AGPL-3.0 开源；官方账号服务、云同步、微信支付、PRO 权益校验与运营后台 `/admin` 为独立闭源运营服务，本接口文档仅描述公开可达的 HTTP 契约，不构成对服务端实现的授权。
 
 ## 通用约定
 
-- Base URL：用户填写的地址去掉末尾 `/`；所有接口位于 `/api/v1` 下。
-- 请求 / 响应均为 UTF-8 JSON。除特殊说明外，响应为 JSON 对象。
-- 认证：`Authorization: Bearer <token>`。
-- 成功响应包含 `"ok": true`；错误响应为：
+- 所有 API 以 `/api/v1` 为前缀，请求 / 响应均为 UTF-8 JSON（`Content-Type: application/json; charset=utf-8`）。
+- 鉴权：`Authorization: Bearer <token>`（登录 / 改邮箱 / 注销 / 设备 / 画像 / 订单 / 同步等需登录）。
+- 设备头（建议所有请求携带）：`X-Device-Id`（每安装随机 ID）、`X-Device-Name`、`X-Device-Platform`、`X-Client-Version`。登录时用于设备数量限制与设备列表。
+- 成功响应包含 `"ok": true`；错误统一为 `{"ok":false,"code":"...","error":"中文提示"}` + 对应 HTTP 状态码。
+- 请求体上限：普通接口 64 KiB，`PUT /sync` 2 MiB，超出返回 `413 payload_too_large`。
+- 错误码示例：`invalid_json`、`invalid_email`、`invalid_code`、`invalid_purpose`、`unauthorized`、`device_limit`、`account_disabled`、`rate_limited`、`not_found`、`method_not_allowed`。
 
-```json
-{ "ok": false, "code": "machine_code", "error": "可直接展示给用户的中文说明" }
-```
-
-- HTTP 状态码：`400` 参数错误、`401` 未登录或登录失效、`403` 无权操作、`404` 不存在、`409` 冲突、`429` 频率限制、`500` 服务端错误、`503` 邮件服务未配置。
-- 时间戳均为 Unix 毫秒（`long`）。
-- 用户对象 `user`：
+## 用户对象
 
 ```json
 {
-  "id": "u_xxxxxxxx",
+  "id": "u_1a2b3c4d",
   "email": "user@example.com",
   "nickname": "听雨的人",
   "signature": "",
   "emailVerified": true,
-  "createdAt": 1767225600000,
-  "updatedAt": 1767225600000
+  "createdAt": 1798500000000,
+  "updatedAt": 1798500000000,
+  "proActive": true,
+  "proUntil": 1801092000000,
+  "proPlan": "month",
+  "proSource": "wechat"
 }
 ```
 
+- `proActive` / `proUntil` 是服务端唯一权威的 PRO 状态：`proActive = proUntil > now`。`proPlan` 为最近一次方案（`month` / `year` / `admin` / `redeem` 等），`proSource` 为最近一次来源（`wechat` / `redeem` / `admin` 等）。
+- 客户端不得用本地计时器自行判定 PRO；离线时以最近一次缓存为准并校验 `proUntil > now`。
+
 ## 1. 健康检查
 
-`GET /api/v1/health` → `200`
+`GET /api/v1/health`（无需鉴权）
 
-```json
-{ "ok": true, "service": "nomi-account", "mailConfigured": false, "devMode": true }
-```
+返回 `ok`、`service`、`devMode`、`mailConfigured`、`payConfigured`、`wechatPay`、`proPlans`、`maxDevices`。用于部署自检与客户端判断服务能力。
 
-## 2. 发送邮箱验证码
+## 2. 邮箱验证码（仅验证码登录）
 
 `POST /api/v1/auth/email-code`
 
-请求：
-
 ```json
-{ "email": "user@example.com", "purpose": "register" }
+{ "email": "user@example.com", "purpose": "login" }
 ```
 
-`purpose` 取值：
-
-| purpose | 是否需要 Bearer | 校验 |
+| purpose | 是否需要 Bearer | 说明 |
 | --- | --- | --- |
-| `register` | 否 | 邮箱必须尚未注册（已注册返回 409，`error`: `「该邮箱已注册，请直接登录」`） |
-| `reset` | 否 | 邮箱必须已注册（未注册返回 404，`error`: `「该邮箱尚未注册」`） |
-| `change_email` | 是 | `email` 为**新邮箱**，必须尚未注册；绑定到当前登录用户 |
-| `delete` | 是 | `email` 必须等于当前账号邮箱；用于注销账号确认 |
+| `login` | 否 | 登录 / 自动注册。邮箱已注册则登录；未注册则验证码通过后自动创建账号。触发每日注册上限时新邮箱返回 429。 |
+| `change_email` | 是 | 绑定当前账号，`email` 填**新邮箱**（已被占用返回 409 `email_registered`）。 |
+| `delete` | 是 | 绑定当前账号，`email` 必须为当前账号邮箱。 |
 
-- 验证码为 6 位数字，10 分钟有效，一次性使用，最多尝试 5 次。
-- 同一 `邮箱 + purpose` 60 秒内只能发送一次；触发限流返回 `429`，`error` 说明还需等待多少秒。
-- 生产模式通过 SMTP 发邮件；`NOMI_DEV_MODE=1` 且未配置 SMTP 时，验证码写入服务端日志并在响应里返回 `devCode`（仅供本地调试和自动化测试）。
+成功 `200 { "ok": true, "expiresIn": 600 }`。仅开发模式且未配置 SMTP 时额外返回 `devCode`。
 
-成功 `200`：
+- 验证码 6 位数字、10 分钟有效、一次性使用、最多尝试 5 次；重发会作废旧码。
+- 同 `邮箱 + purpose` 60 秒冷却；每日 UTC 发送总量受 `NOMI_DAILY_CODE_LIMIT` 限制，新增注册数受 `NOMI_DAILY_SIGNUP_LIMIT` 限制。
+- 邮件未配置返回 503 `mail_not_configured`，SMTP 发送失败返回 502 `mail_send_failed`。
+- 旧的密码注册 / 登录 / 改密 / 重置接口已全部移除（404）。
 
-```json
-{ "ok": true, "expiresIn": 600, "devCode": "123456" }
-```
+## 3. 验证码登录 / 自动注册
 
-（非开发模式不返回 `devCode`。）
-
-## 3. 邮箱注册
-
-`POST /api/v1/auth/register`
+`POST /api/v1/auth/login-code`
 
 ```json
-{ "email": "user@example.com", "code": "123456", "password": "secret123", "nickname": "听雨的人" }
+{ "email": "user@example.com", "code": "123456", "nickname": "听雨的人" }
 ```
 
-- 校验 `purpose=register` 的验证码（不存在/过期/错误/超限返回 400 `code=invalid_code`）。
-- 密码至少 6 位；昵称 1–30 字符（去除首尾空白）。
-- 邮箱已存在返回 409。
-- 成功后自动登录：`201`
+- `nickname` 可选（1–30 字），仅在自动注册时写入。
+- 成功 `201`（新账号，响应含 `"created": true`）或 `200`（已有账号），返回 `{ "ok": true, "token": "...", "expiresAt": 时间戳, "user": {...} }`。
+- 失败：`400 invalid_code`；账号被禁用 `403 account_disabled`。
+- 设备限制：每个账号最多同时登录 `NOMI_MAX_DEVICES`（默认 3）台未移除的设备。新设备登录超限返回 `403 {"code":"device_limit"}`，需先在旧设备「登录设备」中移除，或登录后在账号管理里移除。同一设备重新登录复用一个设备名额，不重复占用。
+- 登录成功后服务端记录 / 更新 `devices` 表（设备名、平台、首次与最近活跃时间）及会话的 `device_id` / IP / User-Agent / `last_seen_at`。
+
+## 4. 当前用户 / 退出
+
+- `GET /api/v1/auth/me`（Bearer）→ `{ "ok": true, "user": {...} }`。客户端用它刷新 PRO 状态与资料；401 时客户端清除本地会话。
+- `POST /api/v1/auth/logout`（Bearer）→ 吊销当前 token。
+
+## 5. 修改资料 / 更换邮箱 / 注销
+
+- `POST /api/v1/account`（Bearer，兼容 `PATCH`）：`{ "nickname": "新昵称", "signature": "个性签名" }`，昵称 1–30 字、签名最多 100 字。
+- `POST /api/v1/account/email`（Bearer）：`{ "newEmail": "new@example.com", "code": "123456" }`（验证码需先以 `purpose=change_email` 发到新邮箱）。
+- `DELETE /api/v1/account`（Bearer）：`{ "code": "123456" }`（`purpose=delete`，绑定当前账号邮箱）。成功删除用户、全部会话、设备、订单 / 权益记录、兑换记录、验证码与云同步数据。
+
+## 6. 登录设备
+
+- `GET /api/v1/account/devices`（Bearer）→
 
 ```json
-{ "ok": true, "token": "<随机令牌>", "expiresAt": 1769817600000, "user": { ... } }
+{
+  "ok": true,
+  "maxDevices": 3,
+  "devices": [
+    { "deviceId": "a1b2...", "name": "Android Pixel 8", "platform": "android",
+      "firstSeen": 1798500000000, "lastSeen": 1798500000000,
+      "current": true, "active": true }
+  ]
+}
 ```
 
-## 4. 邮箱密码登录
+  当前设备按请求头 `X-Device-Id` 判定。管理员移除或用户移除后该设备会话失效；已失效设备可能短暂出现在列表（`active: false`）。
 
-`POST /api/v1/auth/login`
+- `DELETE /api/v1/account/devices`（Bearer）：`{ "deviceId": "..." }`。移除其他设备并吊销其全部会话；不能移除当前设备（`400 cannot_remove_current`）。
 
-```json
-{ "email": "user@example.com", "password": "secret123" }
-```
+## 7. 内容偏好画像（用于 AI 推荐与改进服务）
 
-成功 `200`，响应结构同注册（`token`、`expiresAt`、`user`）；邮箱或密码错误返回 `401`，`error`: `「邮箱或密码不正确」`。
+- `GET /api/v1/account/portrait`（Bearer）→ `{ "ok": true, "portrait": { ... } }`（未填写时为空对象）。
+- `POST /api/v1/account/portrait`（Bearer）：提交完整画像，允许字段：
 
-## 5. 当前用户
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `genres` / `themes` / `moods` / `listenTimes` | 字符串数组 | 每项去重、非空，最多 16 项，单项 ≤24 字 |
+| `occupation` / `feedback` / `aiVoicePref` | 字符串 | 各 ≤200 字 |
+| `allowRecommendations` / `allowAnonymousAnalytics` | 布尔 | 是否允许基于偏好的推荐 / 匿名统计 |
 
-`GET /api/v1/auth/me`（Bearer）→ `200`
+- 其他字段一律忽略（allowlist）；类型不符或超长返回 `400 invalid_portrait`。数据保存在 `users.portrait_json`。
+- 只收集偏好标签与主动反馈，**不收集书籍正文、书签内容、音频文件或界面素材**。用户可随时修改或清空。
 
-```json
-{ "ok": true, "user": { ... } }
-```
+## 8. NOMI PRO 方案与订单（微信支付）
 
-令牌缺失/无效/过期返回 `401`。
+### 方案
 
-## 6. 退出登录
+`GET /api/v1/pay/plans` → `{ "ok": true, "payConfigured": true, "wechatPay": true, "plans": [ { "id": "month", "label": "月度 NOMI PRO", "days": 30, "amountFen": 660 }, { "id": "year", "label": "年度 NOMI PRO", "days": 365, "amountFen": 6000 } ] }`
 
-`POST /api/v1/auth/logout`（Bearer）→ `200 { "ok": true }`
+价格与天数以服务端为准：**¥6.6 / 30 天、¥60 / 365 天**。
 
-只吊销当前令牌。令牌已失效时返回 401。
+### 创建订单
 
-## 7. 修改资料
+`POST /api/v1/pay/orders`（Bearer）：`{ "plan": "month" | "year" }`（忽略客户端传入的价格）。
 
-`POST /api/v1/account`（Bearer；服务端同时兼容 `PATCH /api/v1/account`，Android 客户端统一用 `POST`，避免部分 Java/Android `HttpURLConnection` 不接受 `PATCH` 方法）
+成功 `201 { "ok": true, "order": { "orderId": "N...", "plan": "month", "amountFen": 660, "days": 30, "status": "pending", "payUrl": "https://nomi-reader.duckdns.org/pay/<orderId>", "mock": false, "expiresAt": ... } }`。
 
-```json
-{ "nickname": "新昵称", "signature": "新签名" }
-```
+- 未配置微信支付（且未开启开发模拟）返回 `503 pay_not_configured`。
+- 订单 30 分钟有效，超时自动置为 `closed`。
 
-两个字段均可选；只更新出现的字段。`nickname` 若出现则 1–30 字符（去首尾空白），`signature` 最多 100 字符。成功 `200`：
+### 查询订单 / 轮询
 
-```json
-{ "ok": true, "user": { ... } }
-```
+`GET /api/v1/pay/orders/{orderId}`（Bearer，只能查自己的订单，否则 404 `order_not_found`）。
 
-## 8. 修改密码
+- 返回订单与最新 `proActive` / `proUntil` / `proPlan`。
+- 订单仍为 `pending` 且来自真实微信订单时，服务端会主动向微信查单补偿（防止回调丢失）；若已支付但通知未达，也会幂等入账。已过期则置为 `closed`。
 
-`POST /api/v1/account/password`（Bearer）
+`GET /api/v1/pay/orders`（Bearer）→ 当前账号最近订单列表。
 
-```json
-{ "currentPassword": "secret123", "newPassword": "newsecret456" }
-```
+### 支付页面（系统浏览器打开）
 
-- 校验当前密码（错误返回 400/403，`code=wrong_password`，`error`: `「当前密码不正确」`）；新密码至少 6 位。
-- 成功 `200 { "ok": true }`；保留当前令牌，吊销该用户的其他所有会话。
+`GET /pay/{orderId}`（无需鉴权，页面带 `no-store`）：
 
-## 9. 更换邮箱
+- H5 模式：订单为 `pending` 且存在微信 `h5_url` 时 302 跳转微信支付；微信要求移动端浏览器环境。
+- Native 模式：展示 `segno` 生成的扫码支付 SVG 页（需安装 `segno`）。
+- 已支付：返回「支付成功」提示页；已过期 / 关闭：HTTP 410；未知订单：404。
 
-先调用 `POST /api/v1/auth/email-code`（Bearer，`purpose=change_email`，`email=新邮箱`）获取验证码，再：
+### 微信支付回调
 
-`POST /api/v1/account/email`（Bearer）
+`POST /api/v1/pay/wechat/notify`（微信服务器调用）：使用微信支付平台证书验签（`Wechatpay-Signature` / `-Timestamp` / `-Nonce` / `-Serial`），AES-256-GCM 解密 `resource`，校验 `mchid`、`appid`、`out_trade_no`、金额、币种与 `trade_state=SUCCESS`，再按 `transaction_id` 唯一性幂等入账。响应微信要求的 `{"code":"SUCCESS","message":"成功"}` 或失败 `{"code":"FAIL","message":"..."}`。
 
-```json
-{ "newEmail": "new@example.com", "code": "123456" }
-```
+### 入账规则
 
-校验 `change_email` 验证码与当前用户绑定关系；新邮箱冲突返回 409。成功 `200 { "ok": true, "user": { ... } }`，`user.email` 更新且 `emailVerified=true`。
+- `users.pro_until` 为 PRO 唯一权威字段：`pro_until = max(now, 当前到期时间) + 方案天数`（购买顺延）。
+- 同一订单重复通知幂等；同一微信交易号不可用于第二个订单（`duplicate_transaction`）；金额不符拒绝（`pay_amount_mismatch`）。
+- 每次发放写入 `pro_grants`（来源、方案、天数、关联订单 / 管理员备注、时间）。
 
-## 10. 忘记密码（邮箱验证码重置）
+### 开发模拟支付（仅测试）
 
-先调用 `POST /api/v1/auth/email-code`（无 Bearer，`purpose=reset`，`email=...`），再：
+需同时满足 `NOMI_DEV_MODE=1` 与 `NOMI_PAY_MOCK=1`（生产环境启动即报错）。此时 `POST /api/v1/pay/orders` 返回 `mock: true`，调用 `POST /api/v1/pay/mock/{orderId}`（Bearer，仅订单所有者）走与真实回调相同的入账函数 `_apply_payment_success`。
 
-`POST /api/v1/auth/password/reset`
+## 9. 兑换码
 
-```json
-{ "email": "user@example.com", "code": "123456", "newPassword": "newsecret456" }
-```
+`POST /api/v1/pay/redeem`（Bearer）：`{ "code": "ABCD-EFGH-IJKL-MNOP" }`（不区分大小写，忽略空白与连字符）。
 
-成功 `200 { "ok": true }`；重置后吊销该用户所有会话，客户端需重新登录。
+- 服务端只保存兑换码哈希；校验存在、启用、未过期、总使用次数未达 `max_uses`、当前用户未使用过该码。
+- 成功 `200 { "ok": true, "days": 30, "user": {...} }`，按 `max(now, 当前到期) + days` 顺延并写 `pro_grants`。
+- 错误：`404 redeem_invalid`（不存在 / 停用 / 过期）、`400 redeem_exhausted`（次数用尽或本人已用过）。
 
-## 11. 注销账号
+## 10. 云同步（NOMI PRO 权益）
 
-先调用 `POST /api/v1/auth/email-code`（Bearer，`purpose=delete`，`email=当前账号邮箱`），再：
+- `GET /api/v1/sync`（Bearer）→ `{ "ok": true, "data": {...} }`，未同步时 `data` 为 `null`。
+- `PUT /api/v1/sync`（Bearer）：提交同步文档 JSON 对象（上限 2 MiB），原样保存并读回。
 
-`DELETE /api/v1/account`（Bearer）
+服务端仅保存同步 JSON；客户端在 `SyncClient.push/pull/sync` 统一用 `MeTab.isProActive` 门控（未开 PRO 时拦截并提示）。WebDAV / 自定义 HTTP 接口同样属于 PRO 权益。
 
-```json
-{ "password": "secret123", "code": "123456" }
-```
+## 11. 管理后台 API（`X-Admin-Token`）
 
-校验密码与 `delete` 验证码（绑定当前用户与当前邮箱）；成功 `200 { "ok": true }`，删除用户、全部会话、验证码和云端同步数据。
+仅运营方使用，需 `NOMI_ADMIN_TOKEN`；均位于 `/api/v1/admin`，详见 `server/ADMIN_GUIDE.md`：
 
-## 12. 云同步
+- `GET /stats`：运营统计（用户数、PRO 用户数、已支付订单数与收入、待支付订单、设备数、兑换码、画像填写人数等）。
+- `GET /users?q=&limit=&offset=`、`GET /users/<id>`：用户列表 / 详情；详情包含 PRO 状态与到期时间、订单列表、`proGrants` 发放记录（对应订单 / 管理员操作）、画像、同步概况与登录设备。
+- `POST /users/<id>/disable`（`{"disabled":true/false}`）、`DELETE /users/<id>`、`DELETE /users/<id>/devices/<deviceId>`。
+- `POST /users/<id>/pro`：`{"action":"grant","days":30,"note":"..."}` 补发 PRO 天数，或 `{"action":"revoke"}` 立即撤销 PRO。
+- `GET /orders?status=&q=&limit=&offset=`：订单列表 / 按订单号、用户 ID、邮箱搜索。
+- `GET /redeem-codes`、`POST /redeem-codes`（`{"days":30,"count":1,"maxUses":1,"note":""}`，明文仅在创建时返回一次，列表只返回脱敏信息）、`POST /redeem-codes/<id>/disable`（`{"disabled":true/false}`）、`DELETE /redeem-codes/<id>`。
 
-需 Bearer。同步文档就是客户端 `SyncClient.exportAll` 导出的 JSON 对象（`version`、`exportedAt`、`account`、`books`、`bookmarks`、`history`、`prefs`），服务端按用户保存最新一份（上限 2 MiB）。
+## 12. 微信支付配置摘要
 
-- `GET /api/v1/sync` → 有数据时：
+环境变量（详见 `server/.env.example`）：`NOMI_WECHAT_MCHID`、`NOMI_WECHAT_APPID`、`NOMI_WECHAT_API_V3_KEY`、`NOMI_WECHAT_MERCHANT_SERIAL`、`NOMI_WECHAT_PRIVATE_KEY_PATH`、`NOMI_WECHAT_PLATFORM_CERT_PATH`、`NOMI_WECHAT_PLATFORM_SERIAL`、`NOMI_WECHAT_NOTIFY_URL`、`NOMI_WECHAT_PAY_MODE`（`h5` 默认 / `native`）。依赖 `cryptography`（必需）与 `segno`（仅 native 二维码页）。
 
-```json
-{ "ok": true, "data": { "version": 1, "books": {}, "...": "..." }, "updatedAt": 1767225600000 }
-```
+## 安全要求
 
-  云端尚无数据时：`{ "ok": true, "data": null, "updatedAt": 0 }`。
-
-- `PUT /api/v1/sync`：请求体为同步文档本体（不是包一层 `data` 的包装）：
-
-```json
-{ "version": 1, "exportedAt": 1767225600000, "books": {}, "bookmarks": [], "history": [], "prefs": {} }
-```
-
-  必须是 JSON 对象；成功 `200 { "ok": true, "updatedAt": 1767225600000 }`。
-
-## 服务端参考实现配置（`server/`）
-
-环境变量：
-
-- `NOMI_HOST`（默认 `127.0.0.1`）、`NOMI_PORT`（默认 `8787`）
-- `NOMI_DB`（默认 `server/data/nomi.db`；目录自动创建）
-- `NOMI_DEV_MODE=1`：未配置 SMTP 时返回 `devCode`
-- SMTP：`NOMI_SMTP_HOST`、`NOMI_SMTP_PORT`（默认 465/587 按 SSL 配置）、`NOMI_SMTP_USER`、`NOMI_SMTP_PASS`、`NOMI_SMTP_FROM`、`NOMI_SMTP_SSL=1|0`、`NOMI_SMTP_STARTTLS=1|0`
-- `NOMI_TOKEN_DAYS`（默认 30）、`NOMI_CODE_TTL_SECONDS`（默认 600）、`NOMI_CODE_COOLDOWN_SECONDS`（默认 60）
-
-安全要求：密码使用 PBKDF2-HMAC-SHA256（随机盐，足够迭代次数）；会话令牌与验证码只存哈希；SQL 一律参数化；日志不打印密码、令牌或生产验证码。
+- 会话令牌与兑换码仅存哈希；验证码以带 pepper 的 HMAC 保存；SQL 全部参数化；日志不打印令牌、验证码、密码或完整请求体。
+- 支付入账只认服务端验签 / 查单结果，客户端无法伪造 PRO。
+- 限流：验证码每 IP 6 次/分钟、30 次/小时；登录 40 次/10 分钟；管理后台令牌错误 10 次/10 分钟封禁；每日验证码 / 注册额度；Nginx 分层限流与安全响应头。

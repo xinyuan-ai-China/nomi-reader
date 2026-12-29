@@ -29,6 +29,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 /**
  * "我的" tab: server-backed account (login / register / profile / account management via a
  * user-configured 诺眠 account service), memory bookmarks, browsing history, sync & backup
@@ -134,8 +137,8 @@ public final class MeTab {
         root.addView(stats, stLp);
 
         // ---------------- 3. 黑金会员卡
-        final long until = proUntil(a);
-        final boolean pro = until > System.currentTimeMillis();
+        final long until = p.loggedIn ? p.proUntil : 0L;
+        final boolean pro = p.loggedIn && p.proActive && until > System.currentTimeMillis();
         LinearLayout gold = Ui.col(a);
         gold.setBackground(Ui.goldCard(a, 18));
         gold.setElevation(Ui.dp(a, 4));
@@ -144,14 +147,14 @@ public final class MeTab {
         TextView gLabel = Ui.tv(a, "NOMI PRO", 11, 0xFFE8C89B, true);
         gLabel.setLetterSpacing(0.12f);
         gTop.addView(gLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView gLeft = Ui.tv(a, pro ? ("剩余 " + remainingDays(until) + " 天") : "未开通 · 可赞助开通", 11, 0xFFD9B274, false);
+        TextView gLeft = Ui.tv(a, pro ? ("PRO 剩余 " + remainingDays(until) + " 天") : "未开通 · 微信支付开通", 11, 0xFFD9B274, false);
         gTop.addView(gLeft);
         gold.addView(gTop, Ui.lpMatchWrap());
 
-        TextView gTitle = Ui.tv(a, "感谢资助 · 解锁云端同步与专属语音", 18, 0xFFFDF8EF, true);
+        TextView gTitle = Ui.tv(a, "NOMI PRO · 解锁云端同步与专属语音", 18, 0xFFFDF8EF, true);
         gTitle.setPadding(0, Ui.dp(a, 10), 0, 0);
         gold.addView(gTitle);
-        TextView gDesc = Ui.tv(a, "赞助 ¥60 / 年 或 ¥6.6 / 月 · 支持作者持续更新 · 云端同步 · 三方云盘接口 · 诺眠专属 TTS 声线", 11, 0xFFBFC3CE, false);
+        TextView gDesc = Ui.tv(a, "¥6.6 / 月 或 ¥60 / 年 · 微信支付 · 服务端校验自动到账 · 云端同步 · 三方云盘 · 专属 TTS · AI 音乐", 11, 0xFFBFC3CE, false);
         gDesc.setPadding(0, Ui.dp(a, 4), 0, 0);
         gold.addView(gDesc);
 
@@ -180,7 +183,7 @@ public final class MeTab {
         gold.addView(benefits, Ui.lpMatchWrap());
 
         TextView cta = new TextView(a);
-        cta.setText("赞助 ¥60 / 年 或 ¥6.6 / 月 · 享全部功能");
+        cta.setText(pro ? "NOMI PRO 生效中 · 查看或续费" : "开通 NOMI PRO · ¥6.6 / 月 或 ¥60 / 年");
         cta.setTextSize(13.5f);
         cta.setTypeface(Ui.SANS_BOLD);
         cta.setTextColor(0xFF2A1E0C);
@@ -189,7 +192,7 @@ public final class MeTab {
         cta.setBackground(Ui.goldBtn(a, 999));
         cta.setClickable(true);
         cta.setFocusable(true);
-        cta.setContentDescription("NOMI PRO 赞助：60 元每年或 6.6 元每月");
+        cta.setContentDescription("NOMI PRO 开通：60 元每年或 6.6 元每月");
         cta.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -198,7 +201,7 @@ public final class MeTab {
         });
         gold.addView(cta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 40)));
 
-        TextView gNote = Ui.tv(a, "微信扫码赞助 · 本机记录权益到期日 · 到期后保留基础功能", 9.5f, 0xA6C9CDD8, false);
+        TextView gNote = Ui.tv(a, "微信支付成功后权益自动到账 · 服务端校验 · 到期后保留基础功能", 9.5f, 0xA6C9CDD8, false);
         gNote.setGravity(Gravity.CENTER);
         gNote.setPadding(0, Ui.dp(a, 8), 0, 0);
         gold.addView(gNote, Ui.lpMatchWrap());
@@ -302,7 +305,6 @@ public final class MeTab {
     // ================================================================== v2 个人主页 helpers / public wrappers
 
     private static final String UI_PREFS = "nomi_ui";
-    private static final String KEY_PRO_UNTIL = "pro_until";
     private static final long DAY_MS = 24L * 60L * 60L * 1000L;
 
     private static void addStatCol(Activity a, LinearLayout parent, String value, String label) {
@@ -326,26 +328,25 @@ public final class MeTab {
         return v;
     }
 
-    /** True while NOMI PRO (sponsor / redeemed days) is active on this device. */
+    /** True when the signed-in account has server-confirmed, unexpired NOMI PRO. */
     public static boolean isProActive(Context c) {
-        return c != null && proUntil(c) > System.currentTimeMillis();
-    }
-
-    private static long proUntil(Context c) {
-        try {
-            return c.getApplicationContext().getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getLong(KEY_PRO_UNTIL, 0L);
-        } catch (Throwable t) {
-            return 0L;
+        if (c == null) {
+            return false;
         }
+        AccountStore.Profile p = AccountStore.current(c);
+        return p.loggedIn && p.proActive && p.proUntil > System.currentTimeMillis();
     }
 
-    private static long addProDays(Context c, int days) {
-        SharedPreferences sp = c.getApplicationContext().getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
-        long now = System.currentTimeMillis();
-        long cur = sp.getLong(KEY_PRO_UNTIL, 0L);
-        long next = Math.max(now, cur) + (long) days * DAY_MS;
-        sp.edit().putLong(KEY_PRO_UNTIL, next).apply();
-        return next;
+    /** Re-renders the "我的" tab after PRO state changed. */
+    private static void afterProChanged(final Activity a, final MeTab.Host host) {
+        if (host != null) {
+            host.refreshMe();
+            return;
+        }
+        try {
+            a.recreate();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static int remainingDays(long until) {
@@ -365,133 +366,239 @@ public final class MeTab {
     }
 
     private static void showProSheet(final Activity a, final MeTab.Host host) {
-        final long until = proUntil(a);
-        final boolean pro = until > System.currentTimeMillis();
+        if (a == null || a.isFinishing()) {
+            return;
+        }
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
-        TextView big = Ui.tv(a, pro ? "当前剩余 " + remainingDays(until) + " 天" : "当前未开通 NOMI PRO", 16, Ui.TEXT, true);
+        final AccountStore.Profile p = AccountStore.current(a);
+        final boolean pro = p.loggedIn && p.proActive && p.proUntil > System.currentTimeMillis();
+        TextView big = Ui.tv(a, pro ? ("NOMI PRO 生效中 · 剩余 " + remainingDays(p.proUntil) + " 天") : "NOMI PRO · 量力而行就好", 17, Ui.TEXT, true);
         box.addView(big);
-        TextView exp = Ui.tv(a, "到期日期：" + (pro ? formatDate(until) : "—"), 12, Ui.TEXT2, false);
-        exp.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 8));
-        box.addView(exp);
+        String subText = pro
+                ? "到期时间：" + formatDate(p.proUntil) + "（" + (p.proSource.length() > 0 ? p.proSource : "已开通") + "）· 到期后自动回到基础功能"
+                : "说句实在话：诺眠是开发者一个人维护的小项目，服务器、短信、AI 模型都要花钱。如果你觉得它还不错、愿意搭把手，下面是两个量力而行的方案 🥺";
+        TextView exp = Ui.tv(a, subText, 12.5f, Ui.TEXT2, false);
+        exp.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        exp.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 10));
+        box.addView(exp, Ui.lpMatchWrap());
 
-        // 赞助价格
-        TextView plans = Ui.tv(a, "赞助 ¥60 / 年（推荐，约 ¥5/月）或 ¥6.6 / 月，主要用于感谢与资助作者持续更新，同时解锁 NOMI PRO 权益：\n1. 云端同步服务：账号同步进度 / 书签 / 历史 / 偏好；\n2. 解锁资产三方云盘接口：WebDAV / 自定义 HTTP 云盘备份；\n3. 诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言 4 个大师男声（PRO 专属）。", 12.5f, Ui.TEXT2, false);
+        TextView plans = Ui.tv(a, "开通 NOMI PRO 解锁：\n1. 账号云同步：进度 / 书签 / 历史 / 偏好跨设备同步；\n2. 第三方云盘：WebDAV / 自定义 HTTP 备份；\n3. 诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言；\n4. AI 创作歌曲、AI 哄睡音乐。", 12.5f, Ui.TEXT2, false);
         plans.setLineSpacing(Ui.dp(a, 3), 1.45f);
-        plans.setPadding(0, 0, 0, Ui.dp(a, 10));
-        box.addView(plans);
+        plans.setPadding(0, 0, 0, Ui.dp(a, 12));
+        box.addView(plans, Ui.lpMatchWrap());
 
-        // 微信赞赏码
-        LinearLayout qrWrap = Ui.col(a);
-        qrWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        qrWrap.setBackground(Ui.bg(Ui.CARD2, 14, a));
-        qrWrap.setPadding(Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 10));
-        android.widget.ImageView qr = new android.widget.ImageView(a);
-        qr.setImageResource(R.drawable.sponsor_wechat_qr);
-        qr.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        qr.setAdjustViewBounds(true);
-        qr.setContentDescription("微信赞助收款码");
-        int qrW = Math.min(Ui.dp(a, 220), (int) (a.getResources().getDisplayMetrics().widthPixels * 0.58f));
-        LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(qrW, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qrWrap.addView(qr, qlp);
-        TextView qrTip = Ui.tv(a, "微信扫码赞助 · milkfrog_infj_bro(**泉)", 11.5f, Ui.TEXT2, false);
-        qrTip.setGravity(Gravity.CENTER);
-        qrTip.setPadding(0, Ui.dp(a, 6), 0, 0);
-        qrWrap.addView(qrTip);
-        LinearLayout.LayoutParams qwlp = Ui.lpMatchWrap();
-        qwlp.bottomMargin = Ui.dp(a, 12);
-        box.addView(qrWrap, qwlp);
+        if (!p.loggedIn) {
+            TextView loginTip = Ui.tv(a, "购买与到账需要先登录账号（邮箱验证码即可）", 12, Ui.ACCENT, true);
+            loginTip.setPadding(0, 0, 0, Ui.dp(a, 8));
+            box.addView(loginTip, Ui.lpMatchWrap());
+        }
 
-        TextView note = Ui.tv(a, "请使用微信扫一扫完成赞助（年费 60 元 / 月费 6.6 元）。本应用暂未接入自动扣费与支付回调，赞助完成后请点击下方对应按钮在本机记录权益；到期后自动回到基础功能，书签、进度与资产永久保留。", 11.5f, Ui.TEXT3, false);
-        note.setLineSpacing(Ui.dp(a, 2), 1.45f);
-        note.setPadding(0, 0, 0, Ui.dp(a, 8));
-        box.addView(note);
-
-        TextView yearly = Ui.optionRow(a, "我已赞助 ¥60 / 年 · 解锁 365 天（本机记录）", true, false);
+        TextView yearly = Ui.optionRow(a, "¥60 / 年（推荐 · 约 ¥5/月）· 微信支付", true, false);
         yearly.setGravity(Gravity.CENTER);
         yearly.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
-                grantLocalPro(a, host, 365, "年费赞助");
+                startProPurchase(a, host, "year", holder[0]);
             }
         });
         box.addView(yearly);
 
-        TextView monthly = Ui.optionRow(a, "我已赞助 ¥6.6 / 月 · 解锁 30 天（本机记录）", false, false);
+        TextView monthly = Ui.optionRow(a, "¥6.6 / 月 · 微信支付", false, false);
         monthly.setGravity(Gravity.CENTER);
         monthly.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
-                grantLocalPro(a, host, 30, "月费赞助");
+                startProPurchase(a, host, "month", holder[0]);
             }
         });
         box.addView(monthly);
 
-        TextView trial = Ui.optionRow(a, pro ? "再体验 7 天（本机）" : "先开启 7 天试用（本机体验）", false, false);
-        trial.setGravity(Gravity.CENTER);
-        trial.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
-                grantLocalPro(a, host, 7, "本机体验");
-            }
-        });
-        box.addView(trial);
-
-        TextView redeem = Ui.optionRow(a, "使用临时会员兑换码", false, false);
+        TextView redeem = Ui.optionRow(a, "我有会员兑换码", false, false);
         redeem.setGravity(Gravity.CENTER);
         redeem.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
+                dismissQuietly(holder[0]);
                 showRedeemDialog(a, host);
             }
         });
         box.addView(redeem);
 
-        TextView cancel = Ui.optionRow(a, "暂不开启", false, false);
+        TextView note = Ui.tv(a, "不赞助也能继续用阅读、听书、书签等基础功能，量力而行，别勉强 🤍 支付成功后由服务端向微信核验并自动到账，一般几秒内生效。", 11.5f, Ui.TEXT3, false);
+        note.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        note.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));
+        box.addView(note, Ui.lpMatchWrap());
+
+        TextView cancel = Ui.optionRow(a, "先不用，继续用基础功能", false, false);
         cancel.setGravity(Gravity.CENTER);
         cancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
+                dismissQuietly(holder[0]);
             }
         });
         box.addView(cancel);
-        holder[0] = Ui.bottomSheet(a, "NOMI PRO · 赞助与全部功能", box);
+        holder[0] = Ui.bottomSheet(a, "NOMI PRO · ¥6.6/月 或 ¥60/年", box);
+    }
+
+    /** Starts a WeChat Pay order, opens the system browser and polls the server until PRO is active. */
+    private static void startProPurchase(final Activity a, final MeTab.Host host, final String plan, final Dialog sheet) {
+        if (!AccountStore.isLoggedIn(a)) {
+            dismissQuietly(sheet);
+            openAuthUi(a, host);
+            return;
+        }
+        dismissQuietly(sheet);
+        final Context app = a.getApplicationContext();
+        final Dialog[] waiting = new Dialog[1];
+        LinearLayout box = Ui.col(a);
+        final TextView msg = Ui.tv(a, "正在创建订单…", 13, Ui.TEXT_SOFT, false);
+        box.addView(msg, Ui.lpMatchWrap());
+        TextView tip = Ui.tv(a, "接下来会打开微信支付页面；支付完成后回到诺眠即可，权益会自动到账。", 11.5f, Ui.TEXT3, false);
+        tip.setPadding(0, Ui.dp(a, 8), 0, 0);
+        box.addView(tip, Ui.lpMatchWrap());
+        holderSet(waiting, Ui.bottomSheet(a, "NOMI PRO · 微信支付", box));
+        runBg(a, new BgTask<AccountStore.Order>() {
+            @Override
+            public AccountStore.Order run() throws Exception {
+                return AccountStore.createOrder(app, plan);
+            }
+        }, new UiDone<AccountStore.Order>() {
+            @Override
+            public void run(AccountStore.Order order, Throwable err) {
+                if (err != null) {
+                    dismissQuietly(waiting[0]);
+                    toastErr(a, err);
+                    return;
+                }
+                if (order == null || order.orderId == null || order.orderId.length() == 0) {
+                    dismissQuietly(waiting[0]);
+                    Ui.toast(a, "创建订单失败，请稍后重试");
+                    return;
+                }
+                final String orderId = order.orderId;
+                if (order.mock) {
+                    msg.setText("正在模拟支付成功…");
+                    runBg(a, new BgTask<AccountStore.Profile>() {
+                        @Override
+                        public AccountStore.Profile run() throws Exception {
+                            AccountStore.mockPay(app, orderId);
+                            return AccountStore.refresh(app);
+                        }
+                    }, new UiDone<AccountStore.Profile>() {
+                        @Override
+                        public void run(AccountStore.Profile value, Throwable e2) {
+                            dismissQuietly(waiting[0]);
+                            if (e2 != null) {
+                                if (isExpired(e2)) {
+                                    Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                                } else {
+                                    toastErr(a, e2);
+                                }
+                                return;
+                            }
+                            Ui.toast(a, "支付成功，NOMI PRO 已到账 🎉");
+                            afterProChanged(a, host);
+                        }
+                    });
+                    return;
+                }
+                dismissQuietly(waiting[0]);
+                openPayUrl(a, order.payUrl);
+                startOrderPolling(a, host, orderId);
+            }
+        });
+    }
+
+    private static void holderSet(Dialog[] holder, Dialog d) {
+        holder[0] = d;
+    }
+
+    private static void openPayUrl(Activity a, String url) {
+        if (url == null || !url.startsWith("https://")) {
+            Ui.toast(a, "支付链接无效，请稍后重试");
+            return;
+        }
+        try {
+            Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            a.startActivity(it);
+        } catch (Throwable t) {
+            Ui.toast(a, "未找到可用的浏览器，请安装浏览器后重试");
+        }
+    }
+
+    /** Polls order status every 2s for up to 3 minutes after returning from the browser. */
+    private static void startOrderPolling(final Activity a, final MeTab.Host host, final String orderId) {
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final long deadline = System.currentTimeMillis() + 180000L;
+        final Context app = a.getApplicationContext();
+        final Runnable[] poll = new Runnable[1];
+        poll[0] = new Runnable() {
+            @Override
+            public void run() {
+                if (a.isFinishing() || a.isDestroyed()) {
+                    return;
+                }
+                runBg(a, new BgTask<AccountStore.Order>() {
+                    @Override
+                    public AccountStore.Order run() throws Exception {
+                        return AccountStore.getOrder(app, orderId);
+                    }
+                }, new UiDone<AccountStore.Order>() {
+                    @Override
+                    public void run(AccountStore.Order order, Throwable err) {
+                        if (a.isFinishing() || a.isDestroyed()) {
+                            return;
+                        }
+                        if (err == null && order != null) {
+                            if ("paid".equals(order.status)) {
+                                runBg(a, new BgTask<AccountStore.Profile>() {
+                                    @Override
+                                    public AccountStore.Profile run() throws Exception {
+                                        return AccountStore.refresh(app);
+                                    }
+                                }, new UiDone<AccountStore.Profile>() {
+                                    @Override
+                                    public void run(AccountStore.Profile value, Throwable e2) {
+                                        if (e2 != null && isExpired(e2)) {
+                                            Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                                            afterProChanged(a, host);
+                                            return;
+                                        }
+                                        Ui.toast(a, "支付成功，NOMI PRO 已到账 🎉");
+                                        afterProChanged(a, host);
+                                    }
+                                });
+                                return;
+                            }
+                            if ("closed".equals(order.status)) {
+                                Ui.toast(a, "订单已过期，请重新下单");
+                                return;
+                            }
+                        }
+                        if (isExpired(err)) {
+                            Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                            afterProChanged(a, host);
+                            return;
+                        }
+                        if (System.currentTimeMillis() >= deadline) {
+                            Ui.toast(a, "暂未检测到支付结果；若已付款，稍后会自动到账");
+                            return;
+                        }
+                        handler.postDelayed(poll[0], 2000L);
+                    }
+                });
+            }
+        };
+        handler.postDelayed(poll[0], 2500L);
     }
 
     private static void showRedeemDialog(final Activity a, final MeTab.Host host) {
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
-        TextView tip = Ui.tv(a, "输入临时会员兑换码，兑换后在本机立即解锁对应天数的全部 NOMI PRO 功能（每个兑换码每台设备限用一次，离线有效）。", 12, Ui.TEXT2, false);
+        TextView tip = Ui.tv(a, "输入会员兑换码，由服务器校验后把对应天数加到你的账号上（PRO 权益跟随账号，可在多设备生效）。", 12, Ui.TEXT2, false);
         tip.setLineSpacing(Ui.dp(a, 2), 1.45f);
         box.addView(tip, Ui.lpMatchWrap());
         final EditText eCode = Ui.edit(a, "兑换码（不区分大小写）", "", false);
@@ -501,28 +608,50 @@ public final class MeTab {
         final TextView status = Ui.tv(a, "", 11.5f, Ui.DANGER, false);
         status.setPadding(0, Ui.dp(a, 6), 0, 0);
         box.addView(status, Ui.lpMatchWrap());
-        TextView ok = Ui.primaryBtn(a, "兑换并解锁");
+        final TextView ok = Ui.primaryBtn(a, "兑换并开通");
         LinearLayout.LayoutParams olp = Ui.lpMatchWrap();
         olp.topMargin = Ui.dp(a, 12);
         box.addView(ok, olp);
         ok.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String code = eCode.getText().toString().trim();
-                int res = RedeemCodes.redeem(a, code);
-                if (res > 0) {
-                    try {
-                        if (holder[0] != null) {
-                            holder[0].dismiss();
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                    grantLocalPro(a, host, res, "兑换码");
-                } else if (res == -2) {
-                    status.setText("该兑换码已在本机使用过");
-                } else {
-                    status.setText("兑换码无效，请检查后重试");
+                final String code = eCode.getText().toString().trim();
+                if (code.length() < 4) {
+                    status.setText("请输入完整的兑换码");
+                    return;
                 }
+                if (!AccountStore.isLoggedIn(a)) {
+                    dismissQuietly(holder[0]);
+                    openAuthUi(a, host);
+                    return;
+                }
+                setBusy(ok, true, "兑换中…", "兑换并开通");
+                status.setText("");
+                final Context app = a.getApplicationContext();
+                runBg(a, new BgTask<AccountStore.Profile>() {
+                    @Override
+                    public AccountStore.Profile run() throws Exception {
+                        return AccountStore.redeem(app, code);
+                    }
+                }, new UiDone<AccountStore.Profile>() {
+                    @Override
+                    public void run(AccountStore.Profile value, Throwable err) {
+                        if (err != null) {
+                            setBusy(ok, false, "兑换中…", "兑换并开通");
+                            if (isExpired(err)) {
+                                dismissQuietly(holder[0]);
+                                Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                                afterProChanged(a, host);
+                            } else {
+                                status.setText(errMsg(err));
+                            }
+                            return;
+                        }
+                        dismissQuietly(holder[0]);
+                        Ui.toast(a, "兑换成功，NOMI PRO 已到账 🎉");
+                        afterProChanged(a, host);
+                    }
+                });
             }
         });
         TextView close = Ui.ghostBtn(a, "关闭", 44);
@@ -531,29 +660,54 @@ public final class MeTab {
         close.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    if (holder[0] != null) {
-                        holder[0].dismiss();
-                    }
-                } catch (Throwable ignored) {
-                }
+                dismissQuietly(holder[0]);
             }
         });
         box.addView(close, clp);
-        holder[0] = Ui.bottomSheet(a, "临时会员码兑换", box);
+        holder[0] = Ui.bottomSheet(a, "会员兑换码", box);
     }
 
-    private static void grantLocalPro(final Activity a, final MeTab.Host host, int days, String label) {
-        long next = addProDays(a, days);
-        Ui.toast(a, "已记录" + label + " · NOMI PRO 到期日 " + formatDate(next));
-        if (host != null) {
-            host.refreshMe();
-        } else {
-            try {
-                a.recreate();
-            } catch (Throwable ignored) {
-            }
+    /** Unified PRO lock / upsell dialog used by locked features. Gentle, never guilt-tripping. */
+    public static void showProLockDialog(final Activity a, final String featureName, final String reason) {
+        if (a == null || a.isFinishing()) {
+            return;
         }
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout box = Ui.col(a);
+        TextView emoji = Ui.tv(a, "🥺", 36, Ui.TEXT, false);
+        emoji.setGravity(Gravity.CENTER);
+        box.addView(emoji, Ui.lpMatchWrap());
+        TextView title = Ui.tv(a, (featureName == null || featureName.length() == 0 ? "这个功能" : featureName) + " 是 NOMI PRO 的一部分", 17, Ui.TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 6));
+        box.addView(title, Ui.lpMatchWrap());
+        String why = reason != null && reason.length() > 0 ? reason : "开发者一个人维护服务器、AI 模型和声线也不容易，这部分功能需要一点会员费来分摊成本。";
+        TextView body = Ui.tv(a, why + "\n\n不赞助也完全能用阅读、听书、书签等基础功能；觉得值再开，量力而行，别勉强。", 12.5f, Ui.TEXT2, false);
+        body.setLineSpacing(Ui.dp(a, 2), 1.45f);
+        body.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 12));
+        box.addView(body, Ui.lpMatchWrap());
+        TextView go = Ui.primaryBtn(a, "了解 NOMI PRO · ¥6.6/月 或 ¥60/年");
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissQuietly(holder[0]);
+                showProSheet(a, null);
+            }
+        });
+        LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
+        glp.topMargin = Ui.dp(a, 4);
+        box.addView(go, glp);
+        TextView later = Ui.ghostBtn(a, "先不用，继续用基础功能");
+        LinearLayout.LayoutParams llp = Ui.lpMatchWrap();
+        llp.topMargin = Ui.dp(a, 8);
+        later.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissQuietly(holder[0]);
+            }
+        });
+        box.addView(later, llp);
+        holder[0] = Ui.bottomSheet(a, "NOMI PRO", box);
     }
 
     private static int listenStreakDays(Context c) {
@@ -1272,114 +1426,6 @@ public final class MeTab {
         openAuthUi(a, host);
     }
 
-    private static void showForgotPassword(final Activity a, final Host host, final Dialog parent, final String serverOverride, final String prefillEmail) {
-        dismissQuietly(parent);
-        final Dialog[] holder = new Dialog[1];
-        LinearLayout box = Ui.col(a);
-
-        TextView intro = Ui.tv(a, "输入注册邮箱并获取验证码，验证通过后即可设置新密码。重置成功后需要重新登录。", 12, Ui.MUTED, false);
-        intro.setLineSpacing(Ui.dp(a, 2), 1.35f);
-        intro.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
-        box.addView(intro, Ui.lpMatchWrap());
-
-        final EditText eMail = Ui.edit(a, "注册邮箱", prefillEmail == null ? "" : prefillEmail, false);
-        eMail.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        box.addView(Ui.field(a, "邮箱", eMail));
-
-        final EditText eCode = Ui.edit(a, "6 位数字验证码", "", false);
-        eCode.setInputType(InputType.TYPE_CLASS_NUMBER);
-        eCode.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-        final CodeButton cb = new CodeButton(a, "获取验证码");
-        box.addView(codeField(a, eCode, cb));
-
-        final EditText ePass = Ui.edit(a, "新密码（至少 6 位）", "", false);
-        ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(Ui.field(a, "新密码", ePass));
-
-        final EditText ePass2 = Ui.edit(a, "再次输入新密码", "", false);
-        ePass2.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(Ui.field(a, "确认新密码", ePass2));
-
-        cb.btn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                final String mail = eMail.getText().toString().trim();
-                if (!validateEmailForUi(a, mail)) {
-                    return;
-                }
-                cb.setBusy(true);
-                final Context app = a.getApplicationContext();
-                runBg(a, new BgTask<AccountStore.CodeResult>() {
-                    @Override
-                    public AccountStore.CodeResult run() throws Exception {
-                        return AccountStore.sendEmailCode(app, mail, AccountStore.PURPOSE_RESET);
-                    }
-                }, new UiDone<AccountStore.CodeResult>() {
-                    @Override
-                    public void run(AccountStore.CodeResult value, Throwable err) {
-                        if (err != null) {
-                            cb.setBusy(false);
-                            toastErr(a, err);
-                            return;
-                        }
-                        afterCodeSent(a, cb, eCode, value);
-                    }
-                });
-            }
-        });
-
-        final TextView go = Ui.primaryBtn(a, "重置密码");
-        LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
-        glp.topMargin = Ui.dp(a, 6);
-        go.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                final String mail = eMail.getText().toString().trim();
-                final String cd = eCode.getText().toString().trim();
-                final String pw = ePass.getText().toString();
-                String pw2 = ePass2.getText().toString();
-                if (!validateEmailForUi(a, mail)) {
-                    return;
-                }
-                if (!CODE_PATTERN.matcher(cd).matches()) {
-                    Ui.toast(a, "请输入 6 位数字验证码");
-                    return;
-                }
-                if (pw.length() < 6) {
-                    Ui.toast(a, "新密码至少需要 6 位");
-                    return;
-                }
-                if (!pw.equals(pw2)) {
-                    Ui.toast(a, "两次输入的新密码不一致");
-                    return;
-                }
-                setBusy(go, true, "重置中…", "重置密码");
-                final Context app = a.getApplicationContext();
-                runBg(a, new BgTask<Boolean>() {
-                    @Override
-                    public Boolean run() throws Exception {
-                        AccountStore.resetPassword(app, mail, cd, pw);
-                        return Boolean.TRUE;
-                    }
-                }, new UiDone<Boolean>() {
-                    @Override
-                    public void run(Boolean value, Throwable err) {
-                        if (err != null) {
-                            setBusy(go, false, "重置中…", "重置密码");
-                            toastErr(a, err);
-                            return;
-                        }
-                        dismissQuietly(holder[0]);
-                        Ui.toast(a, "密码已重置，请使用新密码登录");
-                        showAuth(a, host, false, holder[0], null, mail, "密码已重置，请使用新密码登录。");
-                    }
-                });
-            }
-        });
-        box.addView(go, glp);
-        holder[0] = Ui.bottomSheet(a, "忘记密码", box);
-    }
-
     private static void showEditProfile(final Activity a, final Host host, final AccountStore.Profile p, final Dialog parent) {
         dismissQuietly(parent);
         final Dialog[] holder = new Dialog[1];
@@ -1502,14 +1548,23 @@ public final class MeTab {
         sv.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 12));
         box.addView(sv, Ui.lpMatchWrap());
 
-        TextView pwd = Ui.optionRow(a, "修改密码", false, false);
-        pwd.setOnClickListener(new View.OnClickListener() {
+        TextView dev = Ui.optionRow(a, "登录设备", false, false);
+        dev.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showChangePassword(a, host, holder[0]);
+                showDevices(a, host, holder[0]);
             }
         });
-        box.addView(pwd);
+        box.addView(dev);
+
+        TextView pref = Ui.optionRow(a, "内容偏好", false, false);
+        pref.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPortrait(a, host, holder[0]);
+            }
+        });
+        box.addView(pref);
 
         TextView mail = Ui.optionRow(a, "更换邮箱", false, false);
         mail.setOnClickListener(new View.OnClickListener() {
@@ -1542,76 +1597,291 @@ public final class MeTab {
         holder[0] = Ui.bottomSheet(a, "账号管理", box);
     }
 
-    private static void showChangePassword(final Activity a, final Host host, final Dialog parent) {
+    private static void showDevices(final Activity a, final Host host, final Dialog parent) {
         dismissQuietly(parent);
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
-        final EditText eCur = Ui.edit(a, "当前密码", "", false);
-        eCur.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(Ui.field(a, "当前密码", eCur));
-        final EditText eNew = Ui.edit(a, "新密码（至少 6 位）", "", false);
-        eNew.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(Ui.field(a, "新密码", eNew));
-        final EditText eNew2 = Ui.edit(a, "再次输入新密码", "", false);
-        eNew2.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(Ui.field(a, "确认新密码", eNew2));
-        TextView note = Ui.tv(a, "修改密码后，当前设备保持登录，其他设备上的登录会话将失效。", 11, Ui.MUTED, false);
-        note.setLineSpacing(Ui.dp(a, 2), 1.3f);
-        note.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 8));
-        box.addView(note, Ui.lpMatchWrap());
-
-        final TextView go = Ui.primaryBtn(a, "确认修改");
-        LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
-        glp.topMargin = Ui.dp(a, 6);
-        go.setOnClickListener(new View.OnClickListener() {
+        TextView tip = Ui.tv(a, "一个账号最多同时登录 3 台设备。移除旧设备后，该设备上的登录会立即失效，需要重新用邮箱验证码登录。", 12, Ui.MUTED, false);
+        tip.setLineSpacing(Ui.dp(a, 2), 1.35f);
+        tip.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
+        box.addView(tip, Ui.lpMatchWrap());
+        final LinearLayout list = Ui.col(a);
+        box.addView(list, Ui.lpMatchWrap());
+        final TextView close = Ui.ghostBtn(a, "关闭");
+        close.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                final String cur = eCur.getText().toString();
-                final String nw = eNew.getText().toString();
-                String nw2 = eNew2.getText().toString();
-                if (cur.length() == 0) {
-                    Ui.toast(a, "请输入当前密码");
-                    return;
-                }
-                if (nw.length() < 6) {
-                    Ui.toast(a, "新密码至少需要 6 位");
-                    return;
-                }
-                if (!nw.equals(nw2)) {
-                    Ui.toast(a, "两次输入的新密码不一致");
-                    return;
-                }
-                setBusy(go, true, "提交中…", "确认修改");
+                dismissQuietly(holder[0]);
+            }
+        });
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = Ui.dp(a, 8);
+        box.addView(close, clp);
+        final Runnable[] reload = new Runnable[1];
+        reload[0] = new Runnable() {
+            @Override
+            public void run() {
+                list.removeAllViews();
+                list.addView(Ui.tv(a, "正在加载登录设备…", 12, Ui.MUTED, false));
                 final Context app = a.getApplicationContext();
-                runBg(a, new BgTask<Boolean>() {
+                runBg(a, new BgTask<List<AccountStore.Device>>() {
                     @Override
-                    public Boolean run() throws Exception {
-                        AccountStore.changePassword(app, cur, nw);
-                        return Boolean.TRUE;
+                    public List<AccountStore.Device> run() throws Exception {
+                        return AccountStore.listDevices(app);
                     }
-                }, new UiDone<Boolean>() {
+                }, new UiDone<List<AccountStore.Device>>() {
                     @Override
-                    public void run(Boolean value, Throwable err) {
+                    public void run(final List<AccountStore.Device> devs, Throwable err) {
+                        list.removeAllViews();
                         if (err != null) {
                             if (isExpired(err)) {
                                 dismissQuietly(holder[0]);
                                 Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
-                                host.refreshMe();
+                                if (host != null) {
+                                    host.refreshMe();
+                                }
+                                return;
+                            }
+                            list.addView(Ui.tv(a, errMsg(err), 12, Ui.DANGER, false));
+                            return;
+                        }
+                        if (devs == null || devs.isEmpty()) {
+                            list.addView(Ui.tv(a, "暂无设备记录", 12, Ui.MUTED, false));
+                            return;
+                        }
+                        for (int i = 0; i < devs.size(); i++) {
+                            final AccountStore.Device d = devs.get(i);
+                            LinearLayout row = Ui.row(a);
+                            row.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));
+                            LinearLayout info = Ui.col(a);
+                            info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                            String dname = d.name == null || d.name.length() == 0 ? "未知设备" : d.name;
+                            info.addView(Ui.tv(a, dname + (d.current ? " · 当前设备" : "") + (d.active ? "" : " · 已失效"), 13, Ui.TEXT, true));
+                            String last = d.lastSeen > 0 ? new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(d.lastSeen)) : "—";
+                            info.addView(Ui.tv(a, "最近活跃 " + last, 11, Ui.MUTED, false));
+                            row.addView(info);
+                            if (!d.current && d.active) {
+                                final TextView rm = Ui.ghostBtn(a, "移除");
+                                rm.setTextSize(12);
+                                rm.setPadding(Ui.dp(a, 12), Ui.dp(a, 6), Ui.dp(a, 12), Ui.dp(a, 6));
+                                rm.setOnClickListener(new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        rm.setEnabled(false);
+                                        final Context app2 = a.getApplicationContext();
+                                        runBg(a, new BgTask<Boolean>() {
+                                            @Override
+                                            public Boolean run() throws Exception {
+                                                AccountStore.removeDevice(app2, d.deviceId);
+                                                return Boolean.TRUE;
+                                            }
+                                        }, new UiDone<Boolean>() {
+                                            @Override
+                                            public void run(Boolean value, Throwable e2) {
+                                                if (e2 != null) {
+                                                    rm.setEnabled(true);
+                                                    toastErr(a, e2);
+                                                    if (isExpired(e2) && host != null) {
+                                                        host.refreshMe();
+                                                    }
+                                                    return;
+                                                }
+                                                Ui.toast(a, "已移除该设备，它需要重新验证码登录");
+                                                reload[0].run();
+                                            }
+                                        });
+                                    }
+                                });
+                                row.addView(rm);
+                            }
+                            list.addView(row, Ui.lpMatchWrap());
+                            if (i < devs.size() - 1) {
+                                View line = new View(a);
+                                line.setBackgroundColor(Ui.STROKE);
+                                list.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(a, 0.6f))));
+                            }
+                        }
+                    }
+                });
+            }
+        };
+        holder[0] = Ui.bottomSheet(a, "登录设备", box);
+        reload[0].run();
+    }
+
+    // ------------------------------------------------------------ preference portrait
+
+    private static JSONArray splitTags(String raw) {
+        JSONArray arr = new JSONArray();
+        if (raw == null) {
+            return arr;
+        }
+        String[] parts = raw.split("[,，、;；\\n]+");
+        for (int i = 0; i < parts.length && arr.length() < 16; i++) {
+            String t = parts[i].trim();
+            if (t.length() == 0) {
+                continue;
+            }
+            if (t.length() > 24) {
+                t = t.substring(0, 24);
+            }
+            arr.put(t);
+        }
+        return arr;
+    }
+
+    private static String joinTags(JSONObject o, String key) {
+        if (o == null) {
+            return "";
+        }
+        JSONArray arr = o.optJSONArray(key);
+        if (arr == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr.length(); i++) {
+            String t = arr.optString(i, "");
+            if (t.length() == 0) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append("、");
+            }
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+
+    private static void showPortrait(final Activity a, final Host host, final Dialog parent) {
+        dismissQuietly(parent);
+        final Context app = a.getApplicationContext();
+        runBg(a, new BgTask<JSONObject>() {
+            @Override
+            public JSONObject run() throws Exception {
+                return AccountStore.getPortrait(app);
+            }
+        }, new UiDone<JSONObject>() {
+            @Override
+            public void run(JSONObject value, Throwable err) {
+                if (err != null) {
+                    if (isExpired(err)) {
+                        Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                        if (host != null) {
+                            host.refreshMe();
+                        }
+                    } else {
+                        toastErr(a, err);
+                    }
+                    return;
+                }
+                showPortraitEditor(a, host, value == null ? new JSONObject() : value);
+            }
+        });
+    }
+
+    private static void showPortraitEditor(final Activity a, final MeTab.Host host, final JSONObject cur) {
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout box = Ui.col(a);
+        TextView tip = Ui.tv(a, "这些偏好只用于给 AI 推荐内容与改进服务：只收集标签和你的主动反馈，不包含书籍正文、书签内容或界面素材。可随时修改或清空。", 12, Ui.MUTED, false);
+        tip.setLineSpacing(Ui.dp(a, 2), 1.35f);
+        tip.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
+        box.addView(tip, Ui.lpMatchWrap());
+
+        final EditText eGenres = Ui.edit(a, "如：悬疑、科幻、历史（用顿号或逗号分隔）", joinTags(cur, "genres"), false);
+        box.addView(Ui.field(a, "喜欢的内容类型", eGenres));
+        final EditText eThemes = Ui.edit(a, "如：成长、治愈、职场", joinTags(cur, "themes"), false);
+        box.addView(Ui.field(a, "喜欢的主题", eThemes));
+        final EditText eMoods = Ui.edit(a, "如：安静、放松、睡前", joinTags(cur, "moods"), false);
+        box.addView(Ui.field(a, "偏好的情绪 / 氛围", eMoods));
+        final EditText eTimes = Ui.edit(a, "如：睡前、通勤、午休", joinTags(cur, "listenTimes"), false);
+        box.addView(Ui.field(a, "常听时段", eTimes));
+        final EditText eOcc = Ui.edit(a, "如：学生、上班族（可选）", cur.optString("occupation", ""), false);
+        eOcc.setFilters(new InputFilter[]{new InputFilter.LengthFilter(200)});
+        box.addView(Ui.field(a, "职业 / 身份", eOcc));
+        final EditText eVoice = Ui.edit(a, "如：云深、温柔的男声（可选）", cur.optString("aiVoicePref", ""), false);
+        eVoice.setFilters(new InputFilter[]{new InputFilter.LengthFilter(200)});
+        box.addView(Ui.field(a, "偏好的 AI / TTS 声线", eVoice));
+        final EditText eFb = Ui.edit(a, "想对推荐说的话、希望改进的地方（可选）", cur.optString("feedback", ""), false);
+        eFb.setFilters(new InputFilter[]{new InputFilter.LengthFilter(200)});
+        box.addView(Ui.field(a, "反馈与期望", eFb));
+
+        final android.widget.CheckBox cbRec = new android.widget.CheckBox(a);
+        cbRec.setText("允许基于这些偏好为我做 AI 内容推荐");
+        cbRec.setTextSize(12.5f);
+        cbRec.setTextColor(Ui.TEXT_SOFT);
+        cbRec.setChecked(cur.optBoolean("allowRecommendations", true));
+        box.addView(cbRec, Ui.lpMatchWrap());
+
+        final android.widget.CheckBox cbStats = new android.widget.CheckBox(a);
+        cbStats.setText("允许收集匿名使用统计，用于改进服务");
+        cbStats.setTextSize(12.5f);
+        cbStats.setTextColor(Ui.TEXT_SOFT);
+        cbStats.setChecked(cur.optBoolean("allowAnonymousAnalytics", true));
+        box.addView(cbStats, Ui.lpMatchWrap());
+
+        final TextView go = Ui.primaryBtn(a, "保存内容偏好");
+        LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
+        glp.topMargin = Ui.dp(a, 8);
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                JSONObject body = new JSONObject();
+                try {
+                    body.put("genres", splitTags(eGenres.getText().toString()));
+                    body.put("themes", splitTags(eThemes.getText().toString()));
+                    body.put("moods", splitTags(eMoods.getText().toString()));
+                    body.put("listenTimes", splitTags(eTimes.getText().toString()));
+                    body.put("occupation", eOcc.getText().toString().trim());
+                    body.put("aiVoicePref", eVoice.getText().toString().trim());
+                    body.put("feedback", eFb.getText().toString().trim());
+                    body.put("allowRecommendations", cbRec.isChecked());
+                    body.put("allowAnonymousAnalytics", cbStats.isChecked());
+                } catch (Throwable t) {
+                    Ui.toast(a, "保存失败，请重试");
+                    return;
+                }
+                setBusy(go, true, "保存中…", "保存内容偏好");
+                final Context app = a.getApplicationContext();
+                runBg(a, new BgTask<JSONObject>() {
+                    @Override
+                    public JSONObject run() throws Exception {
+                        return AccountStore.savePortrait(app, body);
+                    }
+                }, new UiDone<JSONObject>() {
+                    @Override
+                    public void run(JSONObject value, Throwable err) {
+                        if (err != null) {
+                            setBusy(go, false, "保存中…", "保存内容偏好");
+                            if (isExpired(err)) {
+                                dismissQuietly(holder[0]);
+                                Ui.toast(a, AccountStore.MSG_SESSION_EXPIRED);
+                                if (host != null) {
+                                    host.refreshMe();
+                                }
                             } else {
-                                setBusy(go, false, "提交中…", "确认修改");
                                 toastErr(a, err);
                             }
                             return;
                         }
                         dismissQuietly(holder[0]);
-                        Ui.toast(a, "密码修改成功，其他设备上的登录已失效");
-                        host.refreshMe();
+                        Ui.toast(a, "内容偏好已保存，感谢你帮助诺眠变得更好");
                     }
                 });
             }
         });
         box.addView(go, glp);
-        holder[0] = Ui.bottomSheet(a, "修改密码", box);
+
+        TextView close = Ui.ghostBtn(a, "取消");
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = Ui.dp(a, 8);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissQuietly(holder[0]);
+            }
+        });
+        box.addView(close, clp);
+        holder[0] = Ui.bottomSheet(a, "内容偏好", box);
     }
 
     private static void showChangeEmail(final Activity a, final Host host, final AccountStore.Profile p, final Dialog parent) {
@@ -1738,12 +2008,6 @@ public final class MeTab {
         warn.setPadding(Ui.dp(a, 12), Ui.dp(a, 10), Ui.dp(a, 12), Ui.dp(a, 10));
         box.addView(warn, Ui.lpMatchWrap());
 
-        final EditText ePass = Ui.edit(a, "当前密码", "", false);
-        ePass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout.LayoutParams plp = Ui.lpMatchWrap();
-        plp.topMargin = Ui.dp(a, 12);
-        box.addView(Ui.field(a, "当前密码", ePass), plp);
-
         final EditText eCode = Ui.edit(a, "6 位数字验证码", "", false);
         eCode.setInputType(InputType.TYPE_CLASS_NUMBER);
         eCode.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
@@ -1797,12 +2061,7 @@ public final class MeTab {
         go.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                final String pw = ePass.getText().toString();
                 final String cd = eCode.getText().toString().trim();
-                if (pw.length() == 0) {
-                    Ui.toast(a, "请输入当前密码");
-                    return;
-                }
                 if (!CODE_PATTERN.matcher(cd).matches()) {
                     Ui.toast(a, "请输入 6 位数字验证码");
                     return;
@@ -1826,7 +2085,7 @@ public final class MeTab {
                         runBg(a, new BgTask<Boolean>() {
                             @Override
                             public Boolean run() throws Exception {
-                                AccountStore.deleteAccount(app, pw, cd);
+                                AccountStore.deleteAccount(app, cd);
                                 return Boolean.TRUE;
                             }
                         }, new UiDone<Boolean>() {
@@ -2240,6 +2499,10 @@ public final class MeTab {
                     if (busy[0]) {
                         return;
                     }
+                    if (!"off".equals(types[which]) && !isProActive(a)) {
+                        showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
+                        return;
+                    }
                     typeSel[0] = types[which];
                     applyType.run();
                 }
@@ -2251,6 +2514,10 @@ public final class MeTab {
             @Override
             public void onClick(View v) {
                 if (busy[0]) {
+                    return;
+                }
+                if (!"off".equals(typeSel[0]) && !isProActive(a)) {
+                    showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
                     return;
                 }
                 SyncClient.Config nc = readSyncConfig(a, typeSel[0], eDavUrl, eUser, ePass, ePath, eHttpUrl, eToken);
@@ -2277,6 +2544,10 @@ public final class MeTab {
                 final String type = typeSel[0];
                 if ("off".equals(type)) {
                     Ui.toast(a, "请先选择账号云同步、WebDAV 或自定义 HTTP");
+                    return;
+                }
+                if (!isProActive(a)) {
+                    showProLockDialog(a, "云端同步 / 第三方云盘", "账号云同步、WebDAV 与自定义 HTTP 云盘接口需要一点服务器与开发成本，所以放在了 NOMI PRO 里。");
                     return;
                 }
                 if ("account".equals(type)) {
@@ -2630,78 +2901,9 @@ public final class MeTab {
      * Extend {@link #showSponsor(Activity)} (replace the placeholder card with real QR / payment rows)
      * once a channel is ready; keep {@link #CONTACT_EMAIL} as the single contact source.
      */
+    /** "赞助 / 关于" entry: opens the same NOMI PRO sheet (WeChat Pay). */
     private static void showSponsor(final Activity a) {
-        final Dialog[] holder = new Dialog[1];
-        LinearLayout box = Ui.col(a);
-        TextView prices = Ui.tv(a, "赞助 ¥60 / 年（约 ¥5/月）或 ¥6.6 / 月：感谢你资助作者持续更新，同时解锁云端同步服务、WebDAV / 自定义 HTTP 三方云盘接口，以及诺眠专属 TTS 大师声线（云深 / 景行 / 清风 / 墨言）。", 12.5f, Ui.TEXT_SOFT, false);
-        prices.setLineSpacing(Ui.dp(a, 2), 1.4f);
-        prices.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
-        box.addView(prices, Ui.lpMatchWrap());
-
-        LinearLayout qrWrap = Ui.col(a);
-        qrWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        qrWrap.setBackground(Ui.bgStroke(Ui.SURFACE2, 16, Ui.STROKE, 1, a));
-        qrWrap.setPadding(Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 12), Ui.dp(a, 10));
-        android.widget.ImageView qr = new android.widget.ImageView(a);
-        qr.setImageResource(R.drawable.sponsor_wechat_qr);
-        qr.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        qr.setAdjustViewBounds(true);
-        qr.setContentDescription("微信赞助收款码");
-        int qrW = Math.min(Ui.dp(a, 220), (int) (a.getResources().getDisplayMetrics().widthPixels * 0.58f));
-        qrWrap.addView(qr, new LinearLayout.LayoutParams(qrW, ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView who = Ui.tv(a, "微信扫码赞助 · milkfrog_infj_bro(**泉)", 11.5f, Ui.TEXT_SOFT, false);
-        who.setGravity(Gravity.CENTER);
-        who.setPadding(0, Ui.dp(a, 6), 0, 0);
-        qrWrap.addView(who);
-        LinearLayout.LayoutParams qlp = Ui.lpMatchWrap();
-        qlp.bottomMargin = Ui.dp(a, 10);
-        box.addView(qrWrap, qlp);
-
-        TextView note = Ui.tv(a, "当前版本未接入自动扣费与支付回调：赞助完成后请点击下方对应按钮在本机记录权益，到期后保留基础功能。", 11, Ui.TEXT3, false);
-        note.setLineSpacing(Ui.dp(a, 2), 1.45f);
-        note.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 8));
-        box.addView(note, Ui.lpMatchWrap());
-
-        TextView yearBtn = Ui.optionRow(a, "我已赞助 ¥60 / 年 · 解锁 365 天（本机记录）", true, false);
-        yearBtn.setGravity(Gravity.CENTER);
-        yearBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissQuietly(holder[0]);
-                long next = addProDays(a, 365);
-                Ui.toast(a, "已记录年费赞助 · 到期日 " + formatDate(next));
-                try {
-                    a.recreate();
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-        box.addView(yearBtn);
-        TextView monthBtn = Ui.optionRow(a, "我已赞助 ¥6.6 / 月 · 解锁 30 天（本机记录）", false, false);
-        monthBtn.setGravity(Gravity.CENTER);
-        monthBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissQuietly(holder[0]);
-                long next = addProDays(a, 30);
-                Ui.toast(a, "已记录月费赞助 · 到期日 " + formatDate(next));
-                try {
-                    a.recreate();
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-        box.addView(monthBtn);
-
-        TextView closeBtn = Ui.ghostBtn(a, "关闭");
-        closeBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissQuietly(holder[0]);
-            }
-        });
-        box.addView(closeBtn, Ui.lpMatchWrap());
-        holder[0] = Ui.bottomSheet(a, "赞助支持", box);
+        showProSheet(a, null);
     }
 
 }

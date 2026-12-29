@@ -1297,7 +1297,7 @@ public final class PlaybackSheets {
                     @Override
                     public void onClick(View v) {
                         if (vi >= 4 && !MeTab.isProActive(a)) {
-                            Ui.toast(a, "「" + VOICE_NAMES[vi] + "」为诺眠专属 TTS 声线（NOMI PRO 赞助权益），请先到「我的 → NOMI PRO」开通或兑换");
+                            MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比基础声线高一些，所以放进了 NOMI PRO。");
                             return;
                         }
                         Prefs.setNarratorVoice(a, String.valueOf(vi));
@@ -1317,7 +1317,7 @@ public final class PlaybackSheets {
                 @Override
                 public void onClick(View v) {
                     if (vi >= 4 && !MeTab.isProActive(a)) {
-                        Ui.toast(a, "「" + VOICE_NAMES[vi] + "」为诺眠专属 TTS 声线（NOMI PRO 赞助权益），请先到「我的 → NOMI PRO」开通或兑换");
+                        MeTab.showProLockDialog(a, "诺眠专属声线「" + VOICE_NAMES[vi] + "」", "云深 / 景行 / 清风 / 墨言这几条专属声线是单独调校和托管的，成本比基础声线高一些，所以放进了 NOMI PRO。");
                         return;
                     }
                     if (parseInt(Prefs.narratorVoice(a), 0) == vi) {

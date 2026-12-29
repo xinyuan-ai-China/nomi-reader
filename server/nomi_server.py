@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -25,6 +26,9 @@ import ssl
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -69,8 +73,38 @@ SYNC_BODY_LIMIT = 2 * 1024 * 1024  # 2 MiB
 _MAX_DRAIN_BYTES = 8 * 1024 * 1024  # drain up to 8 MiB past the limit for 413
 SMTP_TIMEOUT_SECONDS = 15
 
-PURPOSES = ("register", "reset", "login", "change_email", "delete")
+# Login / register are unified into "login" (email code; unknown emails are auto-registered).
+# Passwords are no longer accepted for login, password reset or account deletion.
+PURPOSES = ("login", "change_email", "delete")
 AUTH_REQUIRED_PURPOSES = ("change_email", "delete")
+
+SITE_URL = "https://nomi-reader.duckdns.org"
+DEFAULT_MAX_DEVICES = 3
+
+# NOMI PRO plans (prices are server-authoritative; the client can never choose an amount).
+PLANS: dict[str, dict[str, Any]] = {
+    "month": {
+        "label": "月度会员",
+        "days": 30,
+        "amount_fen": 660,
+        "description": "诺眠 NOMI PRO 月度会员",
+    },
+    "year": {
+        "label": "年度会员",
+        "days": 365,
+        "amount_fen": 6000,
+        "description": "诺眠 NOMI PRO 年度会员",
+    },
+}
+ORDER_PENDING_TTL_MS = 30 * 60 * 1000
+
+# User portrait (preference tags for AI recommendations) — allowlist only, no book text.
+PORTRAIT_LIST_KEYS = ("genres", "themes", "moods", "listenTimes")
+PORTRAIT_MAX_ITEMS = 16
+PORTRAIT_ITEM_MAX_LEN = 24
+PORTRAIT_TEXT_KEYS = ("occupation", "feedback", "aiVoicePref")
+PORTRAIT_TEXT_MAX_LEN = 200
+PORTRAIT_BOOL_KEYS = ("allowRecommendations", "allowAnonymousAnalytics")
 
 _EMAIL_LOCAL_RE = re.compile(
     r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$"
@@ -81,9 +115,7 @@ _EMAIL_DOMAIN_RE = re.compile(
 _CODE_RE = re.compile(r"^[0-9]{6}$")
 
 _CODE_ACTIONS = {
-    "register": "注册诺眠账号",
-    "reset": "重置诺眠账号密码",
-    "login": "登录诺眠账号",
+    "login": "登录 / 注册诺眠账号",
     "change_email": "更换诺眠账号邮箱",
     "delete": "注销诺眠账号",
 }
@@ -174,6 +206,49 @@ def validate_signature(value: Any) -> str:
     if len(value) > MAX_SIGNATURE_LENGTH:
         raise ApiError(400, "invalid_signature", "签名最多 100 个字符")
     return value
+
+
+def validate_portrait(raw: Any) -> dict[str, Any]:
+    """Validate and normalize a user preference portrait (tags & opt-in flags only)."""
+    if not isinstance(raw, dict):
+        raise ApiError(400, "invalid_portrait", "内容偏好数据格式不正确")
+    out: dict[str, Any] = {}
+    for key in PORTRAIT_LIST_KEYS:
+        if key not in raw:
+            continue
+        values = raw.get(key)
+        if not isinstance(values, list):
+            raise ApiError(400, "invalid_portrait", "内容偏好标签格式不正确")
+        items: list[str] = []
+        for v in values:
+            if not isinstance(v, str):
+                continue
+            text = _require_utf8(v, "invalid_portrait", "内容偏好标签格式不正确").strip()
+            if not text or len(text) > PORTRAIT_ITEM_MAX_LEN:
+                continue
+            if text not in items:
+                items.append(text)
+            if len(items) >= PORTRAIT_MAX_ITEMS:
+                break
+        out[key] = items
+    for key in PORTRAIT_TEXT_KEYS:
+        if key not in raw:
+            continue
+        value = raw.get(key)
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ApiError(400, "invalid_portrait", "内容偏好文本格式不正确")
+        value = _require_utf8(value, "invalid_portrait", "内容偏好文本格式不正确").strip()
+        if len(value) > PORTRAIT_TEXT_MAX_LEN:
+            raise ApiError(400, "invalid_portrait", f"内容偏好文本最多 {PORTRAIT_TEXT_MAX_LEN} 个字符")
+        out[key] = value
+    for key in PORTRAIT_BOOL_KEYS:
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise ApiError(400, "invalid_portrait", "内容偏好开关格式不正确")
+            out[key] = raw[key]
+    return out
 
 
 def parse_code(value: Any) -> str:
@@ -312,9 +387,40 @@ class Config:
     daily_signup_limit: int = 30
     daily_code_limit: int = 120
 
+    # Max simultaneously signed-in devices per account (0 = unlimited).
+    max_devices: int = DEFAULT_MAX_DEVICES
+
+    # WeChat Pay API v3 (APP/H5/Native). All blank => online payment disabled.
+    wechat_mchid: str = ""
+    wechat_appid: str = ""
+    wechat_api_v3_key: str = ""
+    wechat_merchant_serial: str = ""
+    wechat_private_key_path: str = ""
+    wechat_platform_cert_path: str = ""
+    wechat_platform_serial: str = ""
+    wechat_notify_url: str = ""
+    wechat_pay_mode: str = "h5"  # "h5" (default) or "native"
+    wechat_api_base: str = "https://api.mch.weixin.qq.com"
+    # Development-only mock payment (simulates a successful WeChat notification).
+    # Only allowed together with NOMI_DEV_MODE=1.
+    pay_mock: bool = False
+
     @property
     def mail_configured(self) -> bool:
         return bool(self.smtp_host.strip())
+
+    @property
+    def wechat_configured(self) -> bool:
+        return bool(
+            self.wechat_mchid.strip()
+            and self.wechat_appid.strip()
+            and self.wechat_api_v3_key.strip()
+            and self.wechat_merchant_serial.strip()
+            and self.wechat_private_key_path.strip()
+            and self.wechat_platform_cert_path.strip()
+            and self.wechat_notify_url.strip()
+            and self.wechat_pay_mode in ("h5", "native")
+        )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -382,6 +488,18 @@ class Config:
         rate_limit = _parse_bool(source.get("NOMI_RATE_LIMIT"), not dev_mode)
         daily_signup_limit = _env_int(source, "NOMI_DAILY_SIGNUP_LIMIT", 30, minimum=0)
         daily_code_limit = _env_int(source, "NOMI_DAILY_CODE_LIMIT", 120, minimum=0)
+        max_devices = _env_int(source, "NOMI_MAX_DEVICES", DEFAULT_MAX_DEVICES, minimum=0, maximum=50)
+
+        wechat_pay_mode = (source.get("NOMI_WECHAT_PAY_MODE") or "h5").strip().lower()
+        if wechat_pay_mode not in ("h5", "native"):
+            raise ValueError("环境变量 NOMI_WECHAT_PAY_MODE 只能是 h5 或 native")
+        wechat_notify_url = (
+            (source.get("NOMI_WECHAT_NOTIFY_URL") or "").strip()
+            or f"{SITE_URL}{API_PREFIX}/pay/wechat/notify"
+        )
+        pay_mock = _parse_bool(source.get("NOMI_PAY_MOCK"), False)
+        if pay_mock and not dev_mode:
+            raise ValueError("NOMI_PAY_MOCK 只能在 NOMI_DEV_MODE=1 的开发环境中开启")
 
         return cls(
             host=host,
@@ -405,6 +523,18 @@ class Config:
             rate_limit=rate_limit,
             daily_signup_limit=daily_signup_limit,
             daily_code_limit=daily_code_limit,
+            max_devices=max_devices,
+            wechat_mchid=(source.get("NOMI_WECHAT_MCHID") or "").strip(),
+            wechat_appid=(source.get("NOMI_WECHAT_APPID") or "").strip(),
+            wechat_api_v3_key=(source.get("NOMI_WECHAT_API_V3_KEY") or "").strip(),
+            wechat_merchant_serial=(source.get("NOMI_WECHAT_MERCHANT_SERIAL") or "").strip(),
+            wechat_private_key_path=(source.get("NOMI_WECHAT_PRIVATE_KEY_PATH") or "").strip(),
+            wechat_platform_cert_path=(source.get("NOMI_WECHAT_PLATFORM_CERT_PATH") or "").strip(),
+            wechat_platform_serial=(source.get("NOMI_WECHAT_PLATFORM_SERIAL") or "").strip(),
+            wechat_notify_url=wechat_notify_url,
+            wechat_pay_mode=wechat_pay_mode,
+            wechat_api_base=((source.get("NOMI_WECHAT_API_BASE") or "").strip() or "https://api.mch.weixin.qq.com").rstrip("/"),
+            pay_mock=pay_mock,
         )
 
 
@@ -414,24 +544,103 @@ class Config:
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users (
-    id             TEXT PRIMARY KEY,
-    email          TEXT NOT NULL UNIQUE,
-    nickname       TEXT NOT NULL,
-    signature      TEXT NOT NULL DEFAULT '',
-    password_hash  TEXT NOT NULL,
-    email_verified INTEGER NOT NULL DEFAULT 1,
-    disabled       INTEGER NOT NULL DEFAULT 0,
-    created_at     INTEGER NOT NULL,
-    updated_at     INTEGER NOT NULL
+    id                  TEXT PRIMARY KEY,
+    email               TEXT NOT NULL UNIQUE,
+    nickname            TEXT NOT NULL,
+    signature           TEXT NOT NULL DEFAULT '',
+    password_hash       TEXT NOT NULL,
+    email_verified      INTEGER NOT NULL DEFAULT 1,
+    disabled            INTEGER NOT NULL DEFAULT 0,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL,
+    pro_until           INTEGER NOT NULL DEFAULT 0,
+    pro_plan            TEXT NOT NULL DEFAULT '',
+    pro_source          TEXT NOT NULL DEFAULT '',
+    portrait_json       TEXT NOT NULL DEFAULT '{}',
+    portrait_updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
+    token_hash   TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    device_id    TEXT NOT NULL DEFAULT '',
+    device_name  TEXT NOT NULL DEFAULT '',
+    ip           TEXT NOT NULL DEFAULT '',
+    user_agent   TEXT NOT NULL DEFAULT '',
+    last_seen_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    plan            TEXT NOT NULL,
+    amount_fen      INTEGER NOT NULL,
+    days            INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    provider        TEXT NOT NULL DEFAULT 'wechat',
+    provider_txn_id TEXT NOT NULL DEFAULT '',
+    pay_mode        TEXT NOT NULL DEFAULT '',
+    pay_url         TEXT NOT NULL DEFAULT '',
+    code_url        TEXT NOT NULL DEFAULT '',
+    prepay_id       TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    expires_at      INTEGER NOT NULL,
+    paid_at         INTEGER NOT NULL DEFAULT 0,
+    closed_at       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_txn
+    ON orders(provider, provider_txn_id) WHERE provider_txn_id <> '';
+
+CREATE TABLE IF NOT EXISTS pro_grants (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    order_id     TEXT NOT NULL DEFAULT '',
+    plan         TEXT NOT NULL DEFAULT '',
+    days         INTEGER NOT NULL,
+    source       TEXT NOT NULL,
+    operator     TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    before_until INTEGER NOT NULL,
+    after_until  INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pro_grants_user ON pro_grants(user_id, id);
+
+CREATE TABLE IF NOT EXISTS redeem_codes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash  TEXT NOT NULL UNIQUE,
+    code_hint  TEXT NOT NULL DEFAULT '',
+    plan       TEXT NOT NULL DEFAULT '',
+    days       INTEGER NOT NULL,
+    max_uses   INTEGER NOT NULL DEFAULT 1,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    disabled   INTEGER NOT NULL DEFAULT 0,
+    note       TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS redeem_redemptions (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_id   INTEGER NOT NULL REFERENCES redeem_codes(id) ON DELETE CASCADE,
+    user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    UNIQUE(code_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id   TEXT NOT NULL,
+    device_name TEXT NOT NULL DEFAULT '',
+    platform    TEXT NOT NULL DEFAULT '',
+    first_seen  INTEGER NOT NULL,
+    last_seen   INTEGER NOT NULL,
+    PRIMARY KEY (user_id, device_id)
+);
 
 CREATE TABLE IF NOT EXISTS email_codes (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -488,6 +697,28 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
             if "disabled" not in cols:
                 conn.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
+            for name, ddl in (
+                ("pro_until", "INTEGER NOT NULL DEFAULT 0"),
+                ("pro_plan", "TEXT NOT NULL DEFAULT ''"),
+                ("pro_source", "TEXT NOT NULL DEFAULT ''"),
+                ("portrait_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("portrait_updated_at", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if name not in cols:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+            scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            for name, ddl in (
+                ("device_id", "TEXT NOT NULL DEFAULT ''"),
+                ("device_name", "TEXT NOT NULL DEFAULT ''"),
+                ("ip", "TEXT NOT NULL DEFAULT ''"),
+                ("user_agent", "TEXT NOT NULL DEFAULT ''"),
+                ("last_seen_at", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if name not in scols:
+                    conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(user_id, device_id)"
+            )
         finally:
             conn.close()
 
@@ -586,6 +817,210 @@ class SmtpMailer:
                         pass
 
 
+class PayError(RuntimeError):
+    """Raised when a payment provider call fails."""
+
+
+class WeChatPayProvider:
+    """Minimal WeChat Pay API v3 client (H5 / Native payment + notification verification).
+
+    Requires the ``cryptography`` package. Lazily imports it so deployments that do not
+    enable WeChat Pay keep running with the Python standard library only.
+    """
+
+    def __init__(self, config: Config, clock: Callable[[], int] | None = None) -> None:
+        self.config = config
+        self.clock = clock or now_ms
+        self.mchid = config.wechat_mchid
+        self.appid = config.wechat_appid
+        self.api_base = config.wechat_api_base.rstrip("/")
+        try:
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import padding
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        except ImportError as exc:  # pragma: no cover - depends on deployment
+            raise PayError("微信支付依赖 cryptography 未安装") from exc
+        self._x509 = x509
+        self._hashes = hashes
+        self._serialization = serialization
+        self._padding = padding
+        self._AESGCM = AESGCM
+        key_data = Path(config.wechat_private_key_path).read_bytes()
+        self._private_key = serialization.load_pem_private_key(key_data, password=None)
+        cert_data = Path(config.wechat_platform_cert_path).read_bytes()
+        self._platform_cert = x509.load_pem_x509_certificate(cert_data)
+        self._platform_public_key = self._platform_cert.public_key()
+        self._platform_serial = (
+            config.wechat_platform_serial.strip()
+            or format(self._platform_cert.serial_number, "X")
+        )
+
+    # -- signing -----------------------------------------------------------
+
+    def _authorization(self, method: str, url_path: str, body: str) -> str:
+        timestamp = str(int(self.clock() // 1000))
+        nonce = secrets.token_hex(16)
+        message = f"{method}\n{url_path}\n{timestamp}\n{nonce}\n{body}\n".encode("utf-8")
+        signature = self._private_key.sign(
+            message, self._padding.PKCS1v15(), self._hashes.SHA256()
+        )
+        sig_b64 = base64.b64encode(signature).decode("ascii")
+        return (
+            'WECHATPAY2-SHA256-RSA2048 '
+            f'mchid="{self.mchid}",nonce_str="{nonce}",signature="{sig_b64}",'
+            f'timestamp="{timestamp}",serial_no="{self.config.wechat_merchant_serial}"'
+        )
+
+    def _call(self, method: str, url_path: str, payload: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        body = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            if payload is not None
+            else ""
+        )
+        url = self.api_base + url_path
+        request = urllib.request.Request(url, method=method)
+        request.add_header("Accept", "application/json")
+        request.add_header("User-Agent", "nomi-server/1.0")
+        request.add_header("Authorization", self._authorization(method, url_path, body))
+        data = None
+        if payload is not None:
+            data = body.encode("utf-8")
+            request.add_header("Content-Type", "application/json")
+            request.add_header("Content-Length", str(len(data)))
+        try:
+            with urllib.request.urlopen(request, data=data, timeout=15) as resp:
+                raw = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            status = exc.code
+        except Exception as exc:  # noqa: BLE001
+            raise PayError(f"微信支付接口请求失败：{type(exc).__name__}") from exc
+        try:
+            obj = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            obj = {}
+        if not isinstance(obj, dict):
+            obj = {}
+        return status, obj
+
+    # -- payment operations ------------------------------------------------
+
+    def create_payment(
+        self,
+        order_id: str,
+        amount_fen: int,
+        description: str,
+        client_ip: str,
+        expires_at_ms: int,
+    ) -> dict[str, str]:
+        mode = self.config.wechat_pay_mode
+        tz = timezone(timedelta(hours=8))
+        time_expire = datetime.fromtimestamp(expires_at_ms / 1000, tz).strftime(
+            "%Y-%m-%dT%H:%M:%S+08:00"
+        )
+        payload: dict[str, Any] = {
+            "appid": self.appid,
+            "mchid": self.mchid,
+            "description": description[:127],
+            "out_trade_no": order_id,
+            "time_expire": time_expire,
+            "notify_url": self.config.wechat_notify_url,
+            "amount": {"total": int(amount_fen), "currency": "CNY"},
+        }
+        if mode == "h5":
+            payload["scene_info"] = {
+                "payer_client_ip": (client_ip or "127.0.0.1")[:45],
+                "h5_info": {"type": "Wap"},
+            }
+            path = "/v3/pay/transactions/h5"
+        else:
+            path = "/v3/pay/transactions/native"
+        status, resp = self._call("POST", path, payload)
+        if status not in (200, 201):
+            logger.error(
+                "微信下单失败：order=%s status=%s code=%s message=%s",
+                order_id, status, resp.get("code"), resp.get("message"),
+            )
+            raise PayError(f"微信下单失败（{resp.get('code') or status}）")
+        result: dict[str, str] = {"mode": mode}
+        if mode == "h5":
+            h5_url = resp.get("h5_url")
+            if not isinstance(h5_url, str) or not h5_url:
+                raise PayError("微信下单响应缺少 h5_url")
+            result["pay_url"] = h5_url
+        else:
+            code_url = resp.get("code_url")
+            if not isinstance(code_url, str) or not code_url:
+                raise PayError("微信下单响应缺少 code_url")
+            result["code_url"] = code_url
+        return result
+
+    def query_order(self, order_id: str) -> dict[str, Any] | None:
+        path = (
+            f"/v3/pay/transactions/out-trade-no/{order_id}"
+            f"?mchid={self.mchid}"
+        )
+        status, resp = self._call("GET", path, None)
+        if status == 404:
+            return None
+        if status != 200:
+            raise PayError(f"微信查单失败（{resp.get('code') or status}）")
+        return resp
+
+    # -- notifications -----------------------------------------------------
+
+    def parse_notification(
+        self, headers: Any, raw_body: bytes, now_seconds: int | None = None
+    ) -> dict[str, Any]:
+        """Verify WeChat signature and decrypt the notification resource.
+
+        Raises ``PayError`` when the notification cannot be trusted.
+        """
+        signature = (headers.get("Wechatpay-Signature") or "").strip()
+        timestamp = (headers.get("Wechatpay-Timestamp") or "").strip()
+        nonce = (headers.get("Wechatpay-Nonce") or "").strip()
+        serial = (headers.get("Wechatpay-Serial") or "").strip()
+        if not signature or not timestamp or not nonce or not serial:
+            raise PayError("缺少微信支付签名头")
+        if serial.upper() != self._platform_serial.upper():
+            raise PayError("微信支付平台证书序列号不匹配")
+        try:
+            ts_int = int(timestamp)
+        except ValueError:
+            raise PayError("微信支付签名时间戳无效") from None
+        now = int(self.clock() // 1000) if now_seconds is None else now_seconds
+        if abs(now - ts_int) > 300:
+            raise PayError("微信支付通知时间戳超出允许范围")
+        try:
+            message = timestamp.encode() + b"\n" + nonce.encode() + b"\n" + raw_body + b"\n"
+            signature_bytes = base64.b64decode(signature)
+            self._platform_public_key.verify(
+                signature_bytes,
+                message,
+                self._padding.PKCS1v15(),
+                self._hashes.SHA256(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise PayError("微信支付通知验签失败") from exc
+        try:
+            envelope = json.loads(raw_body.decode("utf-8"))
+            resource = envelope["resource"]
+            ciphertext = base64.b64decode(resource["ciphertext"])
+            aad = (resource.get("associated_data") or "").encode("utf-8")
+            nonce_bytes = (resource["nonce"] or "").encode("utf-8")
+            plaintext = self._AESGCM(
+                self.config.wechat_api_v3_key.encode("utf-8")
+            ).decrypt(nonce_bytes, ciphertext, aad)
+            data = json.loads(plaintext.decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise PayError("微信支付通知解密失败") from exc
+        if not isinstance(envelope, dict) or not isinstance(data, dict):
+            raise PayError("微信支付通知格式不正确")
+        return {"event_type": envelope.get("event_type"), "resource": data}
+
+
 class CodeCheckResult(NamedTuple):
     ok: bool
     message: str
@@ -624,6 +1059,14 @@ class NomiServer(ThreadingHTTPServer):
             self.mailer = SmtpMailer(config)
         else:
             self.mailer = None
+        self.pay_provider: Any | None = None
+        self.pay_init_error = ""
+        if config.wechat_configured:
+            try:
+                self.pay_provider = WeChatPayProvider(config, clock=self._clock)
+            except Exception as exc:  # noqa: BLE001 - surfaced as pay_not_configured
+                self.pay_init_error = str(exc)
+                logger.error("微信支付初始化失败：%s", exc)
         super().__init__((config.host, config.port), NomiRequestHandler)
 
     # -- infrastructure ----------------------------------------------------
@@ -702,10 +1145,37 @@ class NomiServer(ThreadingHTTPServer):
         """Burn similar CPU time when the email does not exist (login)."""
         verify_password(password, self._dummy_password_hash)
 
+    # -- helpers -----------------------------------------------------------
+
+    def portrait_of(self, user_id: str) -> dict[str, Any]:
+        with self.db.transaction(immediate=False) as conn:
+            row = conn.execute(
+                "SELECT portrait_json FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            data = json.loads(row["portrait_json"] or "{}")
+        except (ValueError, TypeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     # -- user helpers ------------------------------------------------------
 
     @staticmethod
-    def public_user(row: sqlite3.Row) -> dict[str, Any]:
+    def pro_until_of(row: sqlite3.Row) -> int:
+        try:
+            return int(row["pro_until"] or 0)
+        except (IndexError, KeyError):
+            return 0
+
+    def pro_active(self, row: sqlite3.Row, now: int | None = None) -> bool:
+        now = self.now_ms() if now is None else now
+        return self.pro_until_of(row) > now
+
+    def public_user(self, row: sqlite3.Row) -> dict[str, Any]:
+        now = self.now_ms()
+        pro_until = self.pro_until_of(row)
         return {
             "id": row["id"],
             "email": row["email"],
@@ -714,7 +1184,49 @@ class NomiServer(ThreadingHTTPServer):
             "emailVerified": bool(row["email_verified"]),
             "createdAt": int(row["created_at"]),
             "updatedAt": int(row["updated_at"]),
+            "proActive": pro_until > now,
+            "proUntil": pro_until,
+            "proPlan": (row["pro_plan"] or "") if pro_until > now else "",
+            "proSource": (row["pro_source"] or "") if pro_until > now else "",
         }
+
+    @staticmethod
+    def grant_pro_days(
+        conn: sqlite3.Connection,
+        user_id: str,
+        days: int,
+        *,
+        plan: str,
+        source: str,
+        now: int,
+        order_id: str = "",
+        operator: str = "",
+        note: str = "",
+    ) -> tuple[int, int]:
+        """Extend a user's PRO expiry by ``days`` (from max(now, current expiry)).
+
+        Returns ``(before_until, after_until)``. Must be called inside a transaction.
+        """
+        row = conn.execute(
+            "SELECT pro_until FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            raise ApiError(404, "user_not_found", "用户不存在")
+        before = int(row["pro_until"] or 0)
+        base = max(now, before) if days > 0 else before
+        after = base + int(days) * 86_400_000 if days != 0 else before
+        conn.execute(
+            "UPDATE users SET pro_until = ?, pro_plan = ?, pro_source = ?, updated_at = ? "
+            "WHERE id = ?",
+            (after, plan, source, now, user_id),
+        )
+        if days != 0:
+            conn.execute(
+                "INSERT INTO pro_grants(user_id, order_id, plan, days, source, operator, note, "
+                "before_until, after_until, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, order_id, plan, int(days), source, operator, note, before, after, now),
+            )
+        return before, after
 
     def find_user_by_email(self, email: str) -> sqlite3.Row | None:
         with self.db.transaction(immediate=False) as conn:
@@ -736,44 +1248,98 @@ class NomiServer(ThreadingHTTPServer):
     # -- sessions ----------------------------------------------------------
 
     def create_session(
-        self, conn: sqlite3.Connection, user_id: str, now: int
+        self,
+        conn: sqlite3.Connection,
+        user_id: str,
+        now: int,
+        *,
+        device_id: str = "",
+        device_name: str = "",
+        ip: str = "",
+        user_agent: str = "",
     ) -> tuple[str, int]:
-        token = secrets.token_urlsafe(32)
-        token_hash = hash_token(token)
-        expires_at = now + self.config.token_days * 86_400_000
+        device_id = (device_id or "").strip()[:64]
+        device_name = (device_name or "").strip()[:80]
         conn.execute(
             "DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?",
             (user_id, now),
         )
+        limit = int(self.config.max_devices)
+        if limit > 0:
+            rows = conn.execute(
+                "SELECT DISTINCT device_id FROM sessions WHERE user_id = ? AND expires_at > ?",
+                (user_id, now),
+            ).fetchall()
+            active = {(r["device_id"] or "") for r in rows}
+            # Empty device ids (older clients) are allowed for backwards compatibility but
+            # still occupy one slot.
+            if device_id not in active and len(active) >= limit:
+                raise ApiError(
+                    403,
+                    "device_limit",
+                    f"最多同时登录 {limit} 台设备，请先在旧设备退出登录，或在「我的 → 登录设备」中移除旧设备",
+                )
+        token = secrets.token_urlsafe(32)
+        token_hash = hash_token(token)
+        expires_at = now + self.config.token_days * 86_400_000
         conn.execute(
-            "INSERT INTO sessions(token_hash, user_id, created_at, expires_at) "
-            "VALUES (?, ?, ?, ?)",
-            (token_hash, user_id, now, expires_at),
+            "INSERT INTO sessions(token_hash, user_id, created_at, expires_at, device_id, "
+            "device_name, ip, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                token_hash, user_id, now, expires_at, device_id, device_name,
+                (ip or "")[:64], (user_agent or "")[:255], now,
+            ),
         )
+        if device_id:
+            conn.execute(
+                "INSERT INTO devices(user_id, device_id, device_name, platform, first_seen, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, device_id) DO UPDATE SET "
+                "device_name = CASE WHEN excluded.device_name <> '' THEN excluded.device_name ELSE devices.device_name END, "
+                "last_seen = excluded.last_seen",
+                (user_id, device_id, device_name, (user_agent or "")[:120], now, now),
+            )
         return token, expires_at
 
-    def authenticate(self, token: str) -> sqlite3.Row | None:
+    def authenticate(self, token: str, device_name: str = "") -> sqlite3.Row | None:
         token_hash = hash_token(token)
-        with self.db.transaction(immediate=False) as conn:
+        now = self.now_ms()
+        with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT u.id, u.email, u.nickname, u.signature, u.password_hash, "
                 "       u.email_verified, u.disabled, u.created_at, u.updated_at, "
+                "       u.pro_until, u.pro_plan, u.pro_source, u.portrait_updated_at, "
                 "       s.token_hash AS session_token_hash, "
-                "       s.expires_at AS session_expires_at "
+                "       s.expires_at AS session_expires_at, "
+                "       s.device_id AS session_device_id "
                 "FROM sessions s JOIN users u ON u.id = s.user_id "
                 "WHERE s.token_hash = ?",
                 (token_hash,),
             ).fetchone()
-        if row is None:
-            return None
-        now = self.now_ms()
-        if int(row["session_expires_at"]) <= now:
-            with self.db.transaction() as conn:
+            if row is None:
+                return None
+            if int(row["session_expires_at"]) <= now:
                 conn.execute(
                     "DELETE FROM sessions WHERE token_hash = ? AND expires_at <= ?",
                     (token_hash, now),
                 )
-            return None
+                return None
+            conn.execute(
+                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
+                (now, token_hash),
+            )
+            dev = row["session_device_id"] or ""
+            if dev:
+                if device_name:
+                    conn.execute(
+                        "UPDATE devices SET last_seen = ?, device_name = ? WHERE user_id = ? AND device_id = ?",
+                        (now, device_name.strip()[:80], row["id"], dev),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE devices SET last_seen = ? WHERE user_id = ? AND device_id = ?",
+                        (now, row["id"], dev),
+                    )
         return row
 
     # -- verification codes ------------------------------------------------
@@ -972,8 +1538,7 @@ def _reject_json_constant(value: str) -> Any:
 ROUTES: dict[tuple[str, str], str] = {
     ("GET", f"{API_PREFIX}/health"): "_handle_health",
     ("POST", f"{API_PREFIX}/auth/email-code"): "_handle_email_code",
-    ("POST", f"{API_PREFIX}/auth/register"): "_handle_register",
-    ("POST", f"{API_PREFIX}/auth/login"): "_handle_login",
+    # 邮箱验证码登录 / 自动注册（唯一登录方式；已移除密码登录、注册与密码管理接口）
     ("POST", f"{API_PREFIX}/auth/login-code"): "_handle_login_code",
     ("GET", f"{API_PREFIX}/auth/me"): "_handle_me",
     ("POST", f"{API_PREFIX}/auth/logout"): "_handle_logout",
@@ -982,11 +1547,20 @@ ROUTES: dict[tuple[str, str], str] = {
     # otherwise need reflection/override hacks), so the Android app uses POST for profile updates.
     ("POST", f"{API_PREFIX}/account"): "_handle_patch_account",
     ("DELETE", f"{API_PREFIX}/account"): "_handle_delete_account",
-    ("POST", f"{API_PREFIX}/account/password"): "_handle_change_password",
     ("POST", f"{API_PREFIX}/account/email"): "_handle_change_email",
-    ("POST", f"{API_PREFIX}/auth/password/reset"): "_handle_password_reset",
+    ("GET", f"{API_PREFIX}/account/devices"): "_handle_get_devices",
+    ("DELETE", f"{API_PREFIX}/account/devices"): "_handle_remove_device",
+    ("GET", f"{API_PREFIX}/account/portrait"): "_handle_get_portrait",
+    ("POST", f"{API_PREFIX}/account/portrait"): "_handle_put_portrait",
     ("GET", f"{API_PREFIX}/sync"): "_handle_get_sync",
     ("PUT", f"{API_PREFIX}/sync"): "_handle_put_sync",
+    # NOMI PRO / 微信支付
+    ("GET", f"{API_PREFIX}/pay/plans"): "_handle_pay_plans",
+    ("POST", f"{API_PREFIX}/pay/orders"): "_handle_create_order",
+    ("GET", f"{API_PREFIX}/pay/orders"): "_handle_list_orders",
+    ("POST", f"{API_PREFIX}/pay/redeem"): "_handle_redeem",
+    ("POST", f"{API_PREFIX}/pay/mock"): "_handle_mock_pay",
+    ("POST", f"{API_PREFIX}/pay/wechat/notify"): "_handle_wechat_notify",
 }
 
 KNOWN_PATHS = frozenset(path for _, path in ROUTES)
@@ -1207,6 +1781,19 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         if path.startswith(f"{API_PREFIX}/admin/"):
             self._dispatch_admin(method, path, query)
             return
+        if method == "GET" and path.startswith(f"{API_PREFIX}/pay/orders/"):
+            oid = unquote(path[len(f"{API_PREFIX}/pay/orders/"):]).strip("/")
+            self._run_handler(lambda: self._handle_get_order(oid))
+            return
+        if method == "POST" and path.startswith(f"{API_PREFIX}/pay/mock/"):
+            oid = unquote(path[len(f"{API_PREFIX}/pay/mock/"):]).strip("/")
+            self._run_handler(lambda: self._handle_mock_pay(oid))
+            return
+        if method == "GET" and path.startswith("/pay/") and len(path) > len("/pay/"):
+            oid = unquote(path[len("/pay/"):]).strip("/")
+            if oid and "/" not in oid:
+                self._handle_pay_page(oid)
+                return
         handler_name = ROUTES.get((method, path))
         if handler_name is None:
             if path in KNOWN_PATHS:
@@ -1246,6 +1833,23 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                     "code": "internal_error",
                     "error": "服务器内部错误",
                 },
+            )
+
+    def _run_handler(self, fn: Callable[[], tuple[int, dict[str, Any]]]) -> None:
+        try:
+            status, payload = fn()
+            self._send_json(status, payload)
+        except ApiError as exc:
+            self._send_json(
+                exc.status,
+                {"ok": False, "code": exc.code, "error": exc.message},
+                exc.headers,
+            )
+        except Exception:  # noqa: BLE001 - never leak stack traces
+            logger.exception("处理动态请求时发生未预期错误")
+            self._send_json(
+                500,
+                {"ok": False, "code": "internal_error", "error": "服务器内部错误"},
             )
 
     # -- request parsing helpers ------------------------------------------
@@ -1325,11 +1929,32 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         token = parts[1].strip()
         return token or None
 
+    def _device_id(self) -> str:
+        raw = self.headers.get("X-Device-Id") or ""
+        cleaned = "".join(ch for ch in raw.strip() if ch.isalnum() or ch in "-_:")[:64]
+        return cleaned
+
+    def _device_name(self) -> str:
+        raw = self.headers.get("X-Device-Name") or ""
+        try:
+            # HTTP headers are latin-1 in http.server; accept percent-free ASCII safely.
+            return raw.strip()[:80]
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _session_meta(self) -> dict[str, str]:
+        return {
+            "device_id": self._device_id(),
+            "device_name": self._device_name(),
+            "ip": self._client_ip(),
+            "user_agent": (self.headers.get("User-Agent") or "")[:255],
+        }
+
     def _auth_required(self) -> sqlite3.Row:
         token = self._bearer_token()
         if not token:
             raise ApiError(401, "unauthorized", "请先登录")
-        user = self.server.authenticate(token)
+        user = self.server.authenticate(token, device_name=self._device_name())
         if user is None:
             raise ApiError(401, "unauthorized", "登录已失效，请重新登录")
         if "disabled" in user.keys() and user["disabled"]:
@@ -1376,6 +2001,34 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     offset = 0
                 status, payload = self._admin_users(q, limit, offset)
+            elif method == "GET" and path == f"{base}/orders":
+                q = (query.get("q") or [""])[0]
+                st = (query.get("status") or [""])[0]
+                try:
+                    limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
+                except ValueError:
+                    limit = 50
+                try:
+                    offset = max(0, int((query.get("offset") or ["0"])[0]))
+                except ValueError:
+                    offset = 0
+                status, payload = self._admin_orders(q, st, limit, offset)
+            elif method == "GET" and path == f"{base}/redeem-codes":
+                status, payload = self._admin_redeem_codes()
+            elif method == "POST" and path == f"{base}/redeem-codes":
+                body = self._json_object_body()
+                status, payload = self._admin_create_redeem_codes(body)
+            elif method == "POST" and path.startswith(f"{base}/redeem-codes/") and path.endswith("/disable"):
+                raw_id = path[len(f"{base}/redeem-codes/"):-len("/disable")].strip("/")
+                body = self._json_object_body()
+                status, payload = self._admin_disable_redeem_code(raw_id, bool(body.get("disabled")))
+            elif method == "DELETE" and path.startswith(f"{base}/redeem-codes/"):
+                raw_id = unquote(path[len(f"{base}/redeem-codes/"):]).strip("/")
+                status, payload = self._admin_delete_redeem_code(raw_id)
+            elif method == "DELETE" and path.startswith(f"{base}/users/") and "/devices/" in path:
+                rest = path[len(f"{base}/users/"):]
+                uid, _, dev = rest.partition("/devices/")
+                status, payload = self._admin_remove_device(unquote(uid), unquote(dev))
             elif method == "GET" and path.startswith(f"{base}/users/"):
                 uid = unquote(path[len(f"{base}/users/"):]).strip("/")
                 if not uid:
@@ -1385,6 +2038,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 uid = unquote(path[len(f"{base}/users/"):-len("/disable")]).strip("/")
                 body = self._json_object_body()
                 status, payload = self._admin_set_disabled(uid, bool(body.get("disabled")))
+            elif method == "POST" and path.startswith(f"{base}/users/") and path.endswith("/pro"):
+                uid = unquote(path[len(f"{base}/users/"):-len("/pro")]).strip("/")
+                body = self._json_object_body()
+                status, payload = self._admin_set_pro(uid, body)
             elif method == "DELETE" and path.startswith(f"{base}/users/"):
                 uid = unquote(path[len(f"{base}/users/"):]).strip("/")
                 if not uid:
@@ -1404,7 +2061,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "code": "internal_error", "error": "服务器内部错误"})
 
     @staticmethod
-    def _admin_user_row(row: sqlite3.Row) -> dict[str, Any]:
+    def _admin_user_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]:
+        now = now_ms() if now is None else now
+        pro_until = int(row["pro_until"] or 0) if "pro_until" in row.keys() else 0
         return {
             "id": row["id"],
             "email": row["email"],
@@ -1414,11 +2073,16 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             "disabled": bool(row["disabled"]),
             "createdAt": int(row["created_at"]),
             "updatedAt": int(row["updated_at"]),
+            "proActive": pro_until > now,
+            "proUntil": pro_until,
+            "proPlan": (row["pro_plan"] or "") if pro_until > now else "",
+            "proSource": (row["pro_source"] or "") if pro_until > now else "",
         }
 
     def _admin_stats(self) -> tuple[int, dict[str, Any]]:
-        now = int(time.time() * 1000)
+        now = self.server.now_ms()
         week_ago = now - 7 * 24 * 3600 * 1000
+        day_start = now - (now % 86400000)
         with self.server.db.transaction(immediate=False) as conn:
             users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
             disabled = conn.execute("SELECT COUNT(*) FROM users WHERE disabled = 1").fetchone()[0]
@@ -1432,12 +2096,45 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             sync_bytes = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM sync_docs").fetchone()[0]
             sync_rows = conn.execute("SELECT data FROM sync_docs").fetchall()
             codes = conn.execute("SELECT COUNT(*) FROM email_codes").fetchone()[0]
-            day_start = now - (now % 86400000)
             today_signups = conn.execute(
                 "SELECT COUNT(*) FROM users WHERE created_at >= ?", (day_start,)
             ).fetchone()[0]
             today_codes = conn.execute(
                 "SELECT COUNT(*) FROM email_codes WHERE created_at >= ?", (day_start,)
+            ).fetchone()[0]
+            pro_users = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE pro_until > ?", (now,)
+            ).fetchone()[0]
+            paid_count = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE status = 'paid'"
+            ).fetchone()[0]
+            revenue = conn.execute(
+                "SELECT COALESCE(SUM(amount_fen), 0) FROM orders WHERE status = 'paid'"
+            ).fetchone()[0]
+            revenue7 = conn.execute(
+                "SELECT COALESCE(SUM(amount_fen), 0) FROM orders WHERE status = 'paid' AND paid_at >= ?",
+                (week_ago,),
+            ).fetchone()[0]
+            paid7 = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE status = 'paid' AND paid_at >= ?",
+                (week_ago,),
+            ).fetchone()[0]
+            pending_orders = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE status = 'pending' AND expires_at > ?", (now,)
+            ).fetchone()[0]
+            devices = conn.execute(
+                "SELECT COUNT(DISTINCT user_id || ':' || device_id) FROM devices"
+            ).fetchone()[0]
+            redeem_total = conn.execute("SELECT COUNT(*) FROM redeem_codes").fetchone()[0]
+            redeem_used = conn.execute(
+                "SELECT COALESCE(SUM(used_count), 0) FROM redeem_codes"
+            ).fetchone()[0]
+            portrait_users = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE portrait_updated_at > 0"
+            ).fetchone()[0]
+            expiring7 = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE pro_until > ? AND pro_until <= ?",
+                (now, now + 7 * 86400000),
             ).fetchone()[0]
         themes: dict[str, int] = {}
         fonts: dict[str, int] = {}
@@ -1484,6 +2181,20 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "fontPrefs": fonts,
                 "booksSynced": book_total,
                 "bookmarksSynced": bookmarks,
+                "proUsers": pro_users,
+                "proExpiring7d": expiring7,
+                "paidOrders": paid_count,
+                "paidOrders7d": paid7,
+                "revenueFen": int(revenue),
+                "revenue7dFen": int(revenue7),
+                "pendingOrders": pending_orders,
+                "devices": devices,
+                "redeemCodes": redeem_total,
+                "redeemUsed": redeem_used,
+                "portraitUsers": portrait_users,
+                "payConfigured": self.server.pay_provider is not None or self.server.config.pay_mock,
+                "wechatPay": self.server.pay_provider is not None,
+                "maxDevices": int(self.server.config.max_devices),
             },
         }
 
@@ -1495,38 +2206,35 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         if q:
             where = "WHERE u.email LIKE ? OR u.nickname LIKE ? OR u.id LIKE ?"
             params = [like, like, like]
-        now = int(time.time() * 1000)
+        now = self.server.now_ms()
         with self.server.db.transaction(immediate=False) as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM users u {where}", params).fetchone()[0]
             rows = conn.execute(
-                f"SELECT u.id, u.email, u.nickname, u.signature, u.email_verified, u.disabled, "
-                f"u.created_at, u.updated_at, "
+                f"SELECT u.*, "
                 f"(SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions, "
                 f"(SELECT COUNT(*) FROM sync_docs sd WHERE sd.user_id = u.id) AS has_sync, "
                 f"(SELECT sd.updated_at FROM sync_docs sd WHERE sd.user_id = u.id) AS sync_updated_at, "
-                f"(SELECT LENGTH(sd.data) FROM sync_docs sd WHERE sd.user_id = u.id) AS sync_bytes "
+                f"(SELECT LENGTH(sd.data) FROM sync_docs sd WHERE sd.user_id = u.id) AS sync_bytes, "
+                f"(SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND o.status = 'paid') AS paid_orders, "
+                f"(SELECT COALESCE(SUM(o.amount_fen), 0) FROM orders o WHERE o.user_id = u.id AND o.status = 'paid') AS paid_fen "
                 f"FROM users u {where} ORDER BY u.created_at DESC LIMIT ? OFFSET ?",
                 [now, *params, limit, offset],
             ).fetchall()
         items = []
         for r in rows:
-            items.append({
-                "id": r["id"],
-                "email": r["email"],
-                "nickname": r["nickname"],
-                "signature": r["signature"],
-                "emailVerified": bool(r["email_verified"]),
-                "disabled": bool(r["disabled"]),
-                "createdAt": int(r["created_at"]),
-                "updatedAt": int(r["updated_at"]),
+            item = self._admin_user_row(r, now)
+            item.update({
                 "activeSessions": int(r["active_sessions"] or 0),
                 "syncUpdatedAt": int(r["sync_updated_at"]) if r["sync_updated_at"] is not None else 0,
                 "syncBytes": int(r["sync_bytes"] or 0),
+                "paidOrders": int(r["paid_orders"] or 0),
+                "paidFen": int(r["paid_fen"] or 0),
             })
+            items.append(item)
         return 200, {"ok": True, "total": total, "limit": limit, "offset": offset, "users": items}
 
     def _admin_user_detail(self, uid: str) -> tuple[int, dict[str, Any]]:
-        now = int(time.time() * 1000)
+        now = self.server.now_ms()
         with self.server.db.transaction(immediate=False) as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             if row is None:
@@ -1535,10 +2243,26 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?", (uid, now)
             ).fetchone()[0]
             sd = conn.execute("SELECT data, updated_at FROM sync_docs WHERE user_id = ?", (uid,)).fetchone()
-        info = self._admin_user_row(row)
+            orders = conn.execute(
+                "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50", (uid,)
+            ).fetchall()
+            grants = conn.execute(
+                "SELECT * FROM pro_grants WHERE user_id = ? ORDER BY id DESC LIMIT 50", (uid,)
+            ).fetchall()
+            devices = conn.execute(
+                "SELECT device_id, device_name, platform, first_seen, last_seen "
+                "FROM devices WHERE user_id = ? ORDER BY last_seen DESC", (uid,)
+            ).fetchall()
+        info = self._admin_user_row(row, now)
         info["activeSessions"] = int(sessions)
         info["syncUpdatedAt"] = int(sd["updated_at"]) if sd is not None else 0
         info["syncBytes"] = len(sd["data"]) if sd is not None else 0
+        try:
+            portrait = json.loads(row["portrait_json"] or "{}")
+        except (ValueError, TypeError):
+            portrait = {}
+        info["portrait"] = portrait if isinstance(portrait, dict) else {}
+        info["portraitUpdatedAt"] = int(row["portrait_updated_at"] or 0)
         prefs: dict[str, Any] = {}
         sync_data: Any = None
         summary = {"books": 0, "bookmarks": 0, "history": 0}
@@ -1560,10 +2284,35 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         info["syncSummary"] = summary
         info["prefs"] = prefs
         info["syncData"] = sync_data
+        info["orders"] = [
+            {
+                "orderId": o["id"], "plan": o["plan"], "amountFen": int(o["amount_fen"]),
+                "days": int(o["days"]), "status": o["status"], "payMode": o["pay_mode"],
+                "providerTxnId": o["provider_txn_id"], "createdAt": int(o["created_at"]),
+                "paidAt": int(o["paid_at"] or 0), "expiresAt": int(o["expires_at"]),
+            }
+            for o in orders
+        ]
+        info["proGrants"] = [
+            {
+                "id": int(g["id"]), "orderId": g["order_id"], "plan": g["plan"], "days": int(g["days"]),
+                "source": g["source"], "operator": g["operator"], "note": g["note"],
+                "beforeUntil": int(g["before_until"]), "afterUntil": int(g["after_until"]),
+                "createdAt": int(g["created_at"]),
+            }
+            for g in grants
+        ]
+        info["devices"] = [
+            {
+                "deviceId": d["device_id"], "name": d["device_name"], "platform": d["platform"],
+                "firstSeen": int(d["first_seen"]), "lastSeen": int(d["last_seen"]),
+            }
+            for d in devices
+        ]
         return 200, {"ok": True, "user": info}
 
     def _admin_set_disabled(self, uid: str, disabled: bool) -> tuple[int, dict[str, Any]]:
-        now = int(time.time() * 1000)
+        now = self.server.now_ms()
         with self.server.db.transaction() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             if row is None:
@@ -1574,9 +2323,151 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             )
             if disabled:
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM devices WHERE user_id = ?", (uid,))
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         assert updated is not None
-        return 200, {"ok": True, "user": self._admin_user_row(updated)}
+        return 200, {"ok": True, "user": self._admin_user_row(updated, now)}
+
+    def _admin_set_pro(self, uid: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        now = self.server.now_ms()
+        action = body.get("action", "grant")
+        note = body.get("note")
+        note_text = note.strip()[:200] if isinstance(note, str) else ""
+        with self.server.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            if row is None:
+                raise ApiError(404, "user_not_found", "用户不存在")
+            if action == "revoke":
+                remaining_ms = max(0, int(row["pro_until"] or 0) - now)
+                days = -((remaining_ms + 86_399_999) // 86_400_000) if remaining_ms > 0 else 0
+                self.server.grant_pro_days(
+                    conn, uid, days, plan="revoked", source="admin_revoke", now=now,
+                    operator="admin", note=note_text or "管理员撤销 PRO",
+                )
+            else:
+                days_raw = body.get("days")
+                if isinstance(days_raw, bool) or not isinstance(days_raw, int) or not 1 <= days_raw <= 3650:
+                    raise ApiError(400, "invalid_days", "补发天数需为 1–3650 的整数")
+                self.server.grant_pro_days(
+                    conn, uid, days_raw, plan="admin", source="admin_grant", now=now,
+                    operator="admin", note=note_text or "管理员补发",
+                )
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        assert updated is not None
+        return 200, {"ok": True, "user": self._admin_user_row(updated, now)}
+
+    def _admin_orders(self, q: str, status: str, limit: int, offset: int) -> tuple[int, dict[str, Any]]:
+        where = []
+        params: list[Any] = []
+        if q:
+            where.append("(o.id LIKE ? OR o.user_id LIKE ? OR o.provider_txn_id LIKE ? OR u.email LIKE ?)")
+            like = f"%{q}%"
+            params += [like, like, like, like]
+        if status in ("pending", "paid", "closed", "refunded"):
+            where.append("o.status = ?")
+            params.append(status)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self.server.db.transaction(immediate=False) as conn:
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM orders o LEFT JOIN users u ON u.id = o.user_id {clause}", params
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT o.*, u.email AS user_email, u.nickname AS user_nickname "
+                f"FROM orders o LEFT JOIN users u ON u.id = o.user_id {clause} "
+                f"ORDER BY o.created_at DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        items = []
+        for r in rows:
+            items.append({
+                "orderId": r["id"], "userId": r["user_id"], "email": r["user_email"] or "",
+                "nickname": r["user_nickname"] or "", "plan": r["plan"],
+                "amountFen": int(r["amount_fen"]), "days": int(r["days"]), "status": r["status"],
+                "payMode": r["pay_mode"], "providerTxnId": r["provider_txn_id"],
+                "createdAt": int(r["created_at"]), "expiresAt": int(r["expires_at"]),
+                "paidAt": int(r["paid_at"] or 0),
+            })
+        return 200, {"ok": True, "total": total, "limit": limit, "offset": offset, "orders": items}
+
+    def _admin_redeem_codes(self) -> tuple[int, dict[str, Any]]:
+        with self.server.db.transaction(immediate=False) as conn:
+            rows = conn.execute("SELECT * FROM redeem_codes ORDER BY id DESC LIMIT 200").fetchall()
+        return 200, {"ok": True, "codes": [
+            {
+                "id": int(r["id"]), "hint": r["code_hint"], "plan": r["plan"], "days": int(r["days"]),
+                "maxUses": int(r["max_uses"]), "usedCount": int(r["used_count"]),
+                "expiresAt": int(r["expires_at"]), "disabled": bool(r["disabled"]),
+                "note": r["note"], "createdAt": int(r["created_at"]),
+            } for r in rows
+        ]}
+
+    def _admin_create_redeem_codes(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        days_raw = body.get("days")
+        if isinstance(days_raw, bool) or not isinstance(days_raw, int) or not 1 <= days_raw <= 3650:
+            raise ApiError(400, "invalid_days", "天数需为 1–3650 的整数")
+        count_raw = body.get("count", 1)
+        if isinstance(count_raw, bool) or not isinstance(count_raw, int) or not 1 <= count_raw <= 50:
+            raise ApiError(400, "invalid_count", "一次最多生成 50 个兑换码")
+        max_uses_raw = body.get("maxUses", 1)
+        if isinstance(max_uses_raw, bool) or not isinstance(max_uses_raw, int) or not 1 <= max_uses_raw <= 1000:
+            raise ApiError(400, "invalid_max_uses", "每个兑换码可用次数需为 1–1000")
+        expires_at = body.get("expiresAt", 0)
+        if isinstance(expires_at, bool) or not isinstance(expires_at, int) or expires_at < 0:
+            raise ApiError(400, "invalid_expires", "过期时间需为毫秒时间戳")
+        note = body.get("note")
+        note_text = note.strip()[:200] if isinstance(note, str) else ""
+        plan_raw = body.get("plan")
+        plan_name = plan_raw.strip()[:32] if isinstance(plan_raw, str) and plan_raw.strip() else "redeem"
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        now = self.server.now_ms()
+        created: list[str] = []
+        with self.server.db.transaction() as conn:
+            for _ in range(count_raw):
+                raw_code = "".join(secrets.choice(alphabet) for _ in range(16))
+                groups = "-".join(raw_code[i:i + 4] for i in range(0, 16, 4))
+                code_hash = hashlib.sha256(("nomi-redeem:" + raw_code).encode("utf-8")).hexdigest()
+                cur = conn.execute(
+                    "INSERT INTO redeem_codes(code_hash, code_hint, plan, days, max_uses, expires_at, note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (code_hash, groups[-4:], plan_name, days_raw, max_uses_raw, expires_at, note_text, now),
+                )
+                created.append(groups)
+        return 201, {"ok": True, "codes": created, "days": days_raw, "maxUses": max_uses_raw, "expiresAt": expires_at}
+
+    def _admin_disable_redeem_code(self, raw_id: str, disabled: bool) -> tuple[int, dict[str, Any]]:
+        try:
+            cid = int(raw_id)
+        except ValueError:
+            raise ApiError(400, "invalid_code_id", "兑换码 ID 无效") from None
+        with self.server.db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE redeem_codes SET disabled = ? WHERE id = ?", (1 if disabled else 0, cid)
+            )
+            if cur.rowcount == 0:
+                raise ApiError(404, "redeem_code_not_found", "兑换码不存在")
+        return 200, {"ok": True, "id": cid, "disabled": disabled}
+
+    def _admin_delete_redeem_code(self, raw_id: str) -> tuple[int, dict[str, Any]]:
+        try:
+            cid = int(raw_id)
+        except ValueError:
+            raise ApiError(400, "invalid_code_id", "兑换码 ID 无效") from None
+        with self.server.db.transaction() as conn:
+            conn.execute("DELETE FROM redeem_codes WHERE id = ?", (cid,))
+        return 200, {"ok": True, "deleted": cid}
+
+    def _admin_remove_device(self, uid: str, device_id: str) -> tuple[int, dict[str, Any]]:
+        dev = device_id.strip()[:64]
+        if not dev:
+            raise ApiError(400, "invalid_device", "缺少设备 ID")
+        with self.server.db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND device_id = ?", (uid, dev)
+            )
+            conn.execute(
+                "DELETE FROM devices WHERE user_id = ? AND device_id = ?", (uid, dev)
+            )
+        return 200, {"ok": True, "removed": dev}
 
     def _admin_delete_user(self, uid: str) -> tuple[int, dict[str, Any]]:
         with self.server.db.transaction() as conn:
@@ -1586,6 +2477,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             conn.execute("DELETE FROM email_codes WHERE email = ? OR user_id = ?", (row["email"], uid))
             conn.execute("DELETE FROM sync_docs WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM devices WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM orders WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM pro_grants WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM redeem_redemptions WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))
         return 200, {"ok": True, "deleted": uid}
 
@@ -1597,6 +2492,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             "service": "nomi-account",
             "mailConfigured": self.server.mailer is not None,
             "devMode": bool(self.server.config.dev_mode),
+            "payConfigured": self.server.pay_provider is not None or self.server.config.pay_mock,
+            "proPlans": {
+                plan_id: {"amountFen": p["amount_fen"], "days": p["days"]}
+                for plan_id, p in PLANS.items()
+            },
+            "maxDevices": int(self.server.config.max_devices),
         }
 
     def _handle_email_code(self) -> tuple[int, dict[str, Any]]:
@@ -1613,15 +2514,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             user = self._auth_required()
 
         existing = self.server.find_user_by_email(email)
-        if purpose == "register":
-            if existing is not None:
-                raise ApiError(
-                    409, "email_registered", "该邮箱已注册，请直接登录"
-                )
-        elif purpose == "reset":
-            if existing is None:
-                raise ApiError(404, "email_not_registered", "该邮箱尚未注册")
-        elif purpose == "login":
+        if purpose == "login":
             # 验证码登录 / 注册：邮箱存在则登录，不存在则验证通过后自动注册
             if existing is not None and existing["disabled"]:
                 raise ApiError(403, "account_disabled", "账号已被禁用，请联系管理员")
@@ -1639,7 +2532,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             )
         # daily registration cap: only affects creating new accounts (existing users can still log in)
         signup_limit = int(self.server.config.daily_signup_limit)
-        if (purpose == "register" or (purpose == "login" and existing is None)) and signup_limit > 0:
+        if purpose == "login" and existing is None and signup_limit > 0:
             if self.server.count_signups_today() >= signup_limit:
                 raise ApiError(429, "daily_signup_limit", "今日注册名额已满，请明天再试")
         # daily mail/code cap to stay within the Brevo free plan and limit abuse
@@ -1648,7 +2541,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(429, "daily_code_limit", "今日验证码发送额度已用完，请明天再试")
 
         code_user_id: str | None
-        if purpose == "reset" or purpose == "login":
+        if purpose == "login":
             code_user_id = existing["id"] if existing is not None else None
         elif user is not None:
             code_user_id = user["id"]
@@ -1664,66 +2557,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             payload["devCode"] = dev_code
         return 200, payload
 
-    def _handle_register(self) -> tuple[int, dict[str, Any]]:
-        self._rate_limit("register_ip", 20, 600.0)
-        body = self._json_object_body()
-        email = normalize_email(body.get("email"))
-        password = validate_password(body.get("password"))
-        nickname = validate_nickname(body.get("nickname"))
-        code = parse_code(body.get("code"))
-
-        if self.server.find_user_by_email(email) is not None:
-            raise ApiError(409, "email_registered", "该邮箱已注册，请直接登录")
-        signup_limit = int(self.server.config.daily_signup_limit)
-        if signup_limit > 0 and self.server.count_signups_today() >= signup_limit:
-            raise ApiError(429, "daily_signup_limit", "今日注册名额已满，请明天再试")
-
-        result = self.server.verify_code(email, "register", code, None)
-        if not result.ok:
-            raise ApiError(400, "invalid_code", result.message)
-
-        password_hash = hash_password(
-            password, self.server.config.pbkdf2_iterations
-        )
-        try:
-            with self.server.db.transaction() as conn:
-                if (
-                    conn.execute(
-                        "SELECT 1 FROM users WHERE email = ?", (email,)
-                    ).fetchone()
-                    is not None
-                ):
-                    raise ApiError(
-                        409, "email_registered", "该邮箱已注册，请直接登录"
-                    )
-                now = self.server.now_ms()
-                user_id = self.server.allocate_user_id(conn)
-                conn.execute(
-                    "INSERT INTO users(id, email, nickname, signature, "
-                    "password_hash, email_verified, created_at, updated_at) "
-                    "VALUES (?, ?, ?, '', ?, 1, ?, ?)",
-                    (user_id, email, nickname, password_hash, now, now),
-                )
-                token, expires_at = self.server.create_session(
-                    conn, user_id, now
-                )
-                row = conn.execute(
-                    "SELECT * FROM users WHERE id = ?", (user_id,)
-                ).fetchone()
-        except sqlite3.IntegrityError:
-            raise ApiError(
-                409, "email_registered", "该邮箱已注册，请直接登录"
-            ) from None
-        assert row is not None
-        return 201, {
-            "ok": True,
-            "token": token,
-            "expiresAt": expires_at,
-            "user": self.server.public_user(row),
-        }
-
     def _handle_login_code(self) -> tuple[int, dict[str, Any]]:
-        """邮箱验证码登录 / 注册：验证码正确后，已存在账号直接登录，不存在则自动创建并登录。"""
+        """邮箱验证码登录 / 自动注册：唯一登录方式。"""
         self._rate_limit("login_code_ip", 40, 600.0)
         body = self._json_object_body()
         email = normalize_email(body.get("email"))
@@ -1737,6 +2572,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         result = self.server.verify_code(email, "login", code, user_id_for_code)
         if not result.ok:
             raise ApiError(400, "invalid_code", result.message)
+        meta = self._session_meta()
         if existing is not None:
             if existing["disabled"]:
                 raise ApiError(403, "account_disabled", "账号已被禁用，请联系管理员")
@@ -1747,7 +2583,13 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 if current is None:
                     raise ApiError(400, "invalid_code", "验证码不正确或已失效")
                 now = self.server.now_ms()
-                token, expires_at = self.server.create_session(conn, current["id"], now)
+                token, expires_at = self.server.create_session(
+                    conn, current["id"], now, **meta
+                )
+                current = conn.execute(
+                    "SELECT * FROM users WHERE id = ?", (current["id"],)
+                ).fetchone()
+            assert current is not None
             return 200, {
                 "ok": True,
                 "token": token,
@@ -1770,9 +2612,11 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 race = conn.execute(
                     "SELECT * FROM users WHERE email = ?", (email,)
                 ).fetchone()
+                now = self.server.now_ms()
                 if race is not None:
-                    now = self.server.now_ms()
-                    token, expires_at = self.server.create_session(conn, race["id"], now)
+                    token, expires_at = self.server.create_session(
+                        conn, race["id"], now, **meta
+                    )
                     return 200, {
                         "ok": True,
                         "token": token,
@@ -1780,7 +2624,6 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                         "user": self.server.public_user(race),
                         "created": False,
                     }
-                now = self.server.now_ms()
                 uid = self.server.allocate_user_id(conn)
                 conn.execute(
                     "INSERT INTO users(id, email, nickname, signature, "
@@ -1788,10 +2631,16 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                     "VALUES (?, ?, ?, '', ?, 1, ?, ?)",
                     (uid, email, nickname, password_hash, now, now),
                 )
-                token, expires_at = self.server.create_session(conn, uid, now)
-                row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                token, expires_at = self.server.create_session(
+                    conn, uid, now, **meta
+                )
+                row = conn.execute(
+                    "SELECT * FROM users WHERE id = ?", (uid,)
+                ).fetchone()
         except sqlite3.IntegrityError:
-            raise ApiError(409, "email_registered", "该邮箱已注册，请直接登录") from None
+            raise ApiError(
+                409, "email_registered", "该邮箱已注册，请直接登录"
+            ) from None
         assert row is not None
         return 201, {
             "ok": True,
@@ -1799,42 +2648,6 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             "expiresAt": expires_at,
             "user": self.server.public_user(row),
             "created": True,
-        }
-
-    def _handle_login(self) -> tuple[int, dict[str, Any]]:
-        self._rate_limit("password_login_ip", 30, 600.0)
-        body = self._json_object_body()
-        email = normalize_email(body.get("email"))
-        password = body.get("password")
-        if not isinstance(password, str):
-            raise ApiError(400, "invalid_password", "请输入密码")
-        if len(password) > MAX_PASSWORD_LENGTH:
-            raise ApiError(400, "invalid_password", "密码最长 256 位")
-
-        user = self.server.find_user_by_email(email)
-        if user is None:
-            self.server.verify_dummy_password(password)
-            raise ApiError(401, "invalid_credentials", "邮箱或密码不正确")
-        if user["disabled"]:
-            raise ApiError(403, "account_disabled", "账号已被禁用，请联系管理员")
-        if not verify_password(password, user["password_hash"]):
-            raise ApiError(401, "invalid_credentials", "邮箱或密码不正确")
-
-        with self.server.db.transaction() as conn:
-            current = conn.execute(
-                "SELECT * FROM users WHERE id = ?", (user["id"],)
-            ).fetchone()
-            if current is None:
-                raise ApiError(401, "invalid_credentials", "邮箱或密码不正确")
-            now = self.server.now_ms()
-            token, expires_at = self.server.create_session(
-                conn, current["id"], now
-            )
-        return 200, {
-            "ok": True,
-            "token": token,
-            "expiresAt": expires_at,
-            "user": self.server.public_user(current),
         }
 
     def _handle_me(self) -> tuple[int, dict[str, Any]]:
@@ -1848,6 +2661,17 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "DELETE FROM sessions WHERE token_hash = ?",
                 (user["session_token_hash"],),
             )
+            dev = user["session_device_id"] or ""
+            if dev:
+                left = conn.execute(
+                    "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND device_id = ? AND expires_at > ?",
+                    (user["id"], dev, self.server.now_ms()),
+                ).fetchone()[0]
+                if int(left) == 0:
+                    conn.execute(
+                        "DELETE FROM devices WHERE user_id = ? AND device_id = ?",
+                        (user["id"], dev),
+                    )
         return 200, {"ok": True}
 
     def _handle_patch_account(self) -> tuple[int, dict[str, Any]]:
@@ -1892,34 +2716,6 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(401, "unauthorized", "登录已失效，请重新登录")
         return 200, {"ok": True, "user": self.server.public_user(row)}
 
-    def _handle_change_password(self) -> tuple[int, dict[str, Any]]:
-        user = self._auth_required()
-        body = self._json_object_body()
-        current = body.get("currentPassword")
-        new_password = validate_password(body.get("newPassword"))
-        if (
-            not isinstance(current, str)
-            or not current
-            or len(current) > MAX_PASSWORD_LENGTH
-            or not verify_password(current, user["password_hash"])
-        ):
-            raise ApiError(400, "wrong_password", "当前密码不正确")
-
-        new_hash = hash_password(new_password, self.server.config.pbkdf2_iterations)
-        now = self.server.now_ms()
-        with self.server.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-                (new_hash, now, user["id"]),
-            )
-            if cur.rowcount == 0:
-                raise ApiError(401, "unauthorized", "登录已失效，请重新登录")
-            conn.execute(
-                "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
-                (user["id"], user["session_token_hash"]),
-            )
-        return 200, {"ok": True}
-
     def _handle_change_email(self) -> tuple[int, dict[str, Any]]:
         user = self._auth_required()
         body = self._json_object_body()
@@ -1961,47 +2757,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(401, "unauthorized", "登录已失效，请重新登录")
         return 200, {"ok": True, "user": self.server.public_user(row)}
 
-    def _handle_password_reset(self) -> tuple[int, dict[str, Any]]:
-        body = self._json_object_body()
-        email = normalize_email(body.get("email"))
-        new_password = validate_password(body.get("newPassword"))
-        code = parse_code(body.get("code"))
-
-        user = self.server.find_user_by_email(email)
-        if user is None:
-            raise ApiError(400, "invalid_code", "验证码不正确或已失效")
-
-        result = self.server.verify_code(email, "reset", code, user["id"])
-        if not result.ok:
-            raise ApiError(400, "invalid_code", result.message)
-
-        new_hash = hash_password(new_password, self.server.config.pbkdf2_iterations)
-        now = self.server.now_ms()
-        with self.server.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-                (new_hash, now, user["id"]),
-            )
-            if cur.rowcount == 0:
-                raise ApiError(400, "invalid_code", "验证码不正确或已失效")
-            conn.execute(
-                "DELETE FROM sessions WHERE user_id = ?", (user["id"],)
-            )
-        return 200, {"ok": True}
-
     def _handle_delete_account(self) -> tuple[int, dict[str, Any]]:
         user = self._auth_required()
         body = self._json_object_body()
-        password = body.get("password")
         code = parse_code(body.get("code"))
-        if (
-            not isinstance(password, str)
-            or not password
-            or len(password) > MAX_PASSWORD_LENGTH
-            or not verify_password(password, user["password_hash"])
-        ):
-            raise ApiError(400, "wrong_password", "当前密码不正确")
-
         result = self.server.verify_code(
             user["email"], "delete", code, user["id"]
         )
@@ -2018,6 +2777,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             )
             conn.execute(
                 "DELETE FROM sessions WHERE user_id = ?", (user["id"],)
+            )
+            conn.execute("DELETE FROM devices WHERE user_id = ?", (user["id"],))
+            conn.execute("DELETE FROM orders WHERE user_id = ?", (user["id"],))
+            conn.execute("DELETE FROM pro_grants WHERE user_id = ?", (user["id"],))
+            conn.execute(
+                "DELETE FROM redeem_redemptions WHERE user_id = ?", (user["id"],)
             )
             conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
         return 200, {"ok": True}
@@ -2065,6 +2830,457 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(401, "unauthorized", "登录已失效，请重新登录") from None
         return 200, {"ok": True, "updatedAt": now}
 
+
+
+    # -- NOMI PRO / payment / devices / portrait ----------------------------
+
+    def _handle_get_devices(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        now = self.server.now_ms()
+        with self.server.db.transaction(immediate=False) as conn:
+            rows = conn.execute(
+                "SELECT device_id, device_name, platform, first_seen, last_seen "
+                "FROM devices WHERE user_id = ? ORDER BY last_seen DESC",
+                (user["id"],),
+            ).fetchall()
+            sessions = conn.execute(
+                "SELECT device_id, COUNT(*) AS n FROM sessions "
+                "WHERE user_id = ? AND expires_at > ? GROUP BY device_id",
+                (user["id"], now),
+            ).fetchall()
+        online = {(r["device_id"] or ""): int(r["n"]) for r in sessions}
+        current_dev = user["session_device_id"] or ""
+        items = []
+        for r in rows:
+            dev = r["device_id"]
+            items.append({
+                "deviceId": dev,
+                "name": r["device_name"] or "未知设备",
+                "platform": r["platform"] or "",
+                "firstSeen": int(r["first_seen"]),
+                "lastSeen": int(r["last_seen"]),
+                "current": dev == current_dev,
+                "active": online.get(dev, 0) > 0,
+            })
+        if current_dev and all(i["deviceId"] != current_dev for i in items):
+            items.insert(0, {
+                "deviceId": current_dev,
+                "name": self._device_name() or "当前设备",
+                "platform": (self.headers.get("User-Agent") or "")[:120],
+                "firstSeen": int(user["session_expires_at"]) - int(self.server.config.token_days) * 86_400_000,
+                "lastSeen": now,
+                "current": True,
+                "active": True,
+            })
+        return 200, {
+            "ok": True,
+            "devices": items,
+            "maxDevices": int(self.server.config.max_devices),
+        }
+
+    def _handle_remove_device(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        body = self._json_object_body()
+        dev = body.get("deviceId")
+        if not isinstance(dev, str) or not dev.strip():
+            raise ApiError(400, "invalid_device", "缺少设备 ID")
+        dev = dev.strip()[:64]
+        current_dev = user["session_device_id"] or ""
+        with self.server.db.transaction() as conn:
+            if dev == current_dev:
+                raise ApiError(400, "cannot_remove_current", "不能移除当前正在使用的设备，请使用「退出登录」")
+            conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND device_id = ?",
+                (user["id"], dev),
+            )
+            conn.execute(
+                "DELETE FROM devices WHERE user_id = ? AND device_id = ?",
+                (user["id"], dev),
+            )
+        return 200, {"ok": True, "removed": dev}
+
+    def _handle_get_portrait(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        return 200, {
+            "ok": True,
+            "portrait": self.server.portrait_of(user["id"]),
+            "updatedAt": int(user["portrait_updated_at"] or 0),
+        }
+
+    def _handle_put_portrait(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("portrait_put", 30, 600.0)
+        body = self._json_object_body(8 * 1024, "画像数据过大")
+        cleaned = validate_portrait(body)
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET portrait_json = ?, portrait_updated_at = ? WHERE id = ?",
+                (json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")), now, user["id"]),
+            )
+        return 200, {"ok": True, "portrait": cleaned, "updatedAt": now}
+
+    def _handle_pay_plans(self) -> tuple[int, dict[str, Any]]:
+        plans = [
+            {
+                "id": pid,
+                "label": p["label"],
+                "days": p["days"],
+                "amountFen": p["amount_fen"],
+                "priceYuan": f"{p['amount_fen'] / 100:.2f}".rstrip("0").rstrip("."),
+            }
+            for pid, p in PLANS.items()
+        ]
+        return 200, {
+            "ok": True,
+            "plans": plans,
+            "payConfigured": self.server.pay_provider is not None or self.server.config.pay_mock,
+            "wechatPay": self.server.config.wechat_configured and self.server.pay_provider is not None,
+        }
+
+    def _create_order_id(self) -> str:
+        # WeChat requires 6-32 chars of [0-9A-Za-z_-]; prefix N + UTC time + random.
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        return "N" + stamp + secrets.token_hex(4).upper()
+
+    def _handle_create_order(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("order_create", 20, 600.0)
+        body = self._json_object_body()
+        plan_id = body.get("plan")
+        if not isinstance(plan_id, str) or plan_id not in PLANS:
+            raise ApiError(400, "invalid_plan", "请选择有效的会员方案")
+        plan = PLANS[plan_id]
+        cfg = self.server.config
+        if not (cfg.pay_mock or self.server.pay_provider is not None):
+            raise ApiError(
+                503,
+                "pay_not_configured",
+                "在线支付暂未配置，请稍后再试或联系客服；已兑换的会员码仍可使用",
+            )
+        now = self.server.now_ms()
+        order_id = self._create_order_id()
+        expires_at = now + ORDER_PENDING_TTL_MS
+        pay_info: dict[str, str]
+        if self.server.pay_provider is not None:
+            try:
+                pay_info = self.server.pay_provider.create_payment(
+                    order_id,
+                    int(plan["amount_fen"]),
+                    str(plan["description"]),
+                    self._client_ip(),
+                    expires_at,
+                )
+            except PayError as exc:
+                logger.error("创建微信支付订单失败：order=%s error=%s", order_id, exc)
+                raise ApiError(502, "pay_create_failed", "微信下单失败，请稍后重试") from None
+        else:
+            pay_info = {"mode": "mock", "pay_url": "", "code_url": ""}
+        pay_url = pay_info.get("pay_url", "")
+        code_url = pay_info.get("code_url", "")
+        with self.server.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO orders(id, user_id, plan, amount_fen, days, status, provider, "
+                "pay_mode, pay_url, code_url, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', 'wechat', ?, ?, ?, ?, ?)",
+                (
+                    order_id, user["id"], plan_id, int(plan["amount_fen"]),
+                    int(plan["days"]), pay_info.get("mode", ""), pay_url, code_url,
+                    now, expires_at,
+                ),
+            )
+        return 201, {
+            "ok": True,
+            "order": {
+                "orderId": order_id,
+                "plan": plan_id,
+                "amountFen": int(plan["amount_fen"]),
+                "status": "pending",
+                "payUrl": f"{SITE_URL}/pay/{order_id}",
+                "mock": pay_info.get("mode") == "mock",
+                "expiresAt": expires_at,
+            },
+        }
+
+    def _order_json(self, row: sqlite3.Row, user: sqlite3.Row | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "orderId": row["id"],
+            "plan": row["plan"],
+            "amountFen": int(row["amount_fen"]),
+            "days": int(row["days"]),
+            "status": row["status"],
+            "payUrl": f"{SITE_URL}/pay/{row['id']}",
+            "mock": row["pay_mode"] == "mock",
+            "createdAt": int(row["created_at"]),
+            "expiresAt": int(row["expires_at"]),
+            "paidAt": int(row["paid_at"] or 0),
+        }
+        if user is not None:
+            now = self.server.now_ms()
+            until = self.server.pro_until_of(user)
+            out["proActive"] = until > now
+            out["proUntil"] = until
+            out["proPlan"] = row["plan"]
+        return out
+
+    def _handle_get_order(self, order_id: str) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        if not order_id:
+            raise ApiError(400, "invalid_order", "缺少订单号")
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if row is None or row["user_id"] != user["id"]:
+            raise ApiError(404, "order_not_found", "订单不存在")
+        # If still pending and WeChat is configured, actively query WeChat so payment
+        # succeeds even when the asynchronous notification is delayed or missed.
+        if row["status"] == "pending" and self.server.pay_provider is not None and not row["pay_mode"] == "mock":
+            now = self.server.now_ms()
+            if int(row["expires_at"]) > now:
+                try:
+                    remote = self.server.pay_provider.query_order(order_id)
+                    if remote and remote.get("trade_state") == "SUCCESS":
+                        self._apply_wechat_success(
+                            order_id,
+                            str(remote.get("transaction_id") or ""),
+                            remote.get("amount") or {},
+                            str(remote.get("mchid") or ""),
+                            str(remote.get("appid") or ""),
+                        )
+                        with self.server.db.transaction(immediate=False) as conn:
+                            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+                            user = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+                except PayError as exc:
+                    logger.warning("主动查单失败：order=%s error=%s", order_id, exc)
+        if row["status"] == "pending":
+            now = self.server.now_ms()
+            if int(row["expires_at"]) <= now and int(row["closed_at"] or 0) == 0:
+                with self.server.db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE orders SET status = 'closed', closed_at = ? WHERE id = ? AND status = 'pending'",
+                        (now, order_id),
+                    )
+                    row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return 200, {"ok": True, "order": self._order_json(row, user)}
+
+    def _handle_list_orders(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        with self.server.db.transaction(immediate=False) as conn:
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 30",
+                (user["id"],),
+            ).fetchall()
+        return 200, {"ok": True, "orders": [self._order_json(r, user) for r in rows]}
+
+    def _handle_redeem(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("redeem", 10, 600.0)
+        body = self._json_object_body()
+        code = body.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise ApiError(400, "invalid_code", "请输入会员兑换码")
+        normalized = code.strip().upper().replace(" ", "").replace("-", "")
+        if not 4 <= len(normalized) <= 64:
+            raise ApiError(400, "invalid_code", "兑换码格式不正确")
+        code_hash = hashlib.sha256(("nomi-redeem:" + normalized).encode("utf-8")).hexdigest()
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM redeem_codes WHERE code_hash = ?", (code_hash,)
+            ).fetchone()
+            if row is None or row["disabled"]:
+                raise ApiError(404, "redeem_invalid", "兑换码无效或已失效")
+            if int(row["expires_at"] or 0) > 0 and int(row["expires_at"]) <= now:
+                raise ApiError(400, "redeem_expired", "兑换码已过期")
+            if int(row["used_count"]) >= int(row["max_uses"]):
+                raise ApiError(400, "redeem_exhausted", "兑换码已被使用完")
+            already = conn.execute(
+                "SELECT 1 FROM redeem_redemptions WHERE code_id = ? AND user_id = ?",
+                (row["id"], user["id"]),
+            ).fetchone()
+            if already is not None:
+                raise ApiError(409, "redeem_already_used", "你已经使用过这个兑换码")
+            conn.execute(
+                "UPDATE redeem_codes SET used_count = used_count + 1 WHERE id = ?",
+                (row["id"],),
+            )
+            conn.execute(
+                "INSERT INTO redeem_redemptions(code_id, user_id, created_at) VALUES (?, ?, ?)",
+                (row["id"], user["id"], now),
+            )
+            before, after = self.server.grant_pro_days(
+                conn, user["id"], int(row["days"]),
+                plan=str(row["plan"] or "redeem"), source="redeem", now=now,
+                note=f"兑换码 #{row['id']}",
+            )
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        assert updated is not None
+        return 200, {
+            "ok": True,
+            "days": int(row["days"]),
+            "proUntil": after,
+            "user": self.server.public_user(updated),
+        }
+
+    def _handle_mock_pay(self, order_id: str) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        if not self.server.config.pay_mock:
+            raise ApiError(404, "not_found", "接口不存在")
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if row is None or row["user_id"] != user["id"]:
+            raise ApiError(404, "order_not_found", "订单不存在")
+        if row["status"] == "pending":
+            self._apply_payment_success(order_id, "MOCK" + order_id, int(row["amount_fen"]))
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        assert row is not None and updated is not None
+        return 200, {"ok": True, "order": self._order_json(row, updated)}
+
+    def _apply_payment_success(
+        self,
+        order_id: str,
+        transaction_id: str,
+        paid_amount_fen: int,
+        mchid: str = "",
+        appid: str = "",
+    ) -> None:
+        cfg = self.server.config
+        if mchid and cfg.wechat_mchid and mchid != cfg.wechat_mchid:
+            raise ApiError(400, "pay_mismatch", "商户号不匹配")
+        if appid and cfg.wechat_appid and appid != cfg.wechat_appid:
+            raise ApiError(400, "pay_mismatch", "AppID 不匹配")
+        if not transaction_id:
+            raise ApiError(400, "pay_invalid", "缺少微信支付交易号")
+        now = self.server.now_ms()
+        with self.server.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "order_not_found", "订单不存在")
+            if int(paid_amount_fen) != int(row["amount_fen"]):
+                raise ApiError(400, "pay_amount_mismatch", "支付金额与订单不一致")
+            if row["status"] == "paid":
+                return  # idempotent replay
+            if row["status"] != "pending":
+                raise ApiError(400, "order_closed", "订单状态不允许支付")
+            dup = conn.execute(
+                "SELECT id FROM orders WHERE provider = 'wechat' AND provider_txn_id = ? AND id <> ?",
+                (transaction_id, order_id),
+            ).fetchone()
+            if dup is not None:
+                raise ApiError(409, "duplicate_transaction", "该支付交易号已绑定到其他订单")
+            conn.execute(
+                "UPDATE orders SET status = 'paid', provider_txn_id = ?, paid_at = ? WHERE id = ?",
+                (transaction_id, now, order_id),
+            )
+            self.server.grant_pro_days(
+                conn, row["user_id"], int(row["days"]),
+                plan=str(row["plan"]), source="wechat", now=now,
+                order_id=order_id, note=str(transaction_id)[:64],
+            )
+
+    def _apply_wechat_success(
+        self,
+        order_id: str,
+        transaction_id: str,
+        amount: Any,
+        mchid: str,
+        appid: str,
+    ) -> None:
+        if not isinstance(amount, dict):
+            raise ApiError(400, "pay_invalid", "支付金额缺失")
+        total = amount.get("total")
+        if not isinstance(total, int):
+            raise ApiError(400, "pay_invalid", "支付金额无效")
+        self._apply_payment_success(order_id, transaction_id, total, mchid=str(mchid or ""), appid=str(appid or ""))
+
+    def _handle_wechat_notify(self) -> tuple[int, dict[str, Any]]:
+        self._rate_limit("wechat_notify", 120, 60.0)
+        provider = self.server.pay_provider
+        if provider is None:
+            return 503, {"code": "FAIL", "message": "支付服务未配置"}
+        raw = self._read_body(64 * 1024, "通知体过大")
+        try:
+            parsed = provider.parse_notification(self.headers, raw)
+        except PayError as exc:
+            logger.warning("微信支付通知校验失败：%s", exc)
+            return 401, {"code": "FAIL", "message": str(exc)}
+        if parsed.get("event_type") != "TRANSACTION.SUCCESS":
+            return 200, {"code": "SUCCESS", "message": "成功"}
+        res = parsed.get("resource") or {}
+        order_id = str(res.get("out_trade_no") or "")
+        txn_id = str(res.get("transaction_id") or "")
+        if res.get("trade_state") != "SUCCESS":
+            return 200, {"code": "SUCCESS", "message": "成功"}
+        try:
+            self._apply_wechat_success(
+                order_id, txn_id, res.get("amount") or {},
+                str(res.get("mchid") or ""), str(res.get("appid") or ""),
+            )
+        except ApiError as exc:
+            logger.error("微信支付通知入账失败：order=%s code=%s error=%s", order_id, exc.code, exc.message)
+            return 400, {"code": "FAIL", "message": exc.message}
+        return 200, {"code": "SUCCESS", "message": "成功"}
+
+    def _handle_pay_page(self, order_id: str) -> None:
+        """Public payment landing page: redirects to WeChat H5 pay or shows a Native QR."""
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if row is None:
+            self._send_html(404, "<!doctype html><meta charset=utf-8><title>订单不存在</title><p>订单不存在或已失效。</p>",
+                            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return
+        if row["status"] == "paid":
+            self._send_html(200, "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>支付成功</title><body style='font-family:system-ui;background:#0f1118;color:#e9ebf2;text-align:center;padding:64px 24px'><h2>支付成功 🎉</h2><p>请返回「诺眠」App，会员权益会自动到账。</p></body>",
+                            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return
+        if int(row["expires_at"] or 0) <= self.server.now_ms():
+            self._send_html(410, "<!doctype html><meta charset=utf-8><title>订单已过期</title><p>订单已过期，请返回 App 重新下单。</p>",
+                            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return
+        h5_url = row["pay_url"] if row["pay_mode"] == "h5" else ""
+        code_url = row["code_url"] or ""
+        if h5_url and h5_url.startswith("https://"):
+            body = h5_url.encode("utf-8")
+            self.close_connection = True
+            self.send_response(302)
+            self.send_header("Location", h5_url)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if not code_url:
+            self._send_html(404, "<!doctype html><meta charset=utf-8><title>暂不可支付</title><p>该订单暂时无法支付，请返回 App 重试。</p>",
+                            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return
+        try:
+            import segno  # optional dependency, only needed for Native QR display
+            buf = io.BytesIO()
+            segno.make(code_url, error="m").save(buf, kind="svg", scale=6, border=2, xmldecl=False)
+            svg = buf.getvalue().decode("utf-8")
+        except Exception:  # noqa: BLE001
+            self._send_html(503, "<!doctype html><meta charset=utf-8><title>二维码不可用</title><p>二维码生成组件未安装，请联系管理员。</p>",
+                            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return
+        html = (
+            "<!doctype html><html lang=zh-CN><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>微信支付 · 诺眠 NOMI PRO</title><style>"
+            "body{margin:0;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;"
+            "background:#0f1118;color:#e9ebf2;display:flex;align-items:center;justify-content:center;min-height:100vh}"
+            ".card{background:#161b29;border:1px solid #252c3d;border-radius:18px;padding:28px 26px;max-width:360px;text-align:center;margin:20px}"
+            "h1{font-size:17px;margin:0 0 6px}p{font-size:12.5px;color:#9aa2b8;line-height:1.7;margin:6px 0}"
+            ".qr{background:#fff;border-radius:14px;padding:14px;margin:16px auto 8px;width:236px}"
+            ".qr svg{display:block;width:100%;height:auto}"
+            "</style></head><body><div class=card><h1>微信扫码支付</h1>"
+            f"<p>订单金额 ¥{int(row['amount_fen']) / 100:.2f} · {PLANS.get(row['plan'], {}).get('label', 'NOMI PRO')}</p>"
+            f"<div class=qr>{svg}</div>"
+            "<p>请使用微信「扫一扫」完成支付。<br>支付成功后返回「诺眠」App，会员会自动到账。</p>"
+            "</div></body></html>"
+        )
+        self._send_html(200, html, "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 LANDING_HTML = r"""<!DOCTYPE html>
@@ -2313,20 +3529,20 @@ details:hover{border-color:var(--line2)}
     <div>
       <div class="kicker" style="color:var(--gold)">Support &amp; PRO</div>
       <h2>NOMI PRO</h2>
-      <p class="pro-lead">赞助支持诺眠持续更新，同时解锁更完整的云端与声音体验。所有本地阅读与听书基础功能始终免费。</p>
+      <p class="pro-lead">说句实在话：诺眠是开发者一个人维护的小项目，服务器、AI 模型和声线都要花钱。觉得它还不错、愿意搭把手的话，可以开通 NOMI PRO；不赞助也完全能用阅读、听书、书签等基础功能，量力而行，别勉强。</p>
       <div class="plans">
-        <div class="plan hot"><div><b>年度赞助<span class="badge-hot">推荐</span></b><small>约 ¥5 / 月，适合长期使用</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
-        <div class="plan"><div><b>月度赞助</b><small>灵活按月支持</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
+        <div class="plan hot"><div><b>年度 NOMI PRO<span class="badge-hot">推荐</span></b><small>约 ¥5 / 月，一次开通 365 天</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
+        <div class="plan"><div><b>月度 NOMI PRO</b><small>先试一个月，30 天</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
       </div>
       <a class="btn btn-gold btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载 App 了解 NOMI PRO</a>
-      <div class="pro-note">在 App 内「我的 → NOMI PRO / 赞助支持」查看微信赞赏码与开通方式。当前未接入自动扣费与支付回调，赞助后在本机记录权益；到期后自动回到基础功能。</div>
+      <div class="pro-note">在 App 内「我的 → NOMI PRO」选择方案后跳转微信支付；支付结果由官方服务器向微信支付核验并自动到账，权益跟随账号、多设备生效。一次性付费，不自动续费、不自动扣款，到期后自动回到基础功能。</div>
     </div>
     <ul>
-      <li>感谢资助与持续更新支持</li>
-      <li>账号云端同步：进度 / 书签 / 历史 / 偏好</li>
-      <li>解锁 WebDAV / 自定义 HTTP 三方云盘接口</li>
-      <li>诺眠专属 TTS 大师声线：云深 / 景行 / 清风 / 墨言</li>
-      <li>更多 PRO 体验持续迭代中</li>
+      <li>账号云端同步：进度 / 书签 / 历史 / 偏好跨设备同步</li>
+      <li>第三方云盘接口：WebDAV / 自定义 HTTP 备份</li>
+      <li>诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言</li>
+      <li>AI 创作歌曲 · AI 哄睡音乐</li>
+      <li>服务器权威校验 PRO 权益，支持兑换码与多设备管理</li>
     </ul>
   </div>
 </section>
@@ -2340,8 +3556,8 @@ details:hover{border-color:var(--line2)}
   <div class="trust">
     <div class="card"><h3>默认本地处理</h3><p>书籍、音乐文件、朗读缓存与阅读设置默认保存在手机本机；不登录、不开启云同步时，不会向账号服务上传阅读数据。</p></div>
     <div class="card"><h3>官方账号服务 HTTPS</h3><p>App 内置官方账号服务地址 <code>https://nomi-reader.duckdns.org</code>，无需填写网址，登录令牌不会被重定向到第三方服务器。</p></div>
-    <div class="card"><h3>不保存密码</h3><p>客户端只保存登录令牌与公开资料，不保存密码；验证码通过邮件发送并设有有效期、错误次数与每日发送额度。</p></div>
-    <div class="card"><h3>开源客户端 · 明确许可</h3><p>客户端以 AGPL-3.0 开源，欢迎审阅与反馈；官方账号、云同步、支付、PRO 校验与运营后台由独立运营服务提供，相关闭源实现不随客户端源码授权；品牌、Logo、收款码不授权。</p></div>
+    <div class="card"><h3>不保存密码</h3><p>仅邮箱验证码登录，客户端只保存登录令牌与公开资料，不保存密码；同一账号最多同时登录 3 台设备，可在「登录设备」中查看并移除。支付由微信支付完成，我们不会保存你的银行卡号或支付密码。</p></div>
+    <div class="card"><h3>开源客户端 · 明确许可</h3><p>客户端以 AGPL-3.0 开源，欢迎审阅与反馈；官方账号、云同步、支付、PRO 校验与运营后台由独立运营服务提供，相关闭源实现不随客户端源码授权；品牌与 Logo 不授权。</p></div>
   </div>
 </section>
 
@@ -2351,10 +3567,12 @@ details:hover{border-color:var(--line2)}
     <h2 class="section-title">常见问题</h2>
   </div>
   <div class="faq">
-    <details open><summary>诺眠是免费的吗？</summary><p>本地阅读、听书、离线语音与音乐基础功能免费使用，下载 App 无需付费。NOMI PRO 是自愿赞助支持，用于持续更新，并解锁云端同步、三方云盘接口与专属大师声线等增值体验。</p></details>
+    <details open><summary>诺眠是免费的吗？</summary><p>本地阅读、听书、离线语音与音乐基础功能免费使用，下载 App 无需付费。NOMI PRO 是付费增值服务（¥6.6 / 月 或 ¥60 / 年，微信支付，不自动续费），解锁账号云同步、WebDAV / 自定义 HTTP 云盘接口、诺眠专属 TTS 声线（云深 / 景行 / 清风 / 墨言）以及 AI 创作歌曲 / AI 哄睡音乐。不购买也能继续使用基础功能。</p></details>
+    <details><summary>支付成功后多久到账？可以退款吗？</summary><p>在 App 内选择方案后跳转微信支付，支付结果由官方服务器向微信支付核验，通常几秒内自动到账并绑定账号；如未到账，回到 App 等待轮询或重新进入「我的」即可。NOMI PRO 为虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请通过邮件联系开发者处理。</p></details>
+    <details><summary>会收集我的哪些信息？</summary><p>账号服务仅保存邮箱、昵称、签名、登录设备信息（随机设备标识、型号、IP、最近活跃时间）、订单与会员期限，以及你主动填写的内容偏好标签（类型、主题、情绪、常听时段、职业、声线偏好与反馈）与匿名统计开关。不会上传书籍正文、书签内容、音频文件或界面素材；偏好可随时在「内容偏好」修改或清空。</p></details>
     <details><summary>不登录可以使用吗？</summary><p>可以。不登录也能使用本地的阅读、听书、离线朗读与音乐功能；「发现」联网检索和账号云同步需要登录后使用，登录仅使用邮箱验证码，无密码。</p></details>
-    <details><summary>我的书和进度会上传吗？</summary><p>默认只保存在本机。只有你主动登录并开启账号云同步，或配置 WebDAV / 自定义 HTTP 备份后，同步数据才会发送到对应服务；书籍与音乐文件本身不会上传。</p></details>
-    <details><summary>客户端开源吗？可以自己学习或反馈吗？</summary><p>客户端代码以 AGPL-3.0 开源，欢迎查看源码和反馈问题。品牌名称、Logo、官方收款二维码以及官方线上服务（账号、云同步、支付、PRO 权益校验与运营后台）不随客户端开源许可授权。</p></details>
+    <details><summary>我的书和进度会上传吗？</summary><p>默认只保存在本机。只有你主动登录并开启账号云同步，或配置 WebDAV / 自定义 HTTP 备份后，进度、书签、历史与偏好等 JSON 数据才会发送到对应服务；书籍与音乐文件本身不会上传，因此免费服务器也不托管社区大文件。</p></details>
+    <details><summary>客户端开源吗？可以自己学习或反馈吗？</summary><p>客户端代码以 AGPL-3.0 开源，欢迎查看源码和反馈问题。品牌名称、Logo 以及官方线上服务（账号、云同步、支付、PRO 权益校验与运营后台）不随客户端开源许可授权。</p></details>
     <details><summary>为什么下载后提示“未知来源”？</summary><p>安卓安装非应用商店 APK 时会显示该提示。请从本页或官方 GitHub Release 下载最新版；安装包由官方 GitHub Actions 构建，使用统一签名，可在已安装旧版上覆盖升级。</p></details>
   </div>
 </section>
@@ -2376,7 +3594,7 @@ details:hover{border-color:var(--line2)}
       <a href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版</a>
     </div>
   </div>
-  <div class="legal">客户端代码以 GNU AGPL-3.0 开源；「诺眠 / Nomi」名称、Logo、官方微信收款二维码及官方线上账号、云同步、支付、PRO 权益校验与运营后台不随客户端开源许可授权，仅用于官方服务。本应用为工具软件，第三方书籍、音乐与公开内容版权归原作者或对应权利人所有。</div>
+  <div class="legal">客户端代码以 GNU AGPL-3.0 开源；「诺眠 / Nomi」名称、Logo 及官方线上账号、云同步、支付、PRO 权益校验与运营后台不随客户端开源许可授权，仅用于官方服务。本应用为工具软件，第三方书籍、音乐与公开内容版权归原作者或对应权利人所有。</div>
 </footer>
 </div>
 </body>
@@ -2387,61 +3605,260 @@ details:hover{border-color:var(--line2)}
 ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>诺眠 · 运营管理后台</title>
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#0f1118;color:#e9ebf2}
-header{display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #232733;background:#141824}
-h1{font-size:18px;margin:0}button{cursor:pointer;border:0;border-radius:8px;padding:8px 14px;font-size:13px;background:#5b5bd6;color:#fff}
-button.ghost{background:#232838;color:#cfd4e3}button.danger{background:#a33a3a}button:disabled{opacity:.5;cursor:default}
-input{background:#1b2030;border:1px solid #2c3347;color:#e9ebf2;border-radius:8px;padding:9px 12px;font-size:13px;outline:none}
-.wrap{max-width:1180px;margin:0 auto;padding:20px}
-#login{max-width:420px;margin:80px auto;background:#161b29;border:1px solid #252c3d;border-radius:14px;padding:24px}
-#login p{color:#8e96aa;font-size:12px;line-height:1.6}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:16px 0}
-.card{background:#161b29;border:1px solid #252c3d;border-radius:12px;padding:14px}.card .k{font-size:11px;color:#8e96aa}.card .v{font-size:22px;font-weight:700;margin-top:6px}
-.bar{display:flex;gap:10px;align-items:center;margin:16px 0}.bar input{flex:1}
-table{width:100%;border-collapse:collapse;background:#161b29;border:1px solid #252c3d;border-radius:12px;overflow:hidden}
-th,td{padding:10px 12px;text-align:left;font-size:12.5px;border-bottom:1px solid #222838}th{color:#8e96aa;font-weight:500;background:#131826}
-tr{cursor:pointer}tr:hover td{background:#192033}.tag{display:inline-block;padding:2px 7px;border-radius:99px;font-size:11px;background:#263048;color:#aeb7cf}.tag.ok{background:#163a2d;color:#74d6a8}.tag.bad{background:#3c1d25;color:#ff9aa8}
-#detail{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);align-items:center;justify-content:flex-end}
-#detail .panel{width:min(560px,100%);height:100%;overflow:auto;background:#141927;padding:20px;border-left:1px solid #2a3145}
-pre{background:#0f131f;border:1px solid #232a3c;border-radius:10px;padding:12px;font-size:11.5px;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow:auto}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.muted{color:#8e96aa;font-size:12px}
+*{box-sizing:border-box}
+:root{--bg:#0b0e17;--panel:#141926;--panel2:#1a2031;--line:#252c40;--text:#e9ebf2;--muted:#8e96aa;--brand:#6c6cf5;--brand2:#9b7bff;--gold:#e8c89b;--gold2:#c9a05e;--ok:#3ecf8e;--bad:#f06a6a;--warn:#f0b45a}
+html,body{margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(1200px 600px at 10% -10%,rgba(108,108,245,.20),transparent 60%),radial-gradient(900px 500px at 110% 10%,rgba(232,200,155,.10),transparent 55%),var(--bg);color:var(--text);min-height:100vh}
+a{color:var(--brand2)}
+button{cursor:pointer;border:0;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:600;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;transition:transform .12s,filter .12s}
+button:hover{filter:brightness(1.08)}button:active{transform:scale(.97)}
+button.ghost{background:var(--panel2);color:#cfd4e3;border:1px solid var(--line)}
+button.gold{background:linear-gradient(135deg,#f3dfbe,var(--gold2));color:#2a1e0c}
+button.danger{background:linear-gradient(135deg,#e06060,#b23c3c)}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:#111624;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit}
+input:focus,select:focus,textarea:focus{border-color:var(--brand)}
+.muted{color:var(--muted);font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{justify-content:space-between}
+/* login */
+#login{max-width:420px;margin:10vh auto;background:linear-gradient(180deg,rgba(26,32,49,.96),rgba(20,25,38,.96));border:1px solid var(--line);border-radius:20px;padding:30px 28px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+#login .logo{width:56px;height:56px;border-radius:16px;display:block;margin-bottom:14px;box-shadow:0 8px 24px rgba(108,108,245,.35)}
+#login h1{font-size:20px;margin:0 0 6px}
+#login p{color:var(--muted);font-size:12px;line-height:1.7;margin:0 0 16px}
+#login input{width:100%;margin-bottom:10px}
+#login button{width:100%;padding:11px}
+.err{color:var(--bad);font-size:12px;min-height:18px;margin-top:8px}
+/* app */
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);background:rgba(11,14,23,.82);backdrop-filter:blur(14px)}
+header img{width:34px;height:34px;border-radius:10px}
+header h1{font-size:16px;margin:0;letter-spacing:.02em}
+nav{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px}
+nav button{background:transparent;color:var(--muted);padding:7px 14px;border-radius:9px}
+nav button.on{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff}
+.wrap{max-width:1280px;margin:0 auto;padding:22px 20px 60px}
+.tab{display:none}.tab.on{display:block}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{background:linear-gradient(180deg,rgba(26,32,49,.92),rgba(20,25,38,.92));border:1px solid var(--line);border-radius:16px;padding:15px 16px;position:relative;overflow:hidden}
+.card .k{font-size:11.5px;color:var(--muted);margin-bottom:7px}
+.card .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.card .sub{font-size:11px;color:var(--muted);margin-top:5px}
+.card.gold{border-color:rgba(232,200,155,.35);background:linear-gradient(160deg,rgba(60,45,22,.65),rgba(24,22,20,.92))}
+.card.gold .v{color:var(--gold)}
+.card.gold .k{color:#c9b48f}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-top:16px}
+.panel h3{margin:0 0 10px;font-size:13.5px;letter-spacing:.02em}
+.bar{display:flex;gap:8px;align-items:center;margin-top:16px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}
+th{text-align:left;color:var(--muted);font-weight:600;font-size:11.5px;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 10px;border-bottom:1px solid rgba(37,44,64,.6);vertical-align:middle}
+tbody tr{cursor:pointer;transition:background .12s}tbody tr:hover{background:rgba(108,108,245,.08)}
+.tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--panel2);border:1px solid var(--line);color:#cfd4e3;white-space:nowrap}
+.tag.ok{color:var(--ok);border-color:rgba(62,207,142,.35);background:rgba(62,207,142,.10)}
+.tag.bad{color:var(--bad);border-color:rgba(240,106,106,.35);background:rgba(240,106,106,.10)}
+.tag.gold{color:var(--gold);border-color:rgba(232,200,155,.4);background:rgba(232,200,155,.12)}
+.tag.warn{color:var(--warn);border-color:rgba(240,180,90,.35);background:rgba(240,180,90,.10)}
+.pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px}
+#detail{display:none;position:fixed;inset:0;z-index:50;background:rgba(4,6,12,.72);backdrop-filter:blur(4px);align-items:flex-start;justify-content:center;overflow:auto;padding:32px 14px}
+#detailBody{width:min(920px,100%);background:linear-gradient(180deg,#181e2f,#121724);border:1px solid var(--line);border-radius:20px;padding:22px 24px;box-shadow:0 30px 80px rgba(0,0,0,.55);position:relative}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+.box{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:13px 14px}
+.box h4{margin:0 0 8px;font-size:12.5px;color:#cfd4e3}
+.kv{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:4px 0;border-bottom:1px dashed rgba(37,44,64,.7)}
+.kv:last-child{border-bottom:0}
+.kv span:first-child{color:var(--muted)}
+pre{background:#0e1320;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:11.5px;line-height:1.55;overflow:auto;max-height:340px;margin:8px 0 0;white-space:pre-wrap;word-break:break-word}
+details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;font-weight:600;padding:4px 0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 6px}
+.chip{padding:3px 9px;border-radius:999px;font-size:11.5px;background:rgba(108,108,245,.16);border:1px solid rgba(108,108,245,.35);color:#c8c9ff}
+.codebox{margin-top:12px;background:#0e1320;border:1px dashed rgba(232,200,155,.5);border-radius:12px;padding:12px 14px}
+.codebox code{display:block;font-size:14px;letter-spacing:.06em;color:var(--gold);padding:3px 0;font-family:ui-monospace,Consolas,monospace;user-select:all}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:760px){.split{grid-template-columns:1fr}header{padding:12px 14px;flex-wrap:wrap}nav{order:3;width:100%;overflow:auto}.wrap{padding:16px 12px 50px}}
+.bar input[type=text],.bar input[type=search]{min-width:240px;flex:1;max-width:420px}
+.small{font-size:11.5px;padding:6px 10px;border-radius:8px}
+.section-title{font-size:12px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin:22px 0 2px}
+.empty{padding:30px 10px;text-align:center;color:var(--muted);font-size:13px}
 </style></head><body>
+
 <div id="login">
-  <h1>诺眠 · 运营管理后台</h1>
-  <p>输入服务器环境变量 <b>NOMI_ADMIN_TOKEN</b> 配置的管理员令牌。令牌只保存在本浏览器 localStorage，用于查看统计、管理用户与同步偏好概况。</p>
-  <div class="bar"><input id="token" type="password" placeholder="管理员令牌"><button onclick="saveToken()">进入后台</button></div>
-  <p id="loginErr" style="color:#ff9aa8"></p>
+  <img class="logo" src="/icon.png" alt="Nomi">
+  <h1>诺眠 · 运营后台</h1>
+  <p>输入服务器 <code>NOMI_ADMIN_TOKEN</code> 登录。令牌仅保存在本浏览器 localStorage，不会上传到其他服务。</p>
+  <input id="token" type="password" placeholder="管理员令牌" autocomplete="off" onkeydown="if(event.key==='Enter')saveToken()">
+  <button onclick="saveToken()">进入后台</button>
+  <div class="err" id="loginErr"></div>
 </div>
-<div id="app" class="wrap" style="display:none">
-  <header style="margin:-20px -20px 0;padding:14px 20px">
-    <h1>诺眠 · 运营管理后台</h1>
-    <div class="row" style="margin:0"><button class="ghost" onclick="loadAll()">刷新</button><button class="ghost" onclick="logout()">退出</button></div>
+
+<div id="app" style="display:none">
+  <header>
+    <img src="/icon.png" alt="Nomi"><h1>诺眠 · 运营后台</h1>
+    <nav>
+      <button id="nav-overview" class="on" onclick="showTab('overview')">概览</button>
+      <button id="nav-users" onclick="showTab('users')">用户与 PRO</button>
+      <button id="nav-orders" onclick="showTab('orders')">支付订单</button>
+      <button id="nav-redeem" onclick="showTab('redeem')">兑换码</button>
+    </nav>
+    <div class="row" style="margin-left:auto">
+      <button class="ghost small" onclick="loadAll()">刷新</button>
+      <button class="ghost small" onclick="logout()">退出</button>
+    </div>
   </header>
-  <div class="cards" id="cards"></div>
-  <div class="bar"><input id="q" placeholder="搜索邮箱 / 昵称 / 用户 ID" onkeydown="if(event.key==='Enter')loadUsers()"><button onclick="loadUsers()">搜索用户</button></div>
-  <div class="muted" id="userCount"></div>
-  <table><thead><tr><th>用户</th><th>邮箱</th><th>状态</th><th>同步</th><th>注册时间</th><th>最近同步</th></tr></thead><tbody id="rows"></tbody></table>
+  <div class="wrap">
+    <section class="tab on" id="tab-overview">
+      <div class="cards" id="cards"></div>
+      <div class="grid2" id="overviewExtra"></div>
+    </section>
+
+    <section class="tab" id="tab-users">
+      <div class="bar">
+        <input id="q" type="search" placeholder="搜索邮箱 / 昵称 / 用户 ID" onkeydown="if(event.key==='Enter'){uOffset=0;loadUsers()}">
+        <button onclick="uOffset=0;loadUsers()">搜索用户</button>
+        <span class="muted" id="userCount"></span>
+      </div>
+      <div class="panel" style="padding:6px 10px 10px">
+        <table><thead><tr><th>用户</th><th>邮箱</th><th>PRO 状态</th><th>付费</th><th>设备 / 会话</th><th>注册时间</th></tr></thead><tbody id="rows"></tbody></table>
+        <div class="pager"><button class="ghost small" id="uPrev" onclick="uPage(-1)">上一页</button><span class="muted" id="uPageInfo"></span><button class="ghost small" id="uNext" onclick="uPage(1)">下一页</button></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-orders">
+      <div class="bar">
+        <input id="oq" type="search" placeholder="订单号 / 用户 ID / 邮箱 / 微信交易号" onkeydown="if(event.key==='Enter'){oOffset=0;loadOrders()}">
+        <select id="ostatus"><option value="">全部状态</option><option value="paid">已支付</option><option value="pending">待支付</option><option value="closed">已关闭</option></select>
+        <button onclick="oOffset=0;loadOrders()">筛选订单</button>
+        <span class="muted" id="orderCount"></span>
+      </div>
+      <div class="panel" style="padding:6px 10px 10px">
+        <table><thead><tr><th>订单号</th><th>用户</th><th>方案</th><th>金额</th><th>状态</th><th>支付方式</th><th>微信交易号</th><th>创建时间</th><th>支付时间</th></tr></thead><tbody id="orderRows"></tbody></table>
+        <div class="pager"><button class="ghost small" onclick="oPage(-1)">上一页</button><span class="muted" id="oPageInfo"></span><button class="ghost small" onclick="oPage(1)">下一页</button></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-redeem">
+      <div class="panel">
+        <h3>生成会员兑换码</h3>
+        <div class="row">
+          <label class="muted">会员天数 <input id="rDays" type="number" min="1" max="3650" value="30" style="width:90px"></label>
+          <label class="muted">数量 <input id="rCount" type="number" min="1" max="50" value="1" style="width:70px"></label>
+          <label class="muted">每码可用次数 <input id="rMax" type="number" min="1" max="1000" value="1" style="width:80px"></label>
+          <label class="muted">有效天数（0 = 永久） <input id="rExp" type="number" min="0" value="0" style="width:90px"></label>
+          <input id="rNote" type="text" placeholder="备注（如：活动赠送）" style="flex:1;min-width:180px">
+          <button class="gold" onclick="createRedeem()">生成兑换码</button>
+        </div>
+        <div id="newCodes"></div>
+      </div>
+      <div class="panel" style="padding:6px 10px 14px">
+        <h3 style="padding:10px 8px 0">兑换码列表（最近 200 个）</h3>
+        <table><thead><tr><th>ID</th><th>尾号</th><th>天数</th><th>已用 / 上限</th><th>有效期至</th><th>状态</th><th>备注</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="redeemRows"></tbody></table>
+      </div>
+    </section>
+  </div>
 </div>
-<div id="detail" onclick="if(event.target===this)closeDetail()"><div class="panel" id="detailBody"></div></div>
+
+<div id="detail" onclick="if(event.target===this)closeDetail()"><div id="detailBody"></div></div>
+
 <script>
 let token=localStorage.getItem('nomi_admin_token')||'';
+let uOffset=0,oOffset=0,uTotal=0,oTotal=0;const PAGE=50;
+function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function fmt(t){if(!t)return '—';const d=new Date(Number(t));return d.toLocaleString()}
-async function api(path,opt){opt=opt||{};opt.headers=Object.assign({'X-Admin-Token':token},opt.headers||{});const r=await fetch('/api/v1/admin'+path,opt);const j=await r.json().catch(()=>({error:'响应解析失败'}));if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status))}return j}
-function saveToken(){token=document.getElementById('token').value.trim();localStorage.setItem('nomi_admin_token',token);enter()}
+function fmt(t){if(!t)return '—';try{return new Date(Number(t)).toLocaleString('zh-CN',{hour12:false})}catch(e){return '—'}}
+function money(fen){return '¥'+(Number(fen||0)/100).toFixed(2)}
+async function api(path,opt){opt=opt||{};opt.headers=Object.assign({'X-Admin-Token':token},opt.headers||{});const r=await fetch('/api/v1/admin'+path,opt);let j={};try{j=await r.json()}catch(e){j={error:'响应解析失败'}}if(!r.ok||!j.ok){throw new Error(j.error||('HTTP '+r.status))}return j}
+function saveToken(){const t=$('token').value.trim();if(!t){$('loginErr').textContent='请输入管理员令牌';return}token=t;localStorage.setItem('nomi_admin_token',t);enter()}
 function logout(){localStorage.removeItem('nomi_admin_token');token='';location.reload()}
-async function enter(){document.getElementById('loginErr').textContent='';if(!token){document.getElementById('login').style.display='block';document.getElementById('app').style.display='none';return}try{await api('/stats');document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';await loadAll()}catch(e){document.getElementById('loginErr').textContent=e.message;document.getElementById('login').style.display='block';document.getElementById('app').style.display='none'}}
-async function loadAll(){await Promise.all([loadStats(),loadUsers()])}
-async function loadStats(){const j=await api('/stats');const s=j.stats;const items=[['用户总数',s.users],['近 7 天新增',s.newUsers7d],['今日注册 / 上限',s.todaySignups+' / '+(s.dailySignupLimit>0?s.dailySignupLimit:'不限')],['今日验证码 / 上限',s.todayCodes+' / '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],['7 天活跃用户',s.activeUsers7d],['已同步用户',s.syncUsers],['书签总数',s.bookmarksSynced],['同步数据量',(s.syncBytes/1024).toFixed(1)+' KB'],['已禁用用户',s.disabledUsers],['平均语速',s.avgPlaybackSpeed==null?'—':s.avgPlaybackSpeed+'×'],['主题偏好',Object.entries(s.themePrefs||{}).map(([k,v])=>k+':'+v).join(' ')||'—']];
-document.getElementById('cards').innerHTML=items.map(x=>'<div class="card"><div class="k">'+esc(x[0])+'</div><div class="v">'+esc(x[1])+'</div></div>').join('')}
-async function loadUsers(){const q=encodeURIComponent(document.getElementById('q').value.trim());const j=await api('/users?limit=100&q='+q);document.getElementById('userCount').textContent='共 '+j.total+' 位用户';document.getElementById('rows').innerHTML=j.users.map(u=>'<tr onclick="showUser(\''+esc(u.id)+'\')"><td><b>'+esc(u.nickname||'—')+'</b><div class="muted">'+esc(u.id)+'</div></td><td>'+esc(u.email)+'</td><td>'+(u.disabled?'<span class="tag bad">已禁用</span>':'<span class="tag ok">正常</span>')+'</td><td>'+(u.syncUpdatedAt?'<span class="tag">已同步</span>':'<span class="tag">未同步</span>')+'</td><td>'+esc(fmt(u.createdAt))+'</td><td>'+esc(fmt(u.syncUpdatedAt))+'</td></tr>').join('')}
-async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(id));const u=j.user;const prefs=u.prefs||{};const sum=u.syncSummary||{};const d=document.getElementById('detailBody');d.innerHTML='<div class="row" style="justify-content:space-between"><h2 style="margin:0;font-size:17px">'+esc(u.nickname||'未命名')+'</h2><button class="ghost" onclick="closeDetail()">关闭</button></div><div class="muted">'+esc(u.email)+' · '+esc(u.id)+'</div><div class="row"><span class="tag">'+(u.emailVerified?'邮箱已验证':'邮箱未验证')+'</span><span class="tag '+(u.disabled?'bad':'ok')+'">'+(u.disabled?'已禁用':'正常')+'</span><span class="tag">登录会话 '+u.activeSessions+'</span></div><div class="row"><button class="'+(u.disabled?'':'danger')+'" onclick="toggleDisable(\''+esc(u.id)+'\','+(u.disabled?'false':'true')+')">'+(u.disabled?'恢复账号':'禁用账号')+'</button><button class="danger" onclick="delUser(\''+esc(u.id)+'\')">删除用户及云端数据</button></div><p class="muted">注册：'+esc(fmt(u.createdAt))+' · 最近同步：'+esc(fmt(u.syncUpdatedAt))+'</p><h3>同步概况</h3><div class="row"><span class="tag">书籍进度 '+sum.books+'</span><span class="tag">书签 '+sum.bookmarks+'</span><span class="tag">历史 '+sum.history+'</span></div><h3>偏好信息</h3><pre>'+esc(JSON.stringify(prefs,null,2))+'</pre><h3>同步数据</h3><pre>'+esc(JSON.stringify(u.syncData,null,2))+'</pre>';document.getElementById('detail').style.display='flex'}catch(e){alert(e.message)}}
-function closeDetail(){document.getElementById('detail').style.display='none'}
-async function toggleDisable(id,disabled){if(!confirm(disabled?'禁用该用户并踢下线？':'恢复该用户登录？'))return;try{await api('/users/'+encodeURIComponent(id)+'/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({disabled:disabled})});closeDetail();await loadAll()}catch(e){alert(e.message)}}
-async function delUser(id){if(!confirm('确定永久删除该用户及其云端同步数据？此操作无法恢复。'))return;try{await api('/users/'+encodeURIComponent(id),{method:'DELETE'});closeDetail();await loadAll()}catch(e){alert(e.message)}}
+async function enter(){$('loginErr').textContent='';if(!token){$('login').style.display='block';$('app').style.display='none';return}try{await api('/stats');$('login').style.display='none';$('app').style.display='block';await loadAll()}catch(e){$('loginErr').textContent=e.message;$('login').style.display='block';$('app').style.display='none'}}
+function showTab(name){['overview','users','orders','redeem'].forEach(n=>{const t=$('tab-'+n),b=$('nav-'+n);if(t)t.classList.toggle('on',n===name);if(b)b.classList.toggle('on',n===name)});if(name==='orders')loadOrders();if(name==='redeem')loadRedeem();if(name==='users')loadUsers()}
+async function loadAll(){try{await Promise.all([loadStats(),loadUsers()])}catch(e){alert(e.message)}}
+
+// ---------------- 概览 ----------------
+async function loadStats(){const j=await api('/stats');const s=j.stats;
+  const primary=[
+    ['PRO 会员',s.proUsers,'当前有效 '+s.proUsers+' 人 · 7 天内到期 '+s.proExpiring7d+' 人',true],
+    ['累计收入',money(s.revenueFen),'已支付订单 '+s.paidOrders+' 笔',true],
+    ['近 7 天收入',money(s.revenue7dFen),'近 7 天支付 '+s.paidOrders7d+' 笔',true],
+    ['待支付订单',s.pendingOrders,'支付渠道：'+(s.wechatPay?'微信支付已配置':(s.payConfigured?'模拟支付（开发模式）':'未配置')),false]
+  ];
+  const others=[
+    ['用户总数',s.users,'今日新增 '+s.todaySignups+' / 上限 '+(s.dailySignupLimit>0?s.dailySignupLimit:'不限')],
+    ['7 天活跃用户',s.activeUsers7d,'当前有效会话 '+s.activeSessions],
+    ['云端同步用户',s.syncUsers,'共同步 '+s.booksSynced+' 本书 · '+(s.syncBytes/1024).toFixed(1)+' KB'],
+    ['登录设备',s.devices,'单账号上限 '+s.maxDevices+' 台'],
+    ['已收集画像',s.portraitUsers,'用户偏好 / 标签（已授权）'],
+    ['今日验证码',s.todayCodes,'上限 '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],
+    ['兑换码',s.redeemCodes,'累计兑换 '+s.redeemUsed+' 次'],
+    ['已禁用用户',s.disabledUsers,'—']
+  ];
+  $('cards').innerHTML=primary.concat(others).map(x=>'<div class="card'+(x[3]?' gold':'')+'"><div class="k">'+esc(x[0])+'</div><div class="v">'+esc(x[1])+'</div><div class="sub">'+esc(x[2])+'</div></div>').join('');
+  const themes=Object.entries(s.themePrefs||{}).map(([k,v])=>'<span class="chip">'+esc(k)+' × '+esc(v)+'</span>').join('')||'<span class="muted">暂无</span>';
+  const fonts=Object.entries(s.fontPrefs||{}).map(([k,v])=>'<span class="chip">'+esc(k)+' × '+esc(v)+'</span>').join('')||'<span class="muted">暂无</span>';
+  $('overviewExtra').innerHTML='<div class="box"><h4>阅读主题偏好</h4><div class="chips">'+themes+'</div></div><div class="box"><h4>字体偏好</h4><div class="chips">'+fonts+'</div><div class="kv"><span>平均听书语速</span><span>'+(s.avgPlaybackSpeed==null?'—':esc(s.avgPlaybackSpeed)+'×')+'</span></div></div>';
+}
+
+// ---------------- 用户 ----------------
+async function loadUsers(){try{const q=encodeURIComponent($('q').value.trim());const j=await api('/users?limit='+PAGE+'&offset='+uOffset+'&q='+q);uTotal=j.total;
+  $('userCount').textContent='共 '+j.total+' 位用户';
+  $('rows').innerHTML=j.users.length?j.users.map(u=>'<tr onclick="showUser(\''+esc(u.id)+'\')"><td><b>'+esc(u.nickname||'—')+'</b><div class="muted">'+esc(u.id)+'</div></td><td>'+esc(u.email)+'</td><td>'+(u.proActive?'<span class="tag gold">PRO · '+esc(u.proPlan||'')+'</span><div class="muted" style="margin-top:4px">至 '+esc(fmt(u.proUntil))+'</div>':(u.proUntil?'<span class="tag">已过期</span><div class="muted" style="margin-top:4px">'+esc(fmt(u.proUntil))+'</div>':'<span class="tag">未开通</span>'))+'</td><td>'+(u.paidFen?'<span class="tag ok">'+esc(money(u.paidFen))+'</span><div class="muted">'+esc(u.paidOrders)+' 笔</div>':'<span class="muted">—</span>')+'</td><td>'+(u.activeSessions?'<span class="tag">'+esc(u.activeSessions)+' 会话</span>':'<span class="muted">未登录</span>')+'</td><td>'+esc(fmt(u.createdAt))+'</td></tr>').join(''):'<tr><td colspan="6" class="empty">没有找到用户</td></tr>';
+  $('uPageInfo').textContent=(uOffset+1)+'–'+Math.min(uOffset+PAGE,uTotal)+' / '+uTotal;$('uPrev').disabled=uOffset<=0;$('uNext').disabled=uOffset+PAGE>=uTotal;
+}catch(e){alert(e.message)}}
+function uPage(d){uOffset=Math.max(0,uOffset+d*PAGE);loadUsers()}
+
+function chips(list){if(!list||!list.length)return '<span class="muted">未填写</span>';return list.map(x=>'<span class="chip">'+esc(x)+'</span>').join('')}
+async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(id));const u=j.user,p=u.portrait||{},sum=u.syncSummary||{};
+  const portraitKeys=Object.keys(p);
+  const portraitHtml=portraitKeys.length?portraitKeys.map(k=>{const v=p[k];if(Array.isArray(v))return '<div class="muted" style="margin-top:6px">'+esc(k)+'</div><div class="chips">'+chips(v)+'</div>';return '<div class="kv"><span>'+esc(k)+'</span><span>'+esc(typeof v==='boolean'?(v?'是':'否'):v)+'</span></div>'}).join(''):'<span class="muted">尚未填写内容偏好</span>';
+  const orders=(u.orders||[]).map(o=>'<tr style="cursor:default"><td>'+esc(o.orderId)+'</td><td>'+esc(o.plan)+' · '+esc(money(o.amountFen))+' · +'+esc(o.days)+'天</td><td>'+(o.status==='paid'?'<span class="tag ok">已支付</span>':'<span class="tag">'+esc(o.status)+'</span>')+'</td><td>'+esc(fmt(o.paidAt))+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">暂无订单</td></tr>';
+  const grants=(u.proGrants||[]).map(g=>'<tr style="cursor:default"><td>'+esc(fmt(g.createdAt))+'</td><td>'+esc(g.source)+' · +'+esc(g.days)+' 天</td><td>'+esc(g.note||'—')+'</td><td>'+esc(fmt(g.afterUntil))+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">暂无发放记录</td></tr>';
+  const devs=(u.devices||[]).map(d=>'<div class="kv"><span>'+esc(d.name||'未知设备')+' <span class="muted">'+esc(d.deviceId)+'</span></span><span>'+esc(fmt(d.lastSeen))+' <button class="ghost small" onclick="removeDevice(\''+esc(u.id)+'\',\''+esc(d.deviceId)+'\')">移除</button></span></div>').join('')||'<span class="muted">暂无设备记录</span>';
+  $('detailBody').innerHTML='<div class="row sp"><div><h2 style="margin:0;font-size:19px">'+esc(u.nickname||'未命名')+' '+(u.proActive?'<span class="tag gold">NOMI PRO</span>':'')+'</h2><div class="muted" style="margin-top:4px">'+esc(u.email)+' · '+esc(u.id)+'</div></div><button class="ghost" onclick="closeDetail()">关闭</button></div>'+
+    '<div class="row" style="margin-top:10px"><span class="tag '+(u.disabled?'bad':'ok')+'">'+(u.disabled?'已禁用':'正常')+'</span><span class="tag">'+(u.emailVerified?'邮箱已验证':'邮箱未验证')+'</span><span class="tag">有效会话 '+esc(u.activeSessions)+'</span><span class="tag">注册于 '+esc(fmt(u.createdAt))+'</span></div>'+
+    '<div class="grid2">'+
+      '<div class="box"><h4>NOMI PRO 权益</h4>'+
+        '<div class="kv"><span>当前状态</span><span>'+(u.proActive?'<span class="tag gold">生效中</span>':'<span class="tag">未开通 / 已过期</span>')+'</span></div>'+
+        '<div class="kv"><span>到期时间</span><span>'+esc(fmt(u.proUntil))+'</span></div>'+
+        '<div class="kv"><span>套餐 / 来源</span><span>'+esc(u.proPlan||'—')+' / '+esc(u.proSource||'—')+'</span></div>'+
+        '<div class="row" style="margin-top:10px"><input id="grantDays" type="number" min="1" max="3650" value="30" style="width:86px"><input id="grantNote" type="text" placeholder="补发备注（可选）" style="flex:1;min-width:120px"><button class="gold" onclick="grantPro(\''+esc(u.id)+'\')">补发 PRO</button><button class="danger" onclick="revokePro(\''+esc(u.id)+'\')">撤销 PRO</button></div>'+
+        '<details><summary>PRO 发放记录（'+esc((u.proGrants||[]).length)+'）</summary><table><tbody>'+grants+'</tbody></table></details>'+
+      '</div>'+
+      '<div class="box"><h4>用户画像（AI 推荐偏好）</h4>'+portraitHtml+'<div class="muted" style="margin-top:8px">最近更新：'+esc(fmt(u.portraitUpdatedAt))+'</div></div>'+
+    '</div>'+
+    '<div class="box" style="margin-top:12px"><h4>登录设备</h4>'+devs+'</div>'+
+    '<div class="box" style="margin-top:12px"><h4>支付订单（'+(u.orders||[]).length+'）</h4><table><thead><tr><th>订单号</th><th>内容</th><th>状态</th><th>支付时间</th></tr></thead><tbody>'+orders+'</tbody></table></div>'+
+    '<div class="box" style="margin-top:12px"><h4>云同步概况</h4><div class="row"><span class="tag">书籍进度 '+esc(sum.books)+'</span><span class="tag">书签 '+esc(sum.bookmarks)+'</span><span class="tag">历史 '+esc(sum.history)+'</span><span class="tag">'+esc((u.syncBytes/1024).toFixed(1))+' KB</span><span class="muted">最近同步 '+esc(fmt(u.syncUpdatedAt))+'</span></div>'+
+      '<details><summary>阅读偏好（prefs）</summary><pre>'+esc(JSON.stringify(u.prefs||{},null,2))+'</pre></details>'+
+      '<details><summary>同步数据（syncData）</summary><pre>'+esc(JSON.stringify(u.syncData,null,2))+'</pre></details></div>'+
+    '<div class="row" style="margin-top:16px"><button class="'+(u.disabled?'':'danger')+'" onclick="toggleDisable(\''+esc(u.id)+'\','+(u.disabled?'false':'true')+')">'+(u.disabled?'恢复账号':'禁用账号并踢下线')+'</button><button class="danger" onclick="delUser(\''+esc(u.id)+'\')">删除用户及云端数据</button></div>';
+  $('detail').style.display='flex';
+}catch(e){alert(e.message)}}
+function closeDetail(){$('detail').style.display='none'}
+async function refreshDetailOrClose(id){try{const j=await api('/users/'+encodeURIComponent(id));await showUser(id)}catch(e){closeDetail()}loadStats()}
+async function grantPro(id){const days=parseInt($('grantDays').value,10);if(!(days>=1&&days<=3650)){alert('请输入 1–3650 天');return}const note=$('grantNote').value.trim();if(!confirm('确定为该用户补发 '+days+' 天 NOMI PRO？'))return;try{await api('/users/'+encodeURIComponent(id)+'/pro',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'grant',days:days,note:note})});await refreshDetailOrClose(id);loadUsers()}catch(e){alert(e.message)}}
+async function revokePro(id){if(!confirm('确定撤销该用户剩余的 NOMI PRO 权益？'))return;try{await api('/users/'+encodeURIComponent(id)+'/pro',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'revoke'})});await refreshDetailOrClose(id);loadUsers()}catch(e){alert(e.message)}}
+async function toggleDisable(id,disabled){if(!confirm(disabled?'禁用该用户并踢下线？':'恢复该用户登录？'))return;try{await api('/users/'+encodeURIComponent(id)+'/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({disabled:disabled})});await refreshDetailOrClose(id);loadUsers()}catch(e){alert(e.message)}}
+async function delUser(id){if(!confirm('确定永久删除该用户及其云端同步、订单与 PRO 记录？此操作无法恢复。'))return;try{await api('/users/'+encodeURIComponent(id),{method:'DELETE'});closeDetail();await loadAll()}catch(e){alert(e.message)}}
+async function removeDevice(uid,did){if(!confirm('移除该设备的登录状态？'))return;try{await api('/users/'+encodeURIComponent(uid)+'/devices/'+encodeURIComponent(did),{method:'DELETE'});await refreshDetailOrClose(uid);loadUsers()}catch(e){alert(e.message)}}
+
+// ---------------- 订单 ----------------
+async function loadOrders(){try{const q=encodeURIComponent($('oq').value.trim());const st=encodeURIComponent($('ostatus').value);const j=await api('/orders?limit='+PAGE+'&offset='+oOffset+'&q='+q+'&status='+st);oTotal=j.total;
+  $('orderCount').textContent='共 '+j.total+' 笔订单';
+  $('orderRows').innerHTML=j.orders.length?j.orders.map(o=>'<tr style="cursor:default" onclick="showUser(\''+esc(o.userId)+'\')"><td><span style="font-family:ui-monospace,Consolas,monospace;font-size:12px">'+esc(o.orderId)+'</span></td><td>'+esc(o.nickname||'—')+'<div class="muted">'+esc(o.email||o.userId)+'</div></td><td>'+esc(o.plan)+' · +'+esc(o.days)+'天</td><td>'+esc(money(o.amountFen))+'</td><td>'+(o.status==='paid'?'<span class="tag ok">已支付</span>':o.status==='pending'?'<span class="tag warn">待支付</span>':'<span class="tag">'+esc(o.status)+'</span>')+'</td><td>'+esc(o.payMode||'—')+'</td><td><span class="muted">'+esc(o.providerTxnId||'—')+'</span></td><td>'+esc(fmt(o.createdAt))+'</td><td>'+esc(fmt(o.paidAt))+'</td></tr>').join(''):'<tr><td colspan="9" class="empty">没有找到订单</td></tr>';
+  $('oPageInfo').textContent=(oOffset+1)+'–'+Math.min(oOffset+PAGE,oTotal)+' / '+oTotal;
+}catch(e){alert(e.message)}}
+function oPage(d){oOffset=Math.max(0,oOffset+d*PAGE);loadOrders()}
+
+// ---------------- 兑换码 ----------------
+async function loadRedeem(){try{const j=await api('/redeem-codes');$('redeemRows').innerHTML=j.codes.length?j.codes.map(c=>'<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+'</td><td>'+(c.expiresAt?esc(fmt(c.expiresAt)):'永久')+'</td><td>'+(c.disabled?'<span class="tag bad">已停用</span>':(c.usedCount>=c.maxUses?'<span class="tag">已用完</span>':'<span class="tag ok">可用</span>'))+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>').join(''):'<tr><td colspan="9" class="empty">还没有兑换码</td></tr>'}catch(e){alert(e.message)}}
+async function createRedeem(){const days=parseInt($('rDays').value,10),count=parseInt($('rCount').value,10),maxUses=parseInt($('rMax').value,10),expDays=parseInt($('rExp').value,10)||0;const body={days:days,count:count,maxUses:maxUses,note:$('rNote').value.trim()};if(expDays>0)body.expiresAt=Date.now()+expDays*86400000;try{const j=await api('/redeem-codes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});$('newCodes').innerHTML='<div class="codebox"><div class="muted" style="margin-bottom:6px">已生成 '+j.codes.length+' 个兑换码（每个 '+esc(j.days)+' 天，可用 '+esc(j.maxUses)+' 次）。兑换码只显示这一次，请立即复制保存：</div><code>'+j.codes.map(esc).join('</code><code>')+'</code><div style="margin-top:10px"><button class="ghost small" onclick="copyCodes(this)">复制全部</button></div></div>';await loadRedeem()}catch(e){alert(e.message)}}
+function copyCodes(btn){const box=btn.closest('.codebox');const text=Array.from(box.querySelectorAll('code')).map(c=>c.textContent).join('\n');if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(()=>{btn.textContent='已复制'},()=>{})}else{const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}ta.remove();btn.textContent='已复制'}}
+async function disableRedeem(id,disabled){try{await api('/redeem-codes/'+id+'/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({disabled:disabled})});await loadRedeem()}catch(e){alert(e.message)}}
+async function deleteRedeem(id){if(!confirm('删除该兑换码？已兑换的用户不受影响。'))return;try{await api('/redeem-codes/'+id,{method:'DELETE'});await loadRedeem()}catch(e){alert(e.message)}}
+
 enter();
-</script></body></html>"""
+</script></body></html>
+"""
 
 
 # ---------------------------------------------------------------------------

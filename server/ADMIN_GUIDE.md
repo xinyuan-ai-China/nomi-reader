@@ -1,8 +1,8 @@
 # 诺眠账号服务与运营管理后台 · 部署运营指南（v1.0.0）
 
-本指南用于把 `server/nomi_server.py`（Python 3.12 标准库，无第三方依赖）正式部署到一台公网服务器，
-提供**邮箱验证码登录 / 自动注册、云同步、运营管理后台 `/admin`**。客户端只需在「邮箱验证码登录 / 注册」里填写
-`https://你的域名` 即可。
+本指南用于把 `server/nomi_server.py`（Python 3.12 标准库；仅微信支付需要 `cryptography`，Native 扫码页另需 `segno`）正式部署到一台公网服务器，
+提供**邮箱验证码登录 / 自动注册、登录设备限制、内容偏好画像、NOMI PRO（微信支付 / 兑换码 / 后台补发）、云同步、运营管理后台 `/admin`**。
+App 客户端内置官方地址 `https://nomi-reader.duckdns.org`，用户无需也不能填写服务地址；如更换域名需同步修改客户端 `AccountStore.DEFAULT_SERVER_URL` 与 `server/nomi_server.py` 中的默认回调 / 支付链接。
 
 ---
 
@@ -25,12 +25,15 @@
 git clone https://github.com/xinyuan-ai-China/nomi-reader.git /opt/nomi
 cd /opt/nomi/server
 
-# 2) 生成管理员令牌，并填写 SMTP
+# 2) 生成管理员令牌，并填写 SMTP / 微信支付变量
 cp .env.example .env
 python3 -c "import secrets;print(secrets.token_urlsafe(32))"   # 把输出填入 NOMI_ADMIN_TOKEN
 nano .env
+# 微信支付证书：放到宿主机 /opt/nomi-secrets（chmod 600），
+# 并在 docker-compose.yml 的 nomi-server.volumes 中加入 "/opt/nomi-secrets:/secrets:ro"，
+# 再把 .env 中 NOMI_WECHAT_PRIVATE_KEY_PATH / NOMI_WECHAT_PLATFORM_CERT_PATH 指向 /secrets/... 下的文件
 
-# 3) 启动
+# 3) 启动（首次构建会 pip install cryptography / segno）
 docker compose up -d --build
 docker compose logs -f nomi-server
 curl http://127.0.0.1:8787/api/v1/health
@@ -75,30 +78,48 @@ nomi.example.com {
 ## 5. 运营管理后台 `/admin` 使用说明
 
 1. 打开 `https://你的域名/admin`，输入环境变量 `NOMI_ADMIN_TOKEN` 中配置的令牌（令牌只保存在当前浏览器 localStorage）。
-2. **数据统计卡片**：用户总数、近 7 天新增、7 天活跃用户、已同步用户、书签总数、同步数据量、已禁用用户、平均播放语速、主题偏好分布。
-3. **用户列表**：按邮箱 / 昵称 / 用户 ID 搜索；显示状态（正常 / 已禁用）、是否已同步、注册时间、最近同步时间。
-4. **用户详情**：点击任意用户查看邮箱验证状态、活跃会话数、同步概况（书籍进度 / 书签 / 历史数量）、偏好信息（主题、字体、字号、语速、音调等 `prefs`）与完整同步 JSON。
-5. **禁用 / 恢复账号**：禁用后该用户所有登录会话立即失效，后续验证码发送、验证码登录、鉴权接口均返回 403「账号已被禁用，请联系管理员」；恢复后可正常登录。
-6. **删除用户**：永久删除该用户账号、全部会话、云同步数据与验证码记录，不可恢复；如该用户有违法/侵权内容投诉，请先保存必要证据。
+2. **概览 / 统计卡片**：用户总数、近 7 天新增、活跃会话、已同步用户、PRO 用户数、已支付订单数与收入（含近 7 天）、待支付订单、设备数、兑换码数量与已使用次数、已填写画像人数、7 天内到期用户数、今日注册 / 验证码用量与上限、主题偏好分布等。
+3. **用户列表**：按邮箱 / 昵称 / 用户 ID 搜索；显示 PRO 状态与到期时间、是否已同步、是否填写画像、注册时间等。
+4. **用户详情**：
+   - 账号资料与状态、PRO 生效状态 / 到期时间 / 方案 / 来源；
+   - **订单记录**（订单号、方案、金额、状态、微信交易号、创建 / 支付时间）；
+   - **PRO 发放记录**（`pro_grants`：对应订单或管理员补发 / 兑换码，天数与备注）；
+   - **内容偏好画像**（类型、主题、情绪、常听时段、职业、声线偏好、反馈与两个开关）；
+   - 登录设备（设备名、平台、最近活跃时间、是否当前设备）；同步概况 / 偏好 `prefs` 与完整同步 JSON。
+5. **补发 / 撤销 PRO**：用户详情内可直接输入天数补发（从 `max(now, 当前到期)` 顺延并写发放记录）或一键撤销（`pro_until` 置为当前时间，立即失效）。
+6. **禁用 / 恢复账号**：禁用后该用户所有登录会话立即失效，后续验证码发送、验证码登录、鉴权接口均返回 403「账号已被禁用，请联系管理员」；恢复后可正常登录。
+7. **移除设备**：在用户详情或设备列表移除某台设备，会吊销该设备会话并释放一个设备名额；当前设备被移除后需重新验证码登录。
+8. **订单页**：按状态（pending / paid / closed）与订单号 / 用户 ID / 邮箱查看所有订单及收入汇总。
+9. **兑换码页**：生成 16 位分组兑换码（指定天数、数量、每码最大使用次数、备注），明文只在创建成功后显示一次，服务端仅保存哈希；可停用 / 启用 / 删除。
+10. **删除用户**：永久删除该用户账号、全部会话、设备、订单 / 权益记录、兑换记录、云同步数据与验证码记录，不可恢复；如该用户有违法/侵权内容投诉，请先保存必要证据。
 
-管理 API（均需请求头 `X-Admin-Token: <NOMI_ADMIN_TOKEN>`，或 `Authorization: Bearer <token>`）：
+管理 API（均需请求头 `X-Admin-Token: <NOMI_ADMIN_TOKEN>`，或 `Authorization: Bearer <token>`；每次请求均计入限流，令牌错误 10 次 / 10 分钟封禁）：
 
 | 方法与路径 | 作用 |
 | --- | --- |
 | `GET /api/v1/admin/stats` | 运营统计 |
 | `GET /api/v1/admin/users?q=&limit=50&offset=0` | 用户列表 / 搜索 |
-| `GET /api/v1/admin/users/<id>` | 用户详情 + 偏好 + 同步数据 |
+| `GET /api/v1/admin/users/<id>` | 用户详情 + 订单 + PRO 发放记录 + 画像 + 设备 + 同步数据 |
 | `POST /api/v1/admin/users/<id>/disable` | body `{"disabled":true/false}` 禁用 / 恢复 |
-| `DELETE /api/v1/admin/users/<id>` | 删除用户及云端数据 |
+| `POST /api/v1/admin/users/<id>/pro` | body `{"action":"grant","days":30,"note":"活动赠送"}` 或 `{"action":"revoke"}` |
+| `DELETE /api/v1/admin/users/<id>/devices/<deviceId>` | 移除该用户某台设备并吊销其会话 |
+| `DELETE /api/v1/admin/users/<id>` | 删除用户及全部云端数据 |
+| `GET /api/v1/admin/orders?status=&q=&limit=50&offset=0` | 订单列表 / 搜索 |
+| `GET /api/v1/admin/redeem-codes` | 兑换码列表（脱敏，不含明文） |
+| `POST /api/v1/admin/redeem-codes` | body `{"days":30,"count":1,"maxUses":1,"note":"活动"}` 生成兑换码（明文仅返回一次） |
+| `POST /api/v1/admin/redeem-codes/<id>/disable` | body `{"disabled":true/false}` 停用 / 启用 |
+| `DELETE /api/v1/admin/redeem-codes/<id>` | 删除兑换码 |
 
 ---
 
 ## 6. 客户端登录与云同步验证
 
-1. 安装 v1.0.0 APK，在登录页或「我的 → 账号」点击「邮箱验证码登录 / 注册」。
-2. 账号服务地址填写 `https://你的域名`，输入邮箱 → 点「发送邮箱验证码」→ 查收 6 位验证码 → 输入验证码（可选昵称）→「验证码登录 / 注册」。
-3. 首次验证的邮箱自动注册并登录；再次登录同一邮箱直接登录。
-4. 登录后到「我的 → 同步与备份」开启「账号云同步」（需要 NOMI PRO 权益，可在「NOMI PRO」中赞助或输入兑换码），同步后后台 `/admin` 即可看到该用户的同步概况与偏好信息。
+1. 安装 v1.0.0 APK，在登录页或「我的 → 账号」点击「邮箱验证码登录 / 注册」；App 已固定官方地址 `https://nomi-reader.duckdns.org`，无需填写。
+2. 输入邮箱 → 点「发送邮箱验证码」→ 查收 6 位验证码 → 输入验证码（可选昵称）→「验证码登录 / 注册」。
+3. 首次验证的邮箱自动注册并登录；再次登录同一邮箱直接登录。同一账号最多同时登录 3 台设备（`NOMI_MAX_DEVICES`），超限需在「账号管理 → 登录设备」移除旧设备。
+4. 模拟支付验证（开发环境服务端需 `NOMI_DEV_MODE=1` + `NOMI_PAY_MOCK=1`）：在「我的 → NOMI PRO」选择 ¥6.6/月 或 ¥60/年，客户端会调用 mock 支付并走服务端同一入账函数，刷新后 PRO 卡应显示剩余天数与到期时间；真实微信支付验证需配置 `NOMI_WECHAT_*` 后走系统浏览器付款。
+5. 开启 PRO 后到「我的 → 同步与备份」选择「账号云同步」，同步后后台 `/admin` 即可看到该用户的同步概况与偏好信息。
+6. 「账号管理 → 内容偏好」可填写画像标签与两个开关，保存后在后台用户详情可见；「登录设备」可查看并移除其他设备。
 
 ---
 
@@ -140,7 +161,7 @@ nomi.example.com {
 ### 8.3 源站与应用层加固（已内置）
 - **应用层限流（`NOMI_RATE_LIMIT=1`，生产默认开启，dev 模式自动关闭）**：
   - 发送验证码：每 IP 6 次/分钟、30 次/小时（另有同邮箱同用途 60 秒冷却与 5 次错误上限）；
-  - 验证码登录：每 IP 40 次/10 分钟；密码登录 30 次/10 分钟；注册 20 次/10 分钟；
+  - 验证码登录：每 IP 40 次/10 分钟（密码登录已移除）；
   - 管理后台：每 IP 180 次/分钟，管理员令牌错误 10 次/10 分钟即暂时封禁并返回 429。
 - **Nginx 限速**（见 `server/deploy/nginx-nomi.conf`）：`limit_req` 对 `/api/v1/auth/` 30 次/分钟、`/admin` 20 次/分钟、普通接口 10 次/秒；`limit_conn` 每 IP 并发 20；请求体上限 3MB；隐藏文件 / `.db` / `.sqlite` / `.env` / `.bak` 拒绝访问。
 - **安全响应头**：HSTS、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`，管理后台带严格 CSP。
@@ -149,7 +170,8 @@ nomi.example.com {
 - **系统层**：Ubuntu/Debian 开启 `unattended-upgrades` 自动安全更新；安装 `fail2ban` 监控 SSH / Nginx 429/401 日志；禁止 root 密码 SSH 登录；Docker 容器以非 root 用户运行（Dockerfile 已配置 uid 10001）。
 - **数据与备份**：每天用 `sqlite3 /var/lib/nomi/nomi.db ".backup '/var/backups/nomi-$(date +%F).db'"` 备份并复制到异地（如 Cloudflare R2 / Backblaze B2 免费额度或本地）；定期检查磁盘与日志。
 - **SMTP 保护**：使用独立发件账号 / 应用专用密码，控制发信频率，避免账号被盗用群发；SMTP 凭据只放在服务端环境变量中。
-- **客户端侧**：登录 / 注册仅走邮箱验证码，客户端不保存密码；管理员令牌只保存在管理后台浏览器 localStorage，建议在可信设备使用并及时退出。
+- **客户端侧**：登录 / 注册仅走邮箱验证码，客户端不保存密码；PRO 状态只读服务端下发的 `proActive / proUntil`，本地无法伪造；管理员令牌只保存在管理后台浏览器 localStorage，建议在可信设备使用并及时退出。
+- **支付密钥安全**：`NOMI_WECHAT_API_V3_KEY` 与商户私钥只放在服务器 `.env` / `/opt/nomi-secrets`（权限 600），不要提交 Git 或发到聊天工具；`/secrets` 以只读方式挂载进容器。
 
 ### 8.4 快速上线命令（Docker Compose）
 ```bash
@@ -210,3 +232,47 @@ NOMI_DAILY_CODE_LIMIT=100     # 每天最多发送 100 封验证码（约为 Bre
 - 响应头：`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`；
 - 应用层每 IP 限流 120 次/分钟；Nginx 配置见 `server/deploy/nginx-nomi.conf`（HTTPS + 认证/后台/普通接口分层限流 + 隐藏文件拦截）；
 - 页面内容只需修改 `server/nomi_server.py` 中的 `LANDING_HTML`，改完重新构建并重启容器。
+
+---
+
+## 11. 微信支付配置与验证（NOMI PRO）
+
+### 11.1 商户侧准备
+1. 注册微信支付商户号（企业 / 个体工商户），获取 **商户号 mchid**；在微信开放平台 / 公众号获取 **AppID**（与商户号绑定）。
+2. 商户平台 → 产品中心：开通 **H5 支付**（默认）或 **Native 支付**；H5 支付需在「开发配置 → H5 支付域名」添加 `nomi-reader.duckdns.org`。
+3. 商户平台 → 账户中心 → API 安全：设置 **APIv3 密钥**（32 位）；申请 **商户 API 证书**，保存 `apiclient_key.pem` 与证书序列号。
+4. 获取 **微信支付平台证书**（或微信支付公钥证书）PEM；记录其序列号（留空时服务端从证书读取）。证书会轮换，过期前请更新并重启。
+
+### 11.2 服务端配置
+```env
+NOMI_WECHAT_MCHID=商户号
+NOMI_WECHAT_APPID=wx...
+NOMI_WECHAT_API_V3_KEY=32位APIv3密钥
+NOMI_WECHAT_MERCHANT_SERIAL=商户证书序列号
+NOMI_WECHAT_PRIVATE_KEY_PATH=/secrets/apiclient_key.pem
+NOMI_WECHAT_PLATFORM_CERT_PATH=/secrets/wechatpay_platform.pem
+NOMI_WECHAT_PLATFORM_SERIAL=
+NOMI_WECHAT_NOTIFY_URL=https://nomi-reader.duckdns.org/api/v1/pay/wechat/notify
+NOMI_WECHAT_PAY_MODE=h5
+NOMI_PAY_MOCK=0
+```
+- `server/docker-compose.yml` 挂载 `/opt/nomi-secrets:/secrets:ro`；宿主机 `chmod 600` 密钥文件，`docker compose up -d --build` 后 `GET https://nomi-reader.duckdns.org/api/v1/health` 应含 `"wechatPay": true, "payConfigured": true`。
+- 微信商户平台 → 开发配置 → 支付回调 / 通知地址填写与 `NOMI_WECHAT_NOTIFY_URL` 一致的 URL（公网 HTTPS、无查询参数）。
+- `NOMI_WECHAT_PAY_MODE=native` 时客户端打开 `/pay/{orderId}` 会看到二维码页，需要 `segno`（已写入 `requirements.txt`，Docker 构建时自动安装）。
+
+### 11.3 验证闭环
+1. 手机 App 用测试账号登录（同一账号最多 3 台设备）。
+2. 「我的 → NOMI PRO」点 ¥6.6/月 或 ¥60/年，App 创建订单后打开系统浏览器到 `https://nomi-reader.duckdns.org/pay/<orderId>`，完成微信支付。
+3. 微信回调到达 `/api/v1/pay/wechat/notify` 后服务端验签、解密、校验金额并顺延 `pro_until`；即使回调延迟，App 轮询 `GET /api/v1/pay/orders/<orderId>` 时服务端也会主动查单补偿。
+4. 支付成功后 App 提示到账，PRO 卡显示剩余天数与到期日；后台 `/admin` 用户详情可见订单、PRO 到期时间与 `pro_grants` 记录。
+5. 未收到回调时先看 `docker compose logs nomi-server` 中的验签失败 / 金额不符日志，再核对平台证书、APIv3 密钥、回调地址与商户平台配置。
+
+### 11.4 兑换码与人工补发
+- 后台「兑换码」页生成 16 位分组码（如 `ABCD-EFGH-IJKL-MNOP`），明文只显示一次，请立即复制发放；用户在同名入口（「NOMI PRO → 我有会员兑换码」）兑换。
+- 用户反馈已付款但未到账：先查后台订单状态与微信交易号；确认已收款后可在用户详情按天数补发 PRO 或撤销。
+- 退款 / 争议：在微信支付商户平台处理退款后，在后台用户详情撤销对应 PRO 天数（当前版本不自动回滚，需人工核对）。
+
+### 11.5 常见问题
+- **H5 支付报错**：确认在手机浏览器打开、H5 域名已配置、AppID 与商户号已绑定；`NOMI_WECHAT_PAY_MODE=native` 不依赖 H5 域名但需要扫码。
+- **回调验签失败**：平台证书不正确或已轮换、`Wechatpay-Serial` 与配置不一致；更新证书并重启容器。
+- **开发环境测试**：`NOMI_DEV_MODE=1` + `NOMI_PAY_MOCK=1` 时订单返回 `mock: true`，App 自动调用 `/api/v1/pay/mock/<orderId>`，不打开浏览器；生产严禁开启。

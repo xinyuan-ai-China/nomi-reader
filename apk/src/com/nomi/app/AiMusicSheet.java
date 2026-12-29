@@ -99,7 +99,7 @@ public final class AiMusicSheet {
         olp.leftMargin = dp(a, 11);
         ocol.setLayoutParams(olp);
         ocol.addView(Ui.tv(a, "其他 AI 音乐功能", 14, Ui.TEXT, true));
-        TextView osub = Ui.tv(a, "AI 创作歌曲 · AI 哄睡音乐", 11, Ui.TEXT3, false);
+        TextView osub = Ui.tv(a, "AI 创作歌曲 · AI 哄睡音乐 · PRO", 11, Ui.TEXT3, false);
         osub.setPadding(0, dp(a, 2), 0, 0);
         ocol.addView(osub);
         other.addView(ocol);
@@ -107,6 +107,10 @@ public final class AiMusicSheet {
         other.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (!MeTab.isProActive(a)) {
+                    MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+                    return;
+                }
                 showOther(a);
             }
         });
@@ -150,6 +154,10 @@ public final class AiMusicSheet {
         if (a == null || a.isFinishing()) {
             return;
         }
+        if (!MeTab.isProActive(a)) {
+            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            return;
+        }
         LinearLayout box = Ui.col(a);
         LinearLayout g = Ui.listGroup(a);
         g.addView(Ui.listRow(a, "♪", "AI 创作歌曲", "写一段心情或主题，生成一首原创歌曲", "创作", false, new View.OnClickListener() {
@@ -174,6 +182,13 @@ public final class AiMusicSheet {
     }
 
     private static void openAiMusic(Activity a, String purpose) {
+        if (a == null || a.isFinishing()) {
+            return;
+        }
+        if (!MeTab.isProActive(a)) {
+            MeTab.showProLockDialog(a, "AI 创作歌曲 / AI 哄睡音乐", "AI 写歌和哄睡音乐要调用生成模型，每个月光模型费用就是实打实的支出，所以放进了 NOMI PRO。");
+            return;
+        }
         PlaybackSheets.dismissTracked();
         try {
             Intent i = new Intent(a, AiMusicActivity.class);

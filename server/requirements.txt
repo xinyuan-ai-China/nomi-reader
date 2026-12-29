@@ -1,0 +1,5 @@
+# Used only when WeChat Pay is configured (NOMI_WECHAT_*); the account/sync core still
+# runs on the Python standard library alone.
+cryptography==43.0.3
+# Optional: only needed to render the Native-payment QR page at /pay/{orderId}.
+segno==1.6.1

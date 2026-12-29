@@ -2,7 +2,9 @@ package com.nomi.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -15,17 +17,20 @@ import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
  * Server-backed account store for 诺眠.
  *
- * <p>Accounts live on a user-configured account service (self-hosted 诺眠 account server, see
- * docs/account-sync-api.md). This class only persists the server address, the current session token
- * and a cached copy of the current user object in SharedPreferences ({@code nomi_account});
- * passwords are never stored locally. Legacy local-only accounts / password hashes from older
- * versions are ignored and purged; they can no longer be used to log in.
+ * <p>Accounts live on the fixed official 诺眠 account service ({@link #DEFAULT_SERVER_URL}).
+ * This class only persists the current session token, a cached copy of the current user object
+ * and a random per-install device id in SharedPreferences ({@code nomi_account}). Passwords are
+ * never stored locally and no longer exist: login / registration happens exclusively through
+ * email verification codes. Legacy local-only accounts are ignored and purged.
  *
  * <p>All network methods here are blocking and must be called off the main thread. They throw
  * {@link ApiException} with a user-presentable Chinese message. Storage-only helpers
@@ -37,6 +42,7 @@ public final class AccountStore {
     private static final String KEY_SERVER = "server_url";
     private static final String KEY_TOKEN = "session_token";
     private static final String KEY_USER = "user";
+    private static final String KEY_DEVICE_ID = "device_id";
     // Legacy local-only keys from older versions; never used as credentials again.
     private static final String LEGACY_ACCOUNTS = "accounts";
     private static final String LEGACY_CURRENT = "current_uid";
@@ -47,12 +53,9 @@ public final class AccountStore {
     private static final int MAX_RESPONSE_BYTES = 512 * 1024;
 
     /** Verification-code purposes accepted by POST /api/v1/auth/email-code. */
-    public static final String PURPOSE_REGISTER = "register";
-    public static final String PURPOSE_RESET = "reset";
+    public static final String PURPOSE_LOGIN = "login";
     public static final String PURPOSE_CHANGE_EMAIL = "change_email";
     public static final String PURPOSE_DELETE = "delete";
-    /** Passwordless email-code login / auto-register. */
-    public static final String PURPOSE_LOGIN = "login";
 
     /**
      * Official Nomi account + cloud sync service. The client is locked to this server so users never
@@ -63,7 +66,7 @@ public final class AccountStore {
     /** Unified message shown whenever the server rejects the cached session (HTTP 401). */
     public static final String MSG_SESSION_EXPIRED = "登录已失效，请重新登录";
 
-    private static final String MSG_NETWORK = "无法连接账号服务器，请检查服务地址和网络";
+    private static final String MSG_NETWORK = "无法连接账号服务器，请检查网络后重试";
     private static final String MSG_TIMEOUT = "连接账号服务器超时，请检查网络后重试";
     private static final String MSG_BAD_URL = "账号服务地址格式不正确，请检查后重试";
     private static final String MSG_BAD_RESPONSE = "账号服务器返回了无法识别的内容，请稍后重试";
@@ -82,6 +85,11 @@ public final class AccountStore {
         public long createdAt = 0L;
         public boolean emailVerified = false;
         public long updatedAt = 0L;
+        /** NOMI PRO is server-authoritative: active only while proActive && proUntil > now. */
+        public boolean proActive = false;
+        public long proUntil = 0L;
+        public String proPlan = "";
+        public String proSource = "";
     }
 
     /** Result of sending an email verification code. */
@@ -89,6 +97,33 @@ public final class AccountStore {
         public int expiresIn = 600;
         /** Only present when the server runs in development mode without SMTP; empty otherwise. */
         public String devCode = "";
+    }
+
+    /** A NOMI PRO payment order created on the server. */
+    public static class Order {
+        public String orderId = "";
+        public String plan = "";
+        public int amountFen = 0;
+        public int days = 0;
+        public String status = "";
+        public String payUrl = "";
+        public boolean mock = false;
+        public long expiresAt = 0L;
+        public long paidAt = 0L;
+        public boolean proActive = false;
+        public long proUntil = 0L;
+        public String proPlan = "";
+    }
+
+    /** A signed-in device recorded by the server. */
+    public static class Device {
+        public String deviceId = "";
+        public String name = "";
+        public String platform = "";
+        public long firstSeen = 0L;
+        public long lastSeen = 0L;
+        public boolean current = false;
+        public boolean active = false;
     }
 
     /** Checked failure with a Chinese message that can be shown to the user directly. */
@@ -136,7 +171,31 @@ public final class AccountStore {
         p.emailVerified = o != null && o.optBoolean("emailVerified", false);
         p.createdAt = o == null ? 0L : o.optLong("createdAt", 0L);
         p.updatedAt = o == null ? 0L : o.optLong("updatedAt", 0L);
+        p.proUntil = o == null ? 0L : o.optLong("proUntil", 0L);
+        p.proActive = o != null && o.optBoolean("proActive", false);
+        p.proPlan = str(o, "proPlan");
+        p.proSource = str(o, "proSource");
         return p;
+    }
+
+    private static Order toOrder(JSONObject o) throws ApiException {
+        if (o == null) {
+            throw new ApiException(200, "bad_response", "账号服务器返回的数据不完整，请检查服务端版本");
+        }
+        Order out = new Order();
+        out.orderId = str(o, "orderId");
+        out.plan = str(o, "plan");
+        out.amountFen = o.optInt("amountFen", 0);
+        out.days = o.optInt("days", 0);
+        out.status = str(o, "status");
+        out.payUrl = str(o, "payUrl");
+        out.mock = o.optBoolean("mock", false);
+        out.expiresAt = o.optLong("expiresAt", 0L);
+        out.paidAt = o.optLong("paidAt", 0L);
+        out.proActive = o.optBoolean("proActive", false);
+        out.proUntil = o.optLong("proUntil", 0L);
+        out.proPlan = str(o, "proPlan");
+        return out;
     }
 
     private static void purgeLegacy(SharedPreferences p) {
@@ -182,7 +241,7 @@ public final class AccountStore {
 
     /**
      * Validates and normalizes an account server URL: trims whitespace, removes trailing slashes and
-     * requires an http:// or https:// scheme with a host. http:// is allowed for local/LAN servers.
+     * requires an http:// or https:// scheme with a host.
      *
      * @throws IllegalArgumentException with a Chinese message when the address is not usable
      */
@@ -237,6 +296,29 @@ public final class AccountStore {
         return sessionToken(c).length() > 0;
     }
 
+    /** Stable random id for this install, used for the per-account device limit. */
+    public static synchronized String deviceId(Context c) {
+        SharedPreferences p = sp(c);
+        String id = p.getString(KEY_DEVICE_ID, "");
+        if (id == null || id.length() == 0) {
+            id = "a" + UUID.randomUUID().toString().replace("-", "").substring(0, 23);
+            p.edit().putString(KEY_DEVICE_ID, id).apply();
+        }
+        return id;
+    }
+
+    /** Human-friendly device name; kept ASCII so it is always a valid HTTP header value. */
+    private static String deviceName() {
+        String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+        String name = "Android " + model;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.length() && sb.length() < 60; i++) {
+            char ch = name.charAt(i);
+            sb.append(ch >= 0x20 && ch < 0x7f ? ch : '_');
+        }
+        return sb.toString().trim();
+    }
+
     /** Clears the cached session (token + user) but keeps the configured server URL. */
     public static synchronized void invalidateSession(Context c) {
         sp(c).edit().remove(KEY_TOKEN).remove(KEY_USER).apply();
@@ -279,12 +361,6 @@ public final class AccountStore {
         }
     }
 
-    private static void validatePassword(String password) throws ApiException {
-        if (password == null || password.length() < 6) {
-            throw new ApiException(0, "invalid_password", "密码至少需要 6 位");
-        }
-    }
-
     private static void validateNickname(String nickname) throws ApiException {
         String nick = nickname == null ? "" : nickname.trim();
         if (nick.length() == 0) {
@@ -305,12 +381,11 @@ public final class AccountStore {
 
     // ------------------------------------------------------------------ account API (blocking)
 
-    /** Sends a 6-digit email verification code for the given purpose. Blocking. */
+    /** Sends a 6-digit email verification code for login / change_email / delete. Blocking. */
     public static CodeResult sendEmailCode(Context c, String email, String purpose) throws ApiException {
         String mail = normEmail(email);
-        if (!PURPOSE_REGISTER.equals(purpose) && !PURPOSE_RESET.equals(purpose)
-                && !PURPOSE_LOGIN.equals(purpose)
-                && !PURPOSE_CHANGE_EMAIL.equals(purpose) && !PURPOSE_DELETE.equals(purpose)) {
+        if (!PURPOSE_LOGIN.equals(purpose) && !PURPOSE_CHANGE_EMAIL.equals(purpose)
+                && !PURPOSE_DELETE.equals(purpose)) {
             throw new ApiException(0, "invalid_purpose", "不支持的验证码用途");
         }
         validateEmail(mail);
@@ -325,27 +400,8 @@ public final class AccountStore {
         return out;
     }
 
-    /** Registers a new account (email + code + password + nickname) and stores the returned session. Blocking. */
-    public static Profile register(Context c, String nickname, String email, String code, String password) throws ApiException {
-        String nick = nickname == null ? "" : nickname.trim();
-        String mail = normEmail(email);
-        String cd = code == null ? "" : code.trim();
-        String pw = password == null ? "" : password;
-        validateNickname(nick);
-        validateEmail(mail);
-        validateCode(cd);
-        validatePassword(pw);
-        JSONObject body = new JSONObject();
-        put(body, "nickname", nick);
-        put(body, "email", mail);
-        put(body, "code", cd);
-        put(body, "password", pw);
-        JSONObject r = apiRequest(c, "POST", "/auth/register", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
-        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
-    }
-
     /**
-     * Passwordless login / register: verify the 6-digit email code sent with PURPOSE_LOGIN.
+     * Email-code login / auto-register: verify the 6-digit code sent with PURPOSE_LOGIN.
      * Existing email logs in; a new email is registered automatically (optional nickname) and logged in.
      * Blocking.
      */
@@ -365,21 +421,6 @@ public final class AccountStore {
             put(body, "nickname", nick);
         }
         JSONObject r = apiRequest(c, "POST", "/auth/login-code", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
-        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
-    }
-
-    /** Logs in with email + password and stores the returned session. Blocking. */
-    public static Profile login(Context c, String email, String password) throws ApiException {
-        String mail = normEmail(email);
-        String pw = password == null ? "" : password;
-        validateEmail(mail);
-        if (pw.length() == 0) {
-            throw new ApiException(0, "invalid_password", "请输入密码");
-        }
-        JSONObject body = new JSONObject();
-        put(body, "email", mail);
-        put(body, "password", pw);
-        JSONObject r = apiRequest(c, "POST", "/auth/login", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         return saveSession(c, str(r, "token"), r.optJSONObject("user"));
     }
 
@@ -428,20 +469,6 @@ public final class AccountStore {
         return saveUser(c, r.optJSONObject("user"));
     }
 
-    /** Changes the password (POST /account/password). The current session stays valid. Blocking. */
-    public static void changePassword(Context c, String currentPassword, String newPassword) throws ApiException {
-        String cur = currentPassword == null ? "" : currentPassword;
-        String nw = newPassword == null ? "" : newPassword;
-        if (cur.length() == 0) {
-            throw new ApiException(0, "invalid_password", "请输入当前密码");
-        }
-        validatePassword(nw);
-        JSONObject body = new JSONObject();
-        put(body, "currentPassword", cur);
-        put(body, "newPassword", nw);
-        apiRequest(c, "POST", "/account/password", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
-    }
-
     /** Changes the account email after verifying a code sent to the new address (POST /account/email). Blocking. */
     public static Profile changeEmail(Context c, String newEmail, String code) throws ApiException {
         String mail = normEmail(newEmail);
@@ -455,39 +482,124 @@ public final class AccountStore {
         return saveUser(c, r.optJSONObject("user"));
     }
 
-    /** Resets a forgotten password with an email code (POST /auth/password/reset). Clears local session. Blocking. */
-    public static void resetPassword(Context c, String email, String code, String newPassword) throws ApiException {
-        String mail = normEmail(email);
-        String cd = code == null ? "" : code.trim();
-        String pw = newPassword == null ? "" : newPassword;
-        validateEmail(mail);
-        validateCode(cd);
-        validatePassword(pw);
-        JSONObject body = new JSONObject();
-        put(body, "email", mail);
-        put(body, "code", cd);
-        put(body, "newPassword", pw);
-        apiRequest(c, "POST", "/auth/password/reset", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
-        // The server revokes every session of this user after a reset.
-        invalidateSession(c);
-    }
-
     /**
-     * Permanently deletes the cloud account, all sessions and cloud sync data (DELETE /account).
-     * Clears the local session on success. Blocking.
+     * Permanently deletes the cloud account, all sessions, devices, orders and cloud sync data
+     * (DELETE /account) after verifying the email code. Clears the local session on success. Blocking.
      */
-    public static void deleteAccount(Context c, String password, String code) throws ApiException {
-        String pw = password == null ? "" : password;
+    public static void deleteAccount(Context c, String code) throws ApiException {
         String cd = code == null ? "" : code.trim();
-        if (pw.length() == 0) {
-            throw new ApiException(0, "invalid_password", "请输入当前密码");
-        }
         validateCode(cd);
         JSONObject body = new JSONObject();
-        put(body, "password", pw);
         put(body, "code", cd);
         apiRequest(c, "DELETE", "/account", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         invalidateSession(c);
+    }
+
+    // ------------------------------------------------------------------ devices
+
+    /** Lists devices signed in to the current account (GET /account/devices). Blocking. */
+    public static List<Device> listDevices(Context c) throws ApiException {
+        JSONObject r = apiRequest(c, "GET", "/account/devices", null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        List<Device> out = new ArrayList<>();
+        JSONArray arr = r.optJSONArray("devices");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                Device d = new Device();
+                d.deviceId = str(o, "deviceId");
+                d.name = str(o, "name");
+                d.platform = str(o, "platform");
+                d.firstSeen = o.optLong("firstSeen", 0L);
+                d.lastSeen = o.optLong("lastSeen", 0L);
+                d.current = o.optBoolean("current", false);
+                d.active = o.optBoolean("active", false);
+                out.add(d);
+            }
+        }
+        return out;
+    }
+
+    /** Removes another device from the account (DELETE /account/devices). Blocking. */
+    public static void removeDevice(Context c, String deviceId) throws ApiException {
+        String id = deviceId == null ? "" : deviceId.trim();
+        if (id.length() == 0) {
+            throw new ApiException(0, "invalid_device", "缺少设备 ID");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "deviceId", id);
+        apiRequest(c, "DELETE", "/account/devices", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    // ------------------------------------------------------------------ preference portrait
+
+    /** Loads the saved preference portrait (GET /account/portrait). Blocking. */
+    public static JSONObject getPortrait(Context c) throws ApiException {
+        JSONObject r = apiRequest(c, "GET", "/account/portrait", null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        JSONObject p = r.optJSONObject("portrait");
+        return p == null ? new JSONObject() : p;
+    }
+
+    /** Saves the preference portrait (POST /account/portrait). Only tags / opt-in flags. Blocking. */
+    public static JSONObject savePortrait(Context c, JSONObject portrait) throws ApiException {
+        if (portrait == null) {
+            throw new ApiException(0, "invalid_portrait", "内容偏好数据格式不正确");
+        }
+        JSONObject r = apiRequest(c, "POST", "/account/portrait", portrait, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        JSONObject p = r.optJSONObject("portrait");
+        return p == null ? new JSONObject() : p;
+    }
+
+    // ------------------------------------------------------------------ NOMI PRO / payment
+
+    /** Creates a WeChat Pay order for the given plan ("month" or "year"). Blocking. */
+    public static Order createOrder(Context c, String plan) throws ApiException {
+        String pid = plan == null ? "" : plan.trim();
+        if (!"month".equals(pid) && !"year".equals(pid)) {
+            throw new ApiException(0, "invalid_plan", "请选择有效的会员方案");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "plan", pid);
+        JSONObject r = apiRequest(c, "POST", "/pay/orders", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toOrder(r.optJSONObject("order"));
+    }
+
+    /** Polls one order (GET /pay/orders/{id}); the server also queries WeChat when still pending. Blocking. */
+    public static Order getOrder(Context c, String orderId) throws ApiException {
+        String id = orderId == null ? "" : orderId.trim();
+        if (id.length() == 0) {
+            throw new ApiException(0, "invalid_order", "缺少订单号");
+        }
+        JSONObject r = apiRequest(c, "GET", "/pay/orders/" + id, null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toOrder(r.optJSONObject("order"));
+    }
+
+    /** Development-only mock payment (POST /pay/mock/{id}); requires server NOMI_PAY_MOCK=1 + dev mode. Blocking. */
+    public static Order mockPay(Context c, String orderId) throws ApiException {
+        String id = orderId == null ? "" : orderId.trim();
+        if (id.length() == 0) {
+            throw new ApiException(0, "invalid_order", "缺少订单号");
+        }
+        JSONObject r = apiRequest(c, "POST", "/pay/mock/" + id, null, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        return toOrder(r.optJSONObject("order"));
+    }
+
+    /** Redeems a NOMI PRO code (POST /pay/redeem) and returns the refreshed profile. Blocking. */
+    public static Profile redeem(Context c, String code) throws ApiException {
+        String cd = code == null ? "" : code.trim();
+        if (cd.length() < 4) {
+            throw new ApiException(0, "invalid_code", "请输入会员兑换码");
+        }
+        JSONObject body = new JSONObject();
+        put(body, "code", cd);
+        JSONObject r = apiRequest(c, "POST", "/pay/redeem", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        JSONObject user = r.optJSONObject("user");
+        if (user != null) {
+            return saveUser(c, user);
+        }
+        return refresh(c);
     }
 
     // ------------------------------------------------------------------ HTTP plumbing
@@ -495,7 +607,8 @@ public final class AccountStore {
     /**
      * Performs one JSON request against {@code {server}/api/v1 + path}. Handles UTF-8 bodies,
      * non-2xx JSON errors ({@code error} / {@code code}), 401 session invalidation for authenticated
-     * calls and maps transport failures to friendly Chinese messages.
+     * calls and maps transport failures to friendly Chinese messages. Every request carries the
+     * device id / name headers so the server can enforce the per-account device limit.
      */
     private static JSONObject apiRequest(Context c, String method, String path, JSONObject body, boolean auth,
                                          boolean clearOn401, int connectTimeout, int readTimeout) throws ApiException {
@@ -536,17 +649,19 @@ public final class AccountStore {
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Accept-Charset", "UTF-8");
+            conn.setRequestProperty("X-Device-Id", deviceId(c));
+            conn.setRequestProperty("X-Device-Name", deviceName());
+            conn.setRequestProperty("X-Device-Platform", "android");
+            conn.setRequestProperty("X-Client-Version", BuildInfo.VERSION);
             if (auth) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
             }
             if (payload != null) {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                // Do NOT use setFixedLengthStreamingMode here: on a 401 response the JDK (and some
-                // Android HttpURLConnection implementations) cannot expose the error body in
-                // streaming mode (HttpRetryException / getErrorStream() == null), which would hide
-                // the server's "邮箱或密码不正确" message. Auth request bodies are tiny, so buffering
-                // the request is cheaper and more reliable.
+                // Do NOT use setFixedLengthStreamingMode here: on an error response some
+                // HttpURLConnection implementations cannot expose the error body in streaming
+                // mode, which would hide the server's Chinese error message.
                 OutputStream os = conn.getOutputStream();
                 try {
                     os.write(payload);
@@ -643,7 +758,7 @@ public final class AccountStore {
             case 500:
                 return "账号服务器出错了，请稍后重试";
             case 503:
-                return "邮件服务未配置或暂不可用，请联系服务管理员";
+                return "账号服务暂不可用，请稍后重试";
             default:
                 return code >= 500 ? "账号服务器出错了，请稍后重试" : "请求失败（HTTP " + code + "）";
         }

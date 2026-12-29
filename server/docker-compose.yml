@@ -12,6 +12,8 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - nomi_data:/data
+      # 微信支付证书（apiclient_key.pem / 平台证书 PEM）：放到宿主机 /opt/nomi-secrets 后取消下一行注释
+      # - /opt/nomi-secrets:/secrets:ro
 
 volumes:
   nomi_data:

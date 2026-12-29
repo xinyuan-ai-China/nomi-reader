@@ -192,6 +192,46 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         ticker.removeCallbacks(tickRunnable);
         ticker.post(tickRunnable);
         CrashLog.showPendingDialog(this);
+        refreshProfileIfStale();
+    }
+
+    private long lastProfileRefreshAt = 0L;
+
+    /**
+     * Refreshes the cached account profile at most once per minute when resuming, so a NOMI PRO
+     * purchase / redemption made on another device (or in the browser) is reflected promptly.
+     */
+    private void refreshProfileIfStale() {
+        if (!AccountStore.isLoggedIn(this)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastProfileRefreshAt < 60_000L) {
+            return;
+        }
+        lastProfileRefreshAt = now;
+        final boolean wasPro = MeTab.isProActive(this);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    AccountStore.refresh(MainActivity.this);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                final boolean nowPro = MeTab.isProActive(MainActivity.this);
+                if (wasPro != nowPro) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing()) {
+                                refreshMe();
+                            }
+                        }
+                    });
+                }
+            }
+        }, "nomi-profile-refresh").start();
     }
 
     @Override

@@ -1,9 +1,12 @@
-# Nomi account + cloud sync + admin console server (Python 3.12 stdlib only)
+# Nomi account + cloud sync + PRO payment + admin console server
+# Core runs on the Python 3.12 standard library; cryptography/segno are used by WeChat Pay.
 # Build from the repository root:
 #   docker build -f server/Dockerfile -t nomi-server .
 FROM python:3.12-slim
 
 WORKDIR /app
+COPY server/requirements.txt /app/server/requirements.txt
+RUN pip install --no-cache-dir -r /app/server/requirements.txt
 COPY server/ /app/server/
 
 ENV PYTHONUNBUFFERED=1 \
@@ -11,7 +14,7 @@ ENV PYTHONUNBUFFERED=1 \
     NOMI_PORT=8787 \
     NOMI_DB=/data/nomi.db
 
-RUN mkdir -p /data && useradd --system --uid 10001 --create-home nomi && chown -R nomi:nomi /data /app
+RUN mkdir -p /data /secrets && useradd --system --uid 10001 --create-home nomi && chown -R nomi:nomi /data /app /secrets
 USER nomi
 VOLUME ["/data"]
 EXPOSE 8787
