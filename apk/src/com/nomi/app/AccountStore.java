@@ -9,6 +9,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -43,6 +44,10 @@ public final class AccountStore {
     private static final String KEY_TOKEN = "session_token";
     private static final String KEY_USER = "user";
     private static final String KEY_DEVICE_ID = "device_id";
+    /** Last account that owned the local data (uid, or lower-case email). Survives 401 invalidation. */
+    private static final String KEY_OWNER = "last_owner";
+    /** True when the latest login wiped local data because a different account signed in. */
+    private static volatile boolean switchedAccount = false;
     // Legacy local-only keys from older versions; never used as credentials again.
     private static final String LEGACY_ACCOUNTS = "accounts";
     private static final String LEGACY_CURRENT = "current_uid";
@@ -460,12 +465,67 @@ public final class AccountStore {
             put(body, "nickname", nick);
         }
         JSONObject r = apiRequest(c, "POST", "/auth/login-code", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
-        return saveSession(c, str(r, "token"), r.optJSONObject("user"));
+        JSONObject user = r.optJSONObject("user");
+        // v1.1.0: 同一台设备切换到另一个账号时，先彻底清除前一个账号留在本机的全部个人数据，
+        // 防止新账号看到前号主的书架、进度、书签、评论/集锦、偏好、云盘与 AI 配置等信息。
+        String newOwner = ownerKeyOf(user);
+        String prevOwner = previousOwner(c);
+        if (prevOwner.length() > 0 && newOwner.length() > 0 && !prevOwner.equals(newOwner)) {
+            purgeLocalUserData(c);
+            switchedAccount = true;
+        }
+        Profile p = saveSession(c, str(r, "token"), user);
+        if (newOwner.length() > 0) {
+            try {
+                sp(c).edit().putString(KEY_OWNER, newOwner).commit();
+            } catch (Throwable ignored) {
+            }
+        }
+        return p;
+    }
+
+    /** Returns true once if the last login switched to another account and wiped local data. */
+    public static boolean consumeAccountSwitched() {
+        boolean v = switchedAccount;
+        switchedAccount = false;
+        return v;
+    }
+
+    private static String ownerKeyOf(JSONObject o) {
+        if (o == null) {
+            return "";
+        }
+        String uid = str(o, "id");
+        if (uid.length() == 0) {
+            uid = str(o, "uid");
+        }
+        if (uid.length() > 0) {
+            return "u:" + uid;
+        }
+        String mail = normEmail(str(o, "email"));
+        return mail.length() > 0 ? "e:" + mail : "";
+    }
+
+    private static String previousOwner(Context c) {
+        try {
+            String o = sp(c).getString(KEY_OWNER, "");
+            if (o != null && o.length() > 0) {
+                return o;
+            }
+            String raw = sp(c).getString(KEY_USER, "");
+            if (raw != null && raw.length() > 0) {
+                return ownerKeyOf(new JSONObject(raw));
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     /**
-     * Best-effort server-side token revocation followed by clearing the local session. Never throws
-     * and always clears local state, even when the server is unreachable.
+     * Best-effort server-side token revocation followed by wiping every piece of local user data
+     * (v1.1.0) so the next account signed in on this device can never see the previous owner's
+     * books, audio, playlists, progress, bookmarks, comments/collections, preferences, cloud-drive
+     * credentials or AI keys. Never throws and always clears local state, even when offline.
      */
     public static void logout(Context c) {
         try {
@@ -476,7 +536,137 @@ public final class AccountStore {
         } catch (Throwable ignored) {
             // Best effort only: local logout always succeeds.
         } finally {
+            try {
+                purgeLocalUserData(c);
+            } catch (Throwable ignored) {
+            }
             invalidateSession(c);
+        }
+    }
+
+    /**
+     * Wipes all user-owned local data: books/media/playlists/covers/downloads, community data,
+     * bookmarks/history, every SharedPreferences file (preferences, sync config, cloud-drive
+     * credentials, AI API key, account token/profile, favourites, ad prefs), caches and databases.
+     * Only the install-level random device id (and the extracted offline TTS data in filesDir/tts)
+     * are kept. Callers should restart the app process afterwards to drop in-memory caches.
+     */
+    public static void purgeLocalUserData(Context c) {
+        if (c == null) {
+            return;
+        }
+        Context app = c.getApplicationContext();
+        String device = "";
+        try {
+            device = sp(app).getString(KEY_DEVICE_ID, "");
+        } catch (Throwable ignored) {
+        }
+        // 1) Stop every playback layer / foreground service so the previous owner's media stops now.
+        try {
+            Ambience.stop();
+        } catch (Throwable ignored) {
+        }
+        try {
+            SleepTimer.cancel();
+        } catch (Throwable ignored) {
+        }
+        try {
+            app.stopService(new android.content.Intent(app, PlaybackService.class));
+        } catch (Throwable ignored) {
+        }
+        try {
+            app.stopService(new android.content.Intent(app, MusicService.class));
+        } catch (Throwable ignored) {
+        }
+        // 2) Clear every SharedPreferences store (in-memory cache + disk).
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        names.add("nomi");
+        names.add("nomi_ui");
+        names.add(NAME);
+        names.add("nomi_sync");
+        names.add("nomi_cloud");
+        names.add("nomi_bookmarks");
+        names.add("nomi_history");
+        names.add("nomi_ad");
+        try {
+            File spDir = new File(app.getApplicationInfo().dataDir, "shared_prefs");
+            File[] fs = spDir.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    String n = f.getName();
+                    if (n.endsWith(".xml")) {
+                        names.add(n.substring(0, n.length() - 4));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        for (String n : names) {
+            try {
+                app.getSharedPreferences(n, Context.MODE_PRIVATE).edit().clear().commit();
+            } catch (Throwable ignored) {
+            }
+        }
+        // Restore the install-level random device id (not user content).
+        if (device != null && device.length() > 0) {
+            try {
+                sp(app).edit().putString(KEY_DEVICE_ID, device).commit();
+            } catch (Throwable ignored) {
+            }
+        }
+        // 3) Delete all user files, caches and databases (keep filesDir/tts: extracted offline voice data).
+        deleteChildren(app.getFilesDir(), "tts");
+        deleteChildren(app.getCacheDir(), null);
+        try {
+            deleteChildren(app.getNoBackupFilesDir(), null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            deleteChildren(new File(app.getApplicationInfo().dataDir, "databases"), null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            deleteChildren(app.getExternalFilesDir(null), null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            deleteChildren(app.getExternalCacheDir(), null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void deleteChildren(File dir, String keepName) {
+        if (dir == null || !dir.isDirectory()) {
+            return;
+        }
+        File[] fs = dir.listFiles();
+        if (fs == null) {
+            return;
+        }
+        for (File f : fs) {
+            if (keepName != null && keepName.equals(f.getName())) {
+                continue;
+            }
+            deleteRecursive(f);
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) {
+            return;
+        }
+        if (f.isDirectory()) {
+            File[] fs = f.listFiles();
+            if (fs != null) {
+                for (File x : fs) {
+                    deleteRecursive(x);
+                }
+            }
+        }
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -531,6 +721,10 @@ public final class AccountStore {
         JSONObject body = new JSONObject();
         put(body, "code", cd);
         apiRequest(c, "DELETE", "/account", body, true, true, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        try {
+            purgeLocalUserData(c);
+        } catch (Throwable ignored) {
+        }
         invalidateSession(c);
     }
 

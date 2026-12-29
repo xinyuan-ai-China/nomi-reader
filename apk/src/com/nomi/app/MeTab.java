@@ -1292,11 +1292,38 @@ public final class MeTab {
         AuthUi.show(a, new AuthUi.Done() {
             @Override
             public void onLoggedIn(AccountStore.Profile prof) {
+                if (AccountStore.consumeAccountSwitched()) {
+                    restartAfterAccountWipe(a, "已切换到新账号，已清除前一个账号的本机数据");
+                    return;
+                }
                 if (host != null) {
                     host.refreshMe();
                 }
             }
         });
+    }
+
+    /**
+     * v1.1.0: after logout / account deletion / account switch the process is restarted so that every
+     * in-memory cache (community data, covers, discover results, playback state) belonging to the
+     * previous account is dropped as well. The persisted user data has already been wiped.
+     */
+    private static void restartAfterAccountWipe(final Activity a, String toastMsg) {
+        try {
+            Ui.toast(a, toastMsg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Intent i = new Intent(a, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            a.startActivity(i);
+            a.finishAffinity();
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.os.Process.killProcess(android.os.Process.myPid());
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void openAccountManage(Activity a, Host host) {
@@ -1711,6 +1738,10 @@ public final class MeTab {
                     AuthUi.show(a, new AuthUi.Done() {
                         @Override
                         public void onLoggedIn(AccountStore.Profile prof) {
+                            if (AccountStore.consumeAccountSwitched()) {
+                                restartAfterAccountWipe(a, "已切换到新账号，已清除前一个账号的本机数据");
+                                return;
+                            }
                             if (host != null) {
                                 host.refreshMe();
                             }
@@ -1757,8 +1788,9 @@ public final class MeTab {
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
         final boolean accountSync = "account".equals(SyncClient.config(a).type);
-        TextView msg = Ui.tv(a, "退出后本机书架、阅读进度、书签与设置仍保留在本机。"
-                + (accountSync ? "账号云同步将暂停，云端已同步的数据不会被删除，下次登录后可继续同步。" : "如需继续跨设备同步，请重新登录。"), 13, Ui.TEXT_SOFT, false);
+        TextView msg = Ui.tv(a, "退出登录会立即停止当前播放，并彻底清除本机上的全部个人数据，包括：书架与导入的书籍、音乐及歌单、阅读/收听进度、书签、评论与集锦、收藏、偏好设置、云盘账号与 AI API Key 等，清除后无法恢复。\n\n"
+                + "清除后，其他账号在本机登录也无法查看前号主的任何信息。"
+                + (accountSync ? "云端同步数据仍保留在你的账号云端，同一账号重新登录并开启同步后可恢复进度、书签、历史与偏好（本地导入的书籍和音频文件不在云同步范围内）。" : "如需继续跨设备同步，请重新登录并开启同步。"), 13, Ui.TEXT_SOFT, false);
         msg.setLineSpacing(Ui.dp(a, 2), 1.35f);
         msg.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 6));
         box.addView(msg, Ui.lpMatchWrap());
@@ -1787,8 +1819,7 @@ public final class MeTab {
                     @Override
                     public void run(Boolean value, Throwable err) {
                         dismissQuietly(holder[0]);
-                        Ui.toast(a, accountSync ? "已退出登录；云端数据仍保留，本机数据不受影响" : "已退出登录，本机数据不受影响");
-                        host.refreshMe();
+                        restartAfterAccountWipe(a, "已退出登录，本机个人数据已清除");
                     }
                 });
             }
@@ -1958,6 +1989,16 @@ public final class MeTab {
             }
         });
         box.addView(mail);
+
+        TextView logoutRow = Ui.optionRow(a, "退出登录（清除本机个人数据）", false, true);
+        logoutRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissQuietly(holder[0]);
+                confirmLogout(a, host, p);
+            }
+        });
+        box.addView(logoutRow);
 
         TextView del = Ui.optionRow(a, "注销账号（永久删除云端数据）", false, true);
         del.setOnClickListener(new View.OnClickListener() {
@@ -2454,7 +2495,7 @@ public final class MeTab {
                 final Dialog[] confirmHolder = new Dialog[1];
                 LinearLayout cbox = Ui.col(a);
                 String emailText = p.email == null || p.email.length() == 0 ? "当前账号" : p.email;
-                TextView ct = Ui.tv(a, "此操作不可恢复。将永久删除账号 " + emailText + " 及其云端同步数据；本机书架、进度与书签不会被删除。", 13, Ui.TEXT_SOFT, false);
+                TextView ct = Ui.tv(a, "此操作不可恢复。将永久删除账号 " + emailText + " 及其云端同步数据，并同时清除本机上的全部个人数据（书架、导入的书籍与音频、进度、书签、评论/集锦、偏好、云盘与 AI 配置等）。", 13, Ui.TEXT_SOFT, false);
                 ct.setLineSpacing(Ui.dp(a, 2), 1.35f);
                 ct.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 6));
                 cbox.addView(ct, Ui.lpMatchWrap());
@@ -2488,8 +2529,7 @@ public final class MeTab {
                                     return;
                                 }
                                 dismissQuietly(holder[0]);
-                                Ui.toast(a, "账号已注销，云端数据已删除");
-                                host.refreshMe();
+                                restartAfterAccountWipe(a, "账号已注销，云端与本机个人数据已删除");
                             }
                         });
                     }
@@ -2772,9 +2812,23 @@ public final class MeTab {
             TextView st = Ui.tv(a, "账号服务：诺眠官方", 12, Ui.ACCENT2, false);
             st.setPadding(0, Ui.dp(a, 4), 0, Ui.dp(a, 6));
             accBox.addView(st, Ui.lpMatchWrap());
-            TextView ex = Ui.tv(a, "开启后，书籍阅读进度、书签、浏览记录与阅读偏好（JSON）会同步到该账号服务；登录令牌仅用于访问此服务。", 11, Ui.MUTED, false);
+            TextView ex = Ui.tv(a, "开启后，书籍阅读进度、书签、浏览记录与阅读偏好（JSON）会同步到该账号服务；登录令牌仅用于访问此服务。退出登录会清除本机上的全部个人数据，其他账号登录后无法查看。", 11, Ui.MUTED, false);
             ex.setLineSpacing(Ui.dp(a, 2), 1.3f);
             accBox.addView(ex, Ui.lpMatchWrap());
+            // v1.1.0: 「账号与同步」内也提供退出登录入口（退出即清除本机个人数据）
+            TextView logoutAcc = Ui.dangerBtn(a, "退出登录");
+            logoutAcc.setTextSize(13);
+            logoutAcc.setPadding(Ui.dp(a, 14), Ui.dp(a, 9), Ui.dp(a, 14), Ui.dp(a, 9));
+            LinearLayout.LayoutParams lalp = Ui.lpMatchWrap();
+            lalp.topMargin = Ui.dp(a, 10);
+            logoutAcc.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dismissQuietly(holder[0]);
+                    confirmLogout(a, host, ap);
+                }
+            });
+            accBox.addView(logoutAcc, lalp);
         } else if (ap.loggedIn) {
             TextView st = Ui.tv(a, "请先登录账号", 13, Ui.ACCENT, true);
             accBox.addView(st, Ui.lpMatchWrap());
