@@ -60,6 +60,22 @@ public final class Community {
         public double rating = 0;
         public int ratingsCount = 0;
         public boolean mine = false;
+        /** v1.1.0: AI 增强检索给出的推荐理由（为空表示未启用或未推荐）。 */
+        public String aiNote = "";
+        public boolean aiRecommended = false;
+    }
+
+    /** v1.1.0: 发现页高级搜索选项（类型 / 来源 / 授权范围 / AI 增强）。 */
+    public static class SearchOptions {
+        public String query = "";
+        /** all | book | article | audio */
+        public String type = "all";
+        /** 来源筛选关键词，空 = 全部来源。 */
+        public String source = "";
+        /** true 时只保留明确开放授权（公版 / CC / CC0 / Openverse 等）的资源。 */
+        public boolean openOnly = false;
+        /** 使用用户自己配置的 AI API 做查询扩展、筛选与排序（未配置时自动回退基础检索）。 */
+        public boolean ai = true;
     }
 
     public static class Comment {
@@ -257,8 +273,16 @@ public final class Community {
 
     /** 发现页检索：离线精选公版书 + 多个免费公开来源（书本与音乐，并行请求，互不阻塞）。 */
     public static void search(final Context c, final String query, final SearchDone done) {
+        SearchOptions o = new SearchOptions();
+        o.query = query == null ? "" : query.trim();
+        search(c, o, done);
+    }
+
+    /** v1.1.0: 发现页高级搜索 + 可选 AI 增强（用户自己的 API Key，未配置不影响基础 7 来源检索）。 */
+    public static void search(final Context c, final SearchOptions options, final SearchDone done) {
         final Handler h = new Handler(Looper.getMainLooper());
-        final String q = query == null ? "" : query.trim();
+        final SearchOptions opts = options == null ? new SearchOptions() : options;
+        final String q = opts.query == null ? "" : opts.query.trim();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -413,6 +437,17 @@ public final class Community {
                         badList.append(sn).append(" ").append(st == null ? "超时" : st);
                     }
                 }
+                // v1.1.0: apply advanced filters (type / source / open license only).
+                List<Resource> filtered = new ArrayList<>();
+                int removedByFilter = 0;
+                for (Resource r : out) {
+                    if (matchesOptions(r, opts)) {
+                        filtered.add(r);
+                    } else {
+                        removedByFilter++;
+                    }
+                }
+                out = filtered;
                 Collections.sort(out, new Comparator<Resource>() {
                     @Override
                     public int compare(Resource a, Resource b) {
@@ -421,6 +456,24 @@ public final class Community {
                         return pa - pb;
                     }
                 });
+                // v1.1.0: optional AI enhancement using the user's own configured API.
+                String aiNote = "";
+                LlmClient.LlmConfig llm = Prefs.llm(c);
+                if (opts.ai) {
+                    if (llm != null && llm.ok()) {
+                        try {
+                            aiNote = aiEnhance(llm, q, opts, out);
+                        } catch (Throwable t) {
+                            String m = t.getMessage() == null ? t.toString() : t.getMessage();
+                            if (m.length() > 70) {
+                                m = m.substring(0, 70) + "…";
+                            }
+                            aiNote = "AI 增强未完成（" + m + "），已显示基础检索结果";
+                        }
+                    } else {
+                        aiNote = "未配置 AI API，仅使用基础检索；可在「我的 → 高级与开发者」配置后启用 AI 增强";
+                    }
+                }
                 boolean online = anyReachable || okCount > 0;
                 StringBuilder noteB = new StringBuilder();
                 if (online) {
@@ -439,6 +492,12 @@ public final class Community {
                         noteB.append("（来源状态：").append(badList).append("）");
                     }
                 }
+                if (removedByFilter > 0) {
+                    noteB.append(" · 已按高级筛选隐藏 ").append(removedByFilter).append(" 条");
+                }
+                if (aiNote != null && aiNote.length() > 0) {
+                    noteB.append(" · ").append(aiNote);
+                }
                 String note = noteB.toString();
                 final List<Resource> fin = out;
                 final boolean on = online;
@@ -453,6 +512,329 @@ public final class Community {
                 });
             }
         }, "nomi-discover").start();
+    }
+
+    /**
+     * v1.1.0: 资源是否带有可识别的开放授权标注（公版 / Public Domain / CC / CC0 / 开放授权）。
+     * 未标注或仅写「免费」「试听」「以来源页为准」的一律视为未核实授权。
+     */
+    public static boolean isOpenLicense(Resource r) {
+        if (r == null) {
+            return false;
+        }
+        String l = (r.license == null ? "" : r.license).toLowerCase(Locale.ROOT);
+        if (l.length() == 0) {
+            return false;
+        }
+        if (l.contains("公版") || l.contains("public domain") || l.contains("cc0")) {
+            return true;
+        }
+        if (l.contains("cc by") || l.contains("cc-by") || l.contains("cc by-sa") || l.contains("cc-by-sa")) {
+            return true;
+        }
+        if (l.contains("creative commons") || l.contains("开放授权") || l.contains("open license")) {
+            return true;
+        }
+        // generic "CC ..." license strings such as "CC BY 4.0", "CC BY-NC 2.0"
+        return l.matches(".*\\bcc[\\s-]+(by|zero).*");
+    }
+
+    /** v1.1.0: 高级搜索筛选（类型 / 来源 / 仅开放授权）。 */
+    static boolean matchesOptions(Resource r, SearchOptions o) {
+        if (r == null) {
+            return false;
+        }
+        if (o != null) {
+            String type = o.type == null ? "all" : o.type.trim().toLowerCase(Locale.ROOT);
+            if (type.length() > 0 && !"all".equals(type)) {
+                if ("book".equals(type) || "公版书".equals(type)) {
+                    if (!"公版书".equals(r.type)) {
+                        return false;
+                    }
+                } else if ("article".equals(type) || "网页文章".equals(type)) {
+                    if (!"网页文章".equals(r.type)) {
+                        return false;
+                    }
+                } else if ("audio".equals(type) || "音频".equals(type)) {
+                    if (!"音频".equals(r.type)) {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+            if (o.source != null && o.source.trim().length() > 0) {
+                String want = o.source.trim().toLowerCase(Locale.ROOT);
+                String hay = (r.source == null ? "" : r.source).toLowerCase(Locale.ROOT);
+                String id = r.id == null ? "" : r.id;
+                String aliases = hay;
+                if (id.startsWith("pg-")) {
+                    aliases += " gutenberg 古腾堡 gutendex";
+                } else if (id.startsWith("wsbook-")) {
+                    aliases += " wikisource 维基文库";
+                } else if (id.startsWith("it-")) {
+                    aliases += " itunes apple 试听";
+                } else if (id.startsWith("ov-")) {
+                    aliases += " openverse";
+                } else if (id.startsWith("wc-")) {
+                    aliases += " wikimedia commons 维基共享";
+                } else if (id.startsWith("ia-")) {
+                    aliases += " archive internet archive";
+                }
+                if (!aliases.contains(want)) {
+                    return false;
+                }
+            }
+            if (o.openOnly && !isOpenLicense(r)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** v1.1.0: 导入 / 加入资产前的授权与用途确认文案（供发现页与资源详情页共用）。 */
+    public static String importConfirmText(Resource r) {
+        if (r == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("资源：").append(r.title == null ? "" : r.title).append("\n");
+        if (r.author != null && r.author.trim().length() > 0) {
+            sb.append("作者 / 上传者：").append(r.author.trim()).append("\n");
+        }
+        sb.append("类型：").append(r.type == null ? "" : r.type).append("\n");
+        sb.append("来源：").append(r.source == null || r.source.length() == 0 ? "未标注" : r.source).append("\n");
+        sb.append("授权标注：").append(r.license == null || r.license.trim().length() == 0 ? "未标注" : r.license.trim()).append("\n\n");
+        if (isOpenLicense(r)) {
+            sb.append("该资源标注为开放授权 / 公版；仍请你核对授权范围（如署名、非商业性使用、相同方式共享等要求）后再使用。\n\n");
+        } else {
+            sb.append("⚠ 该资源未标注明确开放授权（可能仅为试听片段、以来源页授权为准或授权不明），可能受著作权保护。\n")
+                    .append("请仅在你已获得合法授权，或属于法律允许的合理使用范围时加入与使用；否则请勿下载、复制或传播。\n\n");
+        }
+        sb.append("用途与责任：加入后仅保存在本机，供你个人阅读 / 收听；本应用不拥有、不审核、不背书该内容，下载与使用产生的版权等责任由你自行承担。");
+        return sb.toString();
+    }
+
+    /**
+     * v1.1.0: AI 增强执行。使用用户自己配置的模型做两件事：
+     * 1) 当基础检索结果较少时，让模型扩展检索关键词并补充调用公开来源；
+     * 2) 对候选列表做保守的筛选与排序，写入 aiRecommended / aiNote（只允许从候选里选，不编造资源）。
+     */
+    private static String aiEnhance(LlmClient.LlmConfig llm, String q, SearchOptions opts, List<Resource> out) throws Exception {
+        int expanded = 0;
+        if (q != null && q.trim().length() > 0 && out.size() < 6) {
+            List<String> kws = aiKeywords(llm, q.trim(), opts);
+            for (String kw : kws) {
+                if (kw == null || kw.trim().length() == 0 || kw.trim().equalsIgnoreCase(q.trim())) {
+                    continue;
+                }
+                final String k = kw.trim();
+                final List<Resource> extra = Collections.synchronizedList(new ArrayList<Resource>());
+                Thread[] ts = new Thread[]{
+                        sourceThread("ai-gutendex", new Runnable() {
+                            @Override
+                            public void run() {
+                                searchGutendex(k, extra);
+                            }
+                        }),
+                        sourceThread("ai-openverse", new Runnable() {
+                            @Override
+                            public void run() {
+                                searchOpenverse(k, extra);
+                            }
+                        }),
+                        sourceThread("ai-archive", new Runnable() {
+                            @Override
+                            public void run() {
+                                searchArchiveAudio(k, extra);
+                            }
+                        }),
+                        sourceThread("ai-gutenberg", new Runnable() {
+                            @Override
+                            public void run() {
+                                searchGutenberg(k, extra);
+                            }
+                        })
+                };
+                for (Thread t : ts) {
+                    t.start();
+                }
+                long deadline = System.currentTimeMillis() + 6500L;
+                for (Thread t : ts) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) {
+                        break;
+                    }
+                    try {
+                        t.join(left);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                int added = 0;
+                synchronized (extra) {
+                    for (Resource r : new ArrayList<>(extra)) {
+                        if (r == null || !matchesOptions(r, opts)) {
+                            continue;
+                        }
+                        boolean dup = false;
+                        for (Resource x : out) {
+                            if ((x.id != null && x.id.equals(r.id)) || (x.title != null && x.title.equals(r.title))) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (dup || added >= 6) {
+                            continue;
+                        }
+                        r.aiNote = "AI 扩展关键词「" + clip(k, 30) + "」检索到";
+                        out.add(r);
+                        added++;
+                        expanded++;
+                    }
+                }
+            }
+        }
+        int recommended = out.isEmpty() ? 0 : aiRank(llm, q == null ? "" : q.trim(), out);
+        StringBuilder note = new StringBuilder();
+        if (recommended > 0) {
+            note.append("AI 已推荐 ").append(recommended).append(" 条");
+        } else {
+            note.append("AI 已分析，未找到更匹配的资源（保留基础结果）");
+        }
+        if (expanded > 0) {
+            note.append("，并用 AI 扩展关键词补充 ").append(expanded).append(" 条");
+        }
+        return note.toString();
+    }
+
+    /** Ask the configured model for up to 3 search keywords (English first for the public sources). */
+    private static List<String> aiKeywords(LlmClient.LlmConfig llm, String q, SearchOptions opts) throws Exception {
+        String sys = "你是电子书与音乐资源的检索助手。用户想找合法、免费或开放授权的阅读 / 音频资源。"
+                + "请把用户需求改写成最多 2 条检索关键词：优先给出适合 Gutenberg、Gutendex、Openverse、Internet Archive 等英文数据库的英文关键词（每条不超过 5 个英文单词），"
+                + "可附 1 条中文关键词。只输出一个 JSON 字符串数组，例如 [\"sleep piano\",\"bedtime story\"]，不要解释，不要输出其他内容。";
+        StringBuilder u = new StringBuilder("用户需求：").append(q);
+        if (opts != null) {
+            if (opts.type != null && !"all".equals(opts.type)) {
+                u.append("\n期望类型：").append(opts.type);
+            }
+            if (opts.source != null && opts.source.trim().length() > 0) {
+                u.append("\n偏好来源：").append(opts.source.trim());
+            }
+            if (opts.openOnly) {
+                u.append("\n只接受开放授权 / 公版资源");
+            }
+        }
+        String reply = LlmClient.chat(llm, sys, u.toString(), 220, 0.2);
+        List<String> out = new ArrayList<>();
+        String json = extractJsonArray(reply);
+        if (json != null) {
+            try {
+                JSONArray arr = new JSONArray(json);
+                for (int i = 0; i < arr.length() && out.size() < 2; i++) {
+                    String k = arr.optString(i, "").trim();
+                    if (k.length() > 0 && k.length() <= 60) {
+                        out.add(k);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (out.isEmpty() && reply != null) {
+            for (String line : reply.split("[\\r\\n]+")) {
+                String k = line.replaceAll("^[\\s\\-•*\\d\\.\\)、]+", "").replace("\"", "").replace("`", "").trim();
+                if (k.length() > 0 && k.length() <= 60 && !k.startsWith("[") && !k.startsWith("]") && out.size() < 2) {
+                    out.add(k);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Ask the model to pick and order the best matches from the candidate list only.
+     * Returns the number of recommended items; recommended items are moved to the front.
+     */
+    private static int aiRank(LlmClient.LlmConfig llm, String q, List<Resource> out) throws Exception {
+        int n = Math.min(out.size(), 30);
+        StringBuilder cand = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            Resource r = out.get(i);
+            cand.append("[").append(i).append("] ")
+                    .append(clip(r.title, 60)).append(" | ")
+                    .append(clip(r.author, 30)).append(" | ")
+                    .append(r.type).append(" | ")
+                    .append(clip(r.source, 40)).append(" | ")
+                    .append(clip(r.license, 40)).append("\n");
+        }
+        String sys = "你是严格、保守的资源筛选助手。只能从用户提供的候选列表中选择，禁止编造列表之外的资源，禁止输出下载链接。"
+                + "目标：根据用户需求，只挑选主题确实匹配、且授权清晰（公版、CC、开放授权）或明确标注为合法免费的条目，最多 8 条；"
+                + "不相关、主题牵强、授权不明且来源不可靠的条目不要选；若没有合适条目，返回 []。"
+                + "只输出 JSON 数组，每项形如 {\"index\":数字,\"reason\":\"不超过 25 字的中文推荐理由\"}，按推荐优先级从高到低排序，不要输出其他内容。";
+        String need = q.length() == 0 ? "（未填写关键词，请按高质量、授权清晰的资源推荐）" : q;
+        String reply = LlmClient.chat(llm, sys, "用户需求：" + need + "\n\n候选列表：\n" + cand, 700, 0.1);
+        String json = extractJsonArray(reply);
+        if (json == null) {
+            return 0;
+        }
+        JSONArray arr;
+        try {
+            arr = new JSONArray(json);
+        } catch (Throwable t) {
+            return 0;
+        }
+        java.util.LinkedHashMap<Integer, String> picked = new java.util.LinkedHashMap<>();
+        Set<Integer> used = new HashSet<>();
+        for (int i = 0; i < arr.length() && picked.size() < 8; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) {
+                continue;
+            }
+            int idx = o.optInt("index", -1);
+            if (idx < 0 || idx >= n || used.contains(idx)) {
+                continue;
+            }
+            String reason = clip(o.optString("reason", "").trim(), 40);
+            Resource r = out.get(idx);
+            // Never let the model claim an authorization the resource itself does not carry.
+            if ((reason.contains("公版") || reason.contains("公共领域") || reason.toLowerCase(Locale.ROOT).contains("open"))
+                    && !isOpenLicense(r)) {
+                reason = "主题匹配（授权请以来源页为准）";
+            }
+            picked.put(idx, reason);
+            used.add(idx);
+        }
+        if (picked.isEmpty()) {
+            return 0;
+        }
+        List<Resource> reordered = new ArrayList<>();
+        for (Map.Entry<Integer, String> en : picked.entrySet()) {
+            Resource r = out.get(en.getKey());
+            r.aiRecommended = true;
+            r.aiNote = en.getValue().length() == 0 ? "AI 推荐" : en.getValue();
+            reordered.add(r);
+        }
+        for (int i = 0; i < out.size(); i++) {
+            if (!used.contains(i)) {
+                reordered.add(out.get(i));
+            }
+        }
+        out.clear();
+        out.addAll(reordered);
+        return picked.size();
+    }
+
+    private static String extractJsonArray(String s) {
+        if (s == null) {
+            return null;
+        }
+        int a = s.indexOf('[');
+        int b = s.lastIndexOf(']');
+        if (a < 0 || b <= a) {
+            return null;
+        }
+        return s.substring(a, b + 1);
     }
 
     private static Thread sourceThread(String name, final Runnable body) {

@@ -1,8 +1,10 @@
 package com.nomi.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -80,6 +82,8 @@ public final class ResourceDetailActivity extends Activity {
         i.putExtra("rating", res.rating);
         i.putExtra("ratingsCount", res.ratingsCount);
         i.putExtra("mine", res.mine);
+        i.putExtra("aiNote", res.aiNote);
+        i.putExtra("aiRecommended", res.aiRecommended);
         try {
             a.startActivity(i);
         } catch (Throwable t) {
@@ -105,6 +109,8 @@ public final class ResourceDetailActivity extends Activity {
         x.rating = i.getDoubleExtra("rating", 0);
         x.ratingsCount = i.getIntExtra("ratingsCount", 0);
         x.mine = i.getBooleanExtra("mine", false);
+        x.aiNote = nvl(i.getStringExtra("aiNote"));
+        x.aiRecommended = i.getBooleanExtra("aiRecommended", false);
         return x;
     }
 
@@ -302,6 +308,24 @@ public final class ResourceDetailActivity extends Activity {
         de.setMaxLines(2);
         de.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(de, Ui.lpMatchWrap());
+
+        // ---- 4.5 v1.1.0: AI 推荐理由 + 授权状态提示
+        if (r.aiNote != null && r.aiNote.trim().length() > 0) {
+            String aiTxt = (r.aiRecommended ? "✦ AI 推荐：" : "✦ ") + r.aiNote.trim();
+            TextView aiTv = Ui.tv(this, aiTxt, 11.5f, r.aiRecommended ? Ui.BRAND : Ui.TEXT3, r.aiRecommended);
+            aiTv.setLineSpacing(dp(2), 1.4f);
+            aiTv.setPadding(0, dp(8), 0, 0);
+            content.addView(aiTv, Ui.lpMatchWrap());
+        }
+        boolean openLic = Community.isOpenLicense(r);
+        TextView licTv = Ui.tv(this, openLic
+                        ? "✓ 授权标注：" + (r.license.length() == 0 ? "开放授权" : r.license) + "。仍请核对署名、非商业等许可条件。"
+                        : "⚠ 授权待核实：该资源未标注明确开放授权（" + (r.license.length() == 0 ? "未标注" : r.license)
+                        + "），可能受著作权保护。请仅在你有权使用或属于法律允许的合理使用范围时加入；责任由你自行承担。",
+                11, openLic ? Ui.TEXT3 : Ui.WARN, false);
+        licTv.setLineSpacing(dp(2), 1.45f);
+        licTv.setPadding(0, dp(8), 0, 0);
+        content.addView(licTv, Ui.lpMatchWrap());
 
         // ---- 5. 评论头部
         LinearLayout chead = Ui.row(this);
@@ -611,7 +635,26 @@ public final class ResourceDetailActivity extends Activity {
         Ui.toast(this, "评论已发布");
     }
 
+    /** v1.1.0: 加入资产前必须确认来源 / 授权 / 用途；未核实授权时给出醒目风险提示。 */
     private void startAdd(final boolean thenListen) {
+        if (listenBtn == null || "busy".equals(listenBtn.getTag())) {
+            return;
+        }
+        boolean openLic = Community.isOpenLicense(r);
+        new AlertDialog.Builder(this)
+                .setTitle(openLic ? "确认加入资产" : "授权待核实 · 请谨慎确认")
+                .setMessage(Community.importConfirmText(r))
+                .setNegativeButton("取消", null)
+                .setPositiveButton(openLic ? "同意并加入" : "我已确认有权使用并加入", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        doStartAdd(thenListen);
+                    }
+                })
+                .show();
+    }
+
+    private void doStartAdd(final boolean thenListen) {
         if (listenBtn == null || "busy".equals(listenBtn.getTag())) {
             return;
         }

@@ -1,7 +1,9 @@
 package com.nomi.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Handler;
@@ -51,6 +53,17 @@ public final class DiscoverTab {
     private static Runnable pendingPaint;
     private static final Set<String> addedIds = new HashSet<>();
 
+    // ---- v1.1.0 高级搜索选项（跨 Tab 重建保留）
+    private static final String[][] TYPE_OPTS = {{"all", "全部类型"}, {"book", "公版书"}, {"article", "网页文章"}, {"audio", "音频"}};
+    private static final String[][] SOURCE_OPTS = {
+            {"", "全部来源"}, {"古腾堡", "古腾堡 / Gutendex"}, {"维基文库", "维基文库"}, {"Openverse", "Openverse"},
+            {"维基共享", "维基共享"}, {"iTunes", "iTunes 试听"}, {"Internet Archive", "Internet Archive"}
+    };
+    private static String optType = "all";
+    private static String optSource = "";
+    private static boolean optOpenOnly = false;
+    private static boolean optAi = true;
+
     private DiscoverTab() {
     }
 
@@ -60,6 +73,36 @@ public final class DiscoverTab {
         activeQuery = "";
         filter = 0;
         pendingPaint = null;
+        optType = "all";
+        optSource = "";
+        optOpenOnly = false;
+        optAi = true;
+    }
+
+    private static String typeLabel() {
+        for (String[] t : TYPE_OPTS) {
+            if (t[0].equals(optType)) {
+                return t[1];
+            }
+        }
+        return "全部类型";
+    }
+
+    private static String sourceLabel() {
+        for (String[] t : SOURCE_OPTS) {
+            if (t[0].equals(optSource)) {
+                return t[1];
+            }
+        }
+        return "全部来源";
+    }
+
+    private static String optionsSummary() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(typeLabel()).append(" · ").append(sourceLabel());
+        sb.append(optOpenOnly ? " · 仅开放授权" : " · 含未核实授权");
+        sb.append(optAi ? " · AI 增强" : " · 关闭 AI");
+        return sb.toString();
     }
 
     private static int dp(Context c, float v) {
@@ -120,6 +163,195 @@ public final class DiscoverTab {
         badge.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         searchBox.addView(badge);
         content.addView(searchBox);
+
+        // ---- 2.5 v1.1.0 高级搜索：类型 / 来源 / 仅开放授权 / AI 增强（用户自己的 API Key）
+        final LinearLayout advPanel = Ui.col(a);
+        advPanel.setBackground(Ui.bg(Ui.FILL, 12, a));
+        advPanel.setPadding(dp(a, 12), dp(a, 10), dp(a, 12), dp(a, 12));
+        advPanel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams aplp = Ui.lpMatchWrap();
+        aplp.topMargin = dp(a, 8);
+        advPanel.setLayoutParams(aplp);
+
+        final List<TextView> typeChips = new ArrayList<>();
+        final List<TextView> sourceChips = new ArrayList<>();
+        final TextView[] openChip = new TextView[1];
+        final TextView[] aiChip = new TextView[1];
+        final Runnable[] refreshAdv = new Runnable[1];
+
+        TextView tLabel = Ui.tv(a, "类型", 11, Ui.TEXT2, true);
+        tLabel.setPadding(0, 0, 0, dp(a, 5));
+        advPanel.addView(tLabel);
+        LinearLayout tRow = Ui.row(a);
+        for (final String[] t : TYPE_OPTS) {
+            TextView chip = Ui.chip(a, t[1], false);
+            chip.setTextSize(11.5f);
+            chip.setPadding(dp(a, 12), dp(a, 6), dp(a, 12), dp(a, 6));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    optType = t[0];
+                    refreshAdv[0].run();
+                }
+            });
+            LinearLayout.LayoutParams clp = Ui.lpWrap();
+            clp.rightMargin = dp(a, 6);
+            clp.bottomMargin = dp(a, 4);
+            tRow.addView(chip, clp);
+            typeChips.add(chip);
+        }
+        advPanel.addView(tRow, Ui.lpMatchWrap());
+
+        TextView sLabel = Ui.tv(a, "来源", 11, Ui.TEXT2, true);
+        sLabel.setPadding(0, dp(a, 6), 0, dp(a, 5));
+        advPanel.addView(sLabel);
+        HorizontalScrollView sHsv = new HorizontalScrollView(a);
+        sHsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout sRow = Ui.row(a);
+        for (final String[] s : SOURCE_OPTS) {
+            TextView chip = Ui.chip(a, s[1], false);
+            chip.setTextSize(11.5f);
+            chip.setPadding(dp(a, 12), dp(a, 6), dp(a, 12), dp(a, 6));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    optSource = s[0];
+                    refreshAdv[0].run();
+                }
+            });
+            LinearLayout.LayoutParams clp = Ui.lpWrap();
+            clp.rightMargin = dp(a, 6);
+            sRow.addView(chip, clp);
+            sourceChips.add(chip);
+        }
+        sHsv.addView(sRow);
+        advPanel.addView(sHsv, Ui.lpMatchWrap());
+
+        LinearLayout toggleRow = Ui.row(a);
+        LinearLayout.LayoutParams trlp = Ui.lpMatchWrap();
+        trlp.topMargin = dp(a, 8);
+        toggleRow.setLayoutParams(trlp);
+        final TextView openC = Ui.chip(a, "仅开放授权 / 公版", false);
+        openC.setTextSize(11.5f);
+        openC.setPadding(dp(a, 12), dp(a, 6), dp(a, 12), dp(a, 6));
+        openC.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                optOpenOnly = !optOpenOnly;
+                refreshAdv[0].run();
+            }
+        });
+        openChip[0] = openC;
+        toggleRow.addView(openC, Ui.lpWrap());
+        final TextView aiC = Ui.chip(a, "✦ AI 增强", false);
+        aiC.setTextSize(11.5f);
+        aiC.setPadding(dp(a, 12), dp(a, 6), dp(a, 12), dp(a, 6));
+        aiC.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                optAi = !optAi;
+                refreshAdv[0].run();
+            }
+        });
+        aiChip[0] = aiC;
+        LinearLayout.LayoutParams ailp = Ui.lpWrap();
+        ailp.leftMargin = dp(a, 8);
+        toggleRow.addView(aiC, ailp);
+        advPanel.addView(toggleRow, Ui.lpMatchWrap());
+
+        LlmClient.LlmConfig llmCfg = Prefs.llm(app);
+        boolean llmOk = llmCfg != null && llmCfg.ok();
+        String aiHintText = llmOk
+                ? "AI 增强使用你自己配置的模型（" + (llmCfg.model == null ? "" : llmCfg.model) + "，费用由你的 API 账户承担）：仅用于扩展检索关键词，并对候选资源做保守筛选排序，不会编造不存在的资源。"
+                : "尚未配置 AI API：AI 增强会自动跳过并只做基础检索；要启用请到「我的 → 高级与开发者」填写 Base URL、API Key 与模型（费用由你的 API 账户承担）。";
+        TextView aiHint = Ui.tv(a, aiHintText, 10.5f, llmOk ? Ui.TEXT3 : Ui.WARN, false);
+        aiHint.setLineSpacing(dp(a, 2), 1.4f);
+        aiHint.setPadding(0, dp(a, 8), 0, 0);
+        advPanel.addView(aiHint, Ui.lpMatchWrap());
+
+        TextView advLegal = Ui.tv(a, "检索结果均来自第三方公开站点，授权状态以其来源页为准；未标注开放授权的资源会标记「授权待核实」，加入资产前必须再次确认你有权使用。", 10.5f, Ui.TEXT3, false);
+        advLegal.setLineSpacing(dp(a, 2), 1.4f);
+        advLegal.setPadding(0, dp(a, 6), 0, 0);
+        advPanel.addView(advLegal, Ui.lpMatchWrap());
+
+        LinearLayout advBtns = Ui.row(a);
+        LinearLayout.LayoutParams blp2 = Ui.lpMatchWrap();
+        blp2.topMargin = dp(a, 10);
+        advBtns.setLayoutParams(blp2);
+        TextView resetAdv = Ui.ghostBtn(a, "重置");
+        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(0, dp(a, 40), 1f);
+        resetAdv.setLayoutParams(rlp2);
+        resetAdv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                optType = "all";
+                optSource = "";
+                optOpenOnly = false;
+                optAi = true;
+                refreshAdv[0].run();
+                hideKeyboard(a, e);
+                filter = 0;
+                startSearch(app, e.getText().toString().trim());
+            }
+        });
+        advBtns.addView(resetAdv);
+        TextView applyAdv = Ui.primaryBtn(a, "应用并搜索", 40);
+        LinearLayout.LayoutParams alp2 = new LinearLayout.LayoutParams(0, dp(a, 40), 1.4f);
+        alp2.leftMargin = dp(a, 8);
+        applyAdv.setLayoutParams(alp2);
+        applyAdv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                advPanel.setVisibility(View.GONE);
+                hideKeyboard(a, e);
+                filter = 0;
+                startSearch(app, e.getText().toString().trim());
+            }
+        });
+        advBtns.addView(applyAdv);
+        advPanel.addView(advBtns, Ui.lpMatchWrap());
+
+        final LinearLayout advRow = Ui.row(a);
+        advRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams arlp = Ui.lpMatchWrap();
+        arlp.topMargin = dp(a, 8);
+        arlp.bottomMargin = dp(a, 2);
+        advRow.setLayoutParams(arlp);
+        advRow.setClickable(true);
+        advRow.setFocusable(true);
+        final TextView advSummary = Ui.tv(a, optionsSummary(), 11, Ui.BRAND, true);
+        advSummary.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        advRow.addView(advSummary);
+        final TextView advToggle = Ui.tv(a, "高级搜索 ▾", 11, Ui.TEXT3, true);
+        advToggle.setPadding(dp(a, 8), dp(a, 4), dp(a, 2), dp(a, 4));
+        advRow.addView(advToggle);
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < TYPE_OPTS.length; i++) {
+                    styleAdvChip(typeChips.get(i), TYPE_OPTS[i][0].equals(optType));
+                }
+                for (int i = 0; i < SOURCE_OPTS.length; i++) {
+                    styleAdvChip(sourceChips.get(i), SOURCE_OPTS[i][0].equals(optSource));
+                }
+                styleAdvChip(openChip[0], optOpenOnly);
+                styleAdvChip(aiChip[0], optAi);
+                advSummary.setText(optionsSummary());
+                boolean open = advPanel.getVisibility() == View.VISIBLE;
+                advToggle.setText(open ? "收起 ▴" : "高级搜索 ▾");
+            }
+        };
+        refreshAdv[0] = refresh;
+        refresh.run();
+        advRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                advPanel.setVisibility(advPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                refresh.run();
+            }
+        });
+        content.addView(advRow);
+        content.addView(advPanel);
 
         // ---- 3. 热搜标签行
         HorizontalScrollView hsv = new HorizontalScrollView(a);
@@ -285,7 +517,13 @@ public final class DiscoverTab {
         if (pendingPaint != null) {
             pendingPaint.run();
         }
-        Community.search(app, activeQuery, new Community.SearchDone() {
+        Community.SearchOptions opts = new Community.SearchOptions();
+        opts.query = activeQuery;
+        opts.type = optType;
+        opts.source = optSource;
+        opts.openOnly = optOpenOnly;
+        opts.ai = optAi;
+        Community.search(app, opts, new Community.SearchDone() {
             @Override
             public void onDone(List<Community.Resource> items, boolean online, String note) {
                 if (mySeq != activeSeq) {
@@ -302,13 +540,24 @@ public final class DiscoverTab {
         });
     }
 
+    private static void styleAdvChip(TextView chip, boolean on) {
+        if (chip == null) {
+            return;
+        }
+        Context c = chip.getContext();
+        chip.setBackground(Ui.bg(on ? Ui.BRAND_SOFT : Ui.CARD, 999, c));
+        chip.setTextColor(on ? Ui.BRAND : Ui.TEXT2);
+    }
+
     private static void paintAll(final Activity a, final LinearLayout listBox, final TextView stats, final TextView filterBtn) {
         filterBtn.setText(filter == 0 ? "筛选" : "筛选 · " + FILTERS[filter]);
         listBox.removeAllViews();
         if (cached == null) {
             stats.setText(loading ? "正在联网检索公开来源…" : "还没有检索结果");
             if (loading) {
-                listBox.addView(infoCard(a, "正在联网检索…", "正在并行查询 7 个免费公开来源：古腾堡计划、Gutendex 镜像、维基文库（公版书）、iTunes 试听、Openverse、维基共享资源、Internet Archive（免费音乐 / 试听）。任一来源较慢或不可达时，其余来源的结果仍会显示。"));
+                listBox.addView(infoCard(a, "正在联网检索…", "正在并行查询 7 个免费公开来源：古腾堡计划、Gutendex 镜像、维基文库（公版书）、iTunes 试听、Openverse、维基共享资源、Internet Archive（免费音乐 / 试听）。"
+                        + (optOpenOnly ? "当前已开启「仅开放授权」，未标注开放授权的来源会被过滤。" : "")
+                        + (optAi ? "如已配置 AI API，会在检索后做一次扩展与筛选排序。" : "")));
             }
             return;
         }
@@ -378,6 +627,8 @@ public final class DiscoverTab {
         title.setEllipsize(TextUtils.TruncateAt.END);
         tr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tr.addView(typeBadge(a, r.type));
+        boolean openLic = Community.isOpenLicense(r);
+        tr.addView(smallBadge(a, openLic ? "✓开放授权" : "⚠授权待核实", openLic ? Ui.OK : Ui.WARN));
         col.addView(tr);
 
         // source · author · license
@@ -404,6 +655,16 @@ public final class DiscoverTab {
         de.setEllipsize(TextUtils.TruncateAt.END);
         de.setPadding(0, dp(a, 3), 0, 0);
         col.addView(de);
+
+        // v1.1.0: AI 推荐理由 / 扩展关键词标注
+        if (r.aiNote != null && r.aiNote.trim().length() > 0) {
+            String aiTxt = (r.aiRecommended ? "✦ AI 推荐：" : "✦ ") + r.aiNote.trim();
+            TextView an = Ui.tv(a, aiTxt, 10.5f, r.aiRecommended ? Ui.BRAND : Ui.TEXT3, r.aiRecommended);
+            an.setSingleLine(true);
+            an.setEllipsize(TextUtils.TruncateAt.END);
+            an.setPadding(0, dp(a, 3), 0, 0);
+            col.addView(an);
+        }
         top.addView(col);
         card.addView(top, Ui.lpMatchWrap());
 
@@ -508,7 +769,42 @@ public final class DiscoverTab {
         return t;
     }
 
+    /** Small status badge (license verified / needs verification). */
+    private static TextView smallBadge(Activity a, String text, int color) {
+        TextView t = new TextView(a);
+        t.setText(text);
+        t.setTextSize(9f);
+        t.setTypeface(Ui.SANS_BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(a, 6), dp(a, 3), dp(a, 6), dp(a, 3));
+        t.setBackground(Ui.bg(Ui.bgSoft(color), 5, a));
+        t.setTextColor(color);
+        LinearLayout.LayoutParams lp = Ui.lpWrap();
+        lp.leftMargin = dp(a, 4);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    /** v1.1.0: 加入资产前必须确认来源 / 授权 / 用途，未核实授权的资源给出醒目风险提示。 */
     private static void addResource(final Activity a, final Community.Resource r, final TextView btn, final Runnable repaint) {
+        if ("busy".equals(btn.getTag()) || "done".equals(btn.getTag())) {
+            return;
+        }
+        boolean openLic = Community.isOpenLicense(r);
+        new AlertDialog.Builder(a)
+                .setTitle(openLic ? "确认加入资产" : "授权待核实 · 请谨慎确认")
+                .setMessage(Community.importConfirmText(r))
+                .setNegativeButton("取消", null)
+                .setPositiveButton(openLic ? "同意并加入" : "我已确认有权使用并加入", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        doAddResource(a, r, btn, repaint);
+                    }
+                })
+                .show();
+    }
+
+    private static void doAddResource(final Activity a, final Community.Resource r, final TextView btn, final Runnable repaint) {
         if ("busy".equals(btn.getTag()) || "done".equals(btn.getTag())) {
             return;
         }
