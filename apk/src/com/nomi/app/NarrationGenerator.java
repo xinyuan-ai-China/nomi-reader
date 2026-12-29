@@ -21,7 +21,7 @@ public final class NarrationGenerator {
 
     public static ChapterScript generate(Context c, Library.Book book, int chapterIdx, String mode,
                                          List<CharacterInfo> chars, LlmClient.LlmConfig llm) throws Exception {
-        BookParser.BookContent bc = BookParser.parse(Library.sourceFile(c, book), book.format);
+        BookParser.BookContent bc = Library.parseBook(c, book);
         if (chapterIdx < 0 || chapterIdx >= bc.chapters.size()) {
             throw new IllegalArgumentException("章节不存在：" + chapterIdx);
         }

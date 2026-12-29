@@ -28,7 +28,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * §5.3 发现页：联网检索公开来源（古腾堡计划等），明确标注来源站点与授权类型；
+ * §5.3 发现页：联网检索 7 个免费公开来源（古腾堡 / Gutendex / 维基文库 / iTunes 试听 / Openverse / 维基共享 / Internet Archive），明确标注来源站点与授权类型；
  * 每条资源可直接「加入资产」或进入资源详情页参与评论、评分。
  */
 public final class DiscoverTab {
@@ -308,7 +308,7 @@ public final class DiscoverTab {
         if (cached == null) {
             stats.setText(loading ? "正在联网检索公开来源…" : "还没有检索结果");
             if (loading) {
-                listBox.addView(infoCard(a, "正在联网检索…", "正在向古腾堡计划 / 维基文库 / Openverse / 维基共享资源等免费公开来源查询书本与音乐。"));
+                listBox.addView(infoCard(a, "正在联网检索…", "正在并行查询 7 个免费公开来源：古腾堡计划、Gutendex 镜像、维基文库（公版书）、iTunes 试听、Openverse、维基共享资源、Internet Archive（免费音乐 / 试听）。任一来源较慢或不可达时，其余来源的结果仍会显示。"));
             }
             return;
         }

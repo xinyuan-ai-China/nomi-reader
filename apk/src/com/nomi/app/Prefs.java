@@ -185,22 +185,39 @@ public final class Prefs {
         }
         boolean hasSystem = false;
         boolean hasBuiltin = false;
+        boolean hasNomi = false;
         for (TtsProviders.Provider p : out) {
             if ("system".equals(p.id)) {
                 hasSystem = true;
             } else if ("builtin".equals(p.id)) {
                 hasBuiltin = true;
+            } else if (TtsProviders.NOMI_ID.equals(p.id) || "nomi".equals(p.type)) {
+                hasNomi = true;
+                if (TtsProviders.NOMI_ID.equals(p.id)) {
+                    p.id = TtsProviders.NOMI_ID;
+                    p.type = "nomi";
+                }
             }
         }
         if (!hasSystem) {
             out.add(0, TtsProviders.systemProvider());
         }
-        if (!hasBuiltin) {
+        if (!hasNomi) {
             int at = 0;
             for (int i = 0; i < out.size(); i++) {
                 if ("system".equals(out.get(i).id)) {
                     at = i + 1;
                     break;
+                }
+            }
+            out.add(at, TtsProviders.nomiProvider());
+        }
+        if (!hasBuiltin) {
+            int at = 0;
+            for (int i = 0; i < out.size(); i++) {
+                if ("system".equals(out.get(i).id)
+                        || TtsProviders.NOMI_ID.equals(out.get(i).id)) {
+                    at = i + 1;
                 }
             }
             out.add(at, TtsProviders.builtinProvider());
@@ -217,9 +234,8 @@ public final class Prefs {
     }
 
     public static String activeProviderId(Context c) {
-        // v0.9.3: default to the built-in Chinese offline voice (phonetic Chinese, works without
-        // a system TTS engine); users can still pick any system / cloud engine in settings.
-        return sp(c).getString("active_provider", "builtin");
+        // v1.1.0: 默认使用系统朗读（内置）；离线语音与 nomi_tts 由用户在设置里选择。
+        return sp(c).getString("active_provider", "system");
     }
 
     public static void setActiveProviderId(Context c, String id) {
@@ -231,10 +247,15 @@ public final class Prefs {
         String id = activeProviderId(c);
         for (TtsProviders.Provider p : list) {
             if (p.id.equals(id)) {
+                // v1.1.0: nomi_tts 是 PRO 专享；未开通 PRO 时自动回退系统朗读（已保存的选择保留，
+                // 等 PRO 生效后再次使用）。
+                if ("nomi".equals(p.type) && !MeTab.isProActive(c)) {
+                    break;
+                }
                 return p;
             }
         }
-        return list.get(0);
+        return TtsProviders.systemProvider();
     }
 
     // ---------- playback speed & voice tone (v0.5.0, widened for Kokoro v1.1-zh) ----------
@@ -441,6 +462,23 @@ public final class Prefs {
                 .putString("llm_base", base == null ? "" : base.trim())
                 .putString("llm_key", key == null ? "" : key.trim())
                 .putString("llm_model", model == null ? "" : model.trim())
+                .apply();
+    }
+
+    /** 书稿整理费用预估：输入价格（元 / 百万 tokens）。0 表示未填写，仅显示 token 估算。 */
+    public static float llmPriceIn(Context c) {
+        return clamp(sp(c).getFloat("llm_price_in", 0f), 0f, 100000f);
+    }
+
+    /** 书稿整理费用预估：输出价格（元 / 百万 tokens）。 */
+    public static float llmPriceOut(Context c) {
+        return clamp(sp(c).getFloat("llm_price_out", 0f), 0f, 100000f);
+    }
+
+    public static void setLlmPrices(Context c, float in, float out) {
+        sp(c).edit()
+                .putFloat("llm_price_in", clamp(in, 0f, 100000f))
+                .putFloat("llm_price_out", clamp(out, 0f, 100000f))
                 .apply();
     }
 

@@ -1007,7 +1007,7 @@ public final class PlaybackSheets {
                     if (b == null) {
                         return;
                     }
-                    BookParser.BookContent content = BookParser.parse(Library.sourceFile(a.getApplicationContext(), b), b.format);
+                    BookParser.BookContent content = Library.parseBook(a.getApplicationContext(), b);
                     if (content == null || content.chapters.isEmpty()) {
                         throw new Exception("没有可读取的正文");
                     }
@@ -1479,7 +1479,7 @@ public final class PlaybackSheets {
                 try {
                     Library.Book b = Library.get(app, bid);
                     if (b != null) {
-                        BookParser.BookContent content = BookParser.parse(Library.sourceFile(app, b), b.format);
+                        BookParser.BookContent content = Library.parseBook(app, b);
                         if (content != null) {
                             for (BookParser.Chapter c : content.chapters) {
                                 String t = c.title == null ? "" : c.title.trim();
@@ -1689,7 +1689,7 @@ public final class PlaybackSheets {
             }
             Library.Book bb = Library.get(a, bid);
             if (bb != null) {
-                BookParser.BookContent bc = BookParser.parse(Library.sourceFile(a, bb), bb.format);
+                BookParser.BookContent bc = Library.parseBook(a, bb);
                 if (bc != null && bc.chapters != null && ch >= 0 && ch < bc.chapters.size()) {
                     sb.append(bc.chapters.get(ch).text == null ? "" : bc.chapters.get(ch).text.trim());
                 }
@@ -2026,7 +2026,7 @@ public final class PlaybackSheets {
                     if (book == null) {
                         throw new IllegalStateException("找不到这本书，可能已被删除");
                     }
-                    BookParser.BookContent bc = BookParser.parse(Library.sourceFile(app, book), book.format);
+                    BookParser.BookContent bc = Library.parseBook(app, book);
                     if (bc == null || bc.chapters == null || chIdx >= bc.chapters.size()) {
                         throw new IllegalStateException("章节不存在（第 " + (chIdx + 1) + " 章）");
                     }

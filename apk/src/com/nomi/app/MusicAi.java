@@ -58,14 +58,31 @@ public final class MusicAi {
         public int noteCount = 0;
         public int durationSec = 0;
         public float coveragePercent = 0f;
-        /** First (up to 160) recognised notes as MIDI numbers and start times in ms, for visual notation. */
+        /** First (up to 160) recognised notes as MIDI numbers, start times (quantised) and note values (ms). */
         public int[] midis = new int[0];
         public int[] startMs = new int[0];
+        public int[] durationsMs = new int[0];
+        /** Estimated tempo in beats per minute (quarter-note beats). */
+        public int bpm = 0;
+        /** Estimated key, e.g. "C", "G", "Am", "Dm". */
+        public String keyName = "C";
+        /** Human readable key label, e.g. "C 调（1 = C）". */
+        public String keyLabel = "C 调（1 = C）";
+        /** Number of beats per bar (estimated as 4/4 unless the melody clearly fits 3/4). */
+        public int beatsPerBar = 4;
+        public int beatDen = 4;
+        /** Pitch class of the tonic (0 = C) and whether the key is minor. */
+        public int tonicPc = 0;
+        public boolean minorKey = false;
+        public int timeSigNum = 4;
+        public int timeSigDen = 4;
 
         public String toText() {
-            return "《" + title + "》\n" + summary + "\n\n—— 简谱（C 调，1 = C4）——\n"
-                    + "记号：1 2 3 4 5 6 7 = do re mi fa sol la si；# = 升半音；' = 高八度；, = 低八度\n\n"
-                    + notation;
+            return "《" + title + "》\n" + summary + "\n\n—— 简谱（" + keyLabel + "，" + timeSigNum + "/" + timeSigDen
+                    + "，♩ = " + bpm + "）——\n"
+                    + "记号：1 2 3 4 5 6 7 = do re mi fa sol la si；# = 升半音；' = 高八度；, = 低八度；"
+                    + "- = 延长一拍；_ = 八分音符；__ = 十六分音符；0 = 休止\n\n"
+                    + notation + "\n\n说明：节拍、时值、拍号与调性为本地算法估计值，仅作旋律记录与练习参考。";
         }
     }
 
@@ -76,14 +93,25 @@ public final class MusicAi {
         public int durationSec = 0;
         public int noteCount = 0;
         public float coveragePercent = 0f;
+        /** Number of chord / bass accompaniment notes added under the melody. */
+        public int chordNotes = 0;
+        public int bpm = 0;
+        public String keyName = "C";
+        public boolean echo = true;
         public Community.AiTrack track;
 
         public String toText() {
-            return "《" + title + "》\n已用「" + instrument + "」重新演奏为纯音乐\n"
+            return "《" + title + "》\n已用「" + instrument + "」重新演奏为纯音乐（旋律 + 和弦伴奏 + 空间回声）\n"
                     + "时长 " + MusicMeta.formatDuration(durationSec * 1000) + " · 识别到 " + noteCount
-                    + " 个旋律音 · 音高覆盖 " + Math.round(coveragePercent) + "%\n\n"
-                    + "说明：本机自动提取主旋律并用「" + instrument + "」音色重新合成，属于轻量级改编；"
-                    + "更精细的多声部编曲将在接入云端改编引擎后提供。曲目已保存到「AI 曲目」，可以试听或加入曲库。";
+                    + " 个旋律音 · 音高覆盖 " + Math.round(coveragePercent) + "%"
+                    + (bpm > 0 ? " · 估计速度 " + bpm + " BPM · 调性 " + keyName : "")
+                    + (chordNotes > 0 ? " · 伴奏音 " + chordNotes + " 个" : "")
+                    + "\n\n"
+                    + "说明：本机自动提取主旋律、估计调性并配上三和弦转位伴奏（根音 + 三度 + 五度）与柔和的延迟回声，"
+                    + "再用「" + instrument + "」音色重新合成，属于本地增强版改编——比单纯单旋律重奏更饱满，"
+                    + "但仍不是商业级分离 / 多声部重新编曲（无法保留原曲鼓组、人声伴唱和复杂配器）。"
+                    + "后续接入云端改编引擎（音频分离 + 编曲模型）时会沿用同一入口，界面无需改动。"
+                    + "曲目已保存到「AI 曲目」，可以试听或加入曲库。";
         }
     }
 
@@ -119,61 +147,374 @@ public final class MusicAi {
     }
 
     private static ScoreResult buildScore(String fileName, Frame[] frames, int sr, int sampleCount) throws IOException {
-        List<int[]> notes = smoothNotes(frames); // {midi, startFrame}
-        if (notes.isEmpty()) {
+        List<int[]> raw = noteEvents(frames, sr); // {midi, startMs, durMs}
+        if (raw.isEmpty()) {
             throw new IOException("没有识别到清晰的旋律音高（可能是纯节奏、噪音，或音频过短）");
         }
+        int[][] ev = raw.toArray(new int[raw.size()][]);
         ScoreResult r = new ScoreResult();
         r.title = baseName(fileName);
         r.durationSec = sampleCount / Math.max(1, sr);
-        r.noteCount = notes.size();
+        r.noteCount = ev.length;
         int total = Math.max(1, frames.length);
         r.coveragePercent = 100f * voicedCount(frames) / total;
-        r.summary = "共识别 " + notes.size() + " 个旋律音 · 有效音高帧 " + Math.round(r.coveragePercent)
+
+        // --- tempo / key / metre estimation (all local, deterministic) ---
+        r.bpm = estimateBpm(ev, sr);
+        if (r.bpm < 40) {
+            r.bpm = 96;
+        }
+        int beatMs = Math.max(160, Math.round(60000f / r.bpm));
+        int[] key = estimateKey(ev);
+        r.tonicPc = key[0];
+        r.minorKey = key[1] == 1;
+        r.keyName = TONIC_NAMES[r.tonicPc] + (r.minorKey ? "m" : "");
+        r.keyLabel = r.minorKey
+                ? TONIC_NAMES[r.tonicPc] + " 小调（1 = " + TONIC_NAMES[r.tonicPc] + "）"
+                : TONIC_NAMES[r.tonicPc] + " 调（1 = " + TONIC_NAMES[r.tonicPc] + "）";
+        r.beatsPerBar = 4;
+        r.beatDen = 4;
+        r.timeSigNum = 4;
+        r.timeSigDen = 4;
+        r.summary = "共识别 " + ev.length + " 个旋律音 · 估计速度 " + r.bpm + " BPM · 调性 " + r.keyLabel
+                + " · 拍号 " + r.timeSigNum + "/" + r.timeSigDen + "（推定） · 有效音高帧 " + Math.round(r.coveragePercent)
                 + "% · 分析时长 " + MusicMeta.formatDuration(r.durationSec * 1000)
-                + "（自动识谱，节奏与和弦未标注，仅供参考）";
-        int vis = Math.min(notes.size(), 160);
+                + "（本地算法自动估计节拍、时值与调性，仅供旋律记录与练习参考）";
+
+        // Quantise the first 160 notes to a sixteenth-note grid so the printed score is readable.
+        int origin = ev[0][1];
+        int grid = Math.max(25, beatMs / 4);
+        int vis = Math.min(ev.length, 160);
         r.midis = new int[vis];
         r.startMs = new int[vis];
+        r.durationsMs = new int[vis];
         for (int i = 0; i < vis; i++) {
-            r.midis[i] = notes.get(i)[0];
-            r.startMs[i] = notes.get(i)[1] * HOP * 1000 / Math.max(1, sr);
+            r.midis[i] = ev[i][0];
+            r.startMs[i] = quantiseStart(ev[i][1], origin, grid);
+            r.durationsMs[i] = Math.round(quantiseBeats(ev[i][2] / (float) beatMs) * beatMs);
         }
+        r.notation = buildNotationText(ev, origin, grid, beatMs, r.keyName, r.tonicPc, r.minorKey);
+        return r;
+    }
 
-        StringBuilder sb = new StringBuilder();
-        int shown = Math.min(notes.size(), 480);
-        int bar = 0;
-        int lineBars = 0;
-        for (int i = 0; i < shown; i++) {
-            int[] n = notes.get(i);
-            if (bar == 0) {
-                if (lineBars == 0) {
-                    int sec = n[1] * HOP / Math.max(1, sr);
-                    if (sb.length() > 0) {
-                        sb.append('\n');
-                    }
-                    sb.append('[').append(String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)).append("] ");
-                } else {
-                    sb.append(" | ");
-                }
-            } else {
-                sb.append(' ');
+    private static final String[] TONIC_NAMES = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    private static final double[] KEY_MAJOR = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
+    private static final double[] KEY_MINOR = {6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17};
+    private static final double[] DUR_BEATS = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0};
+
+    private static int quantiseStart(int startMs, int origin, int grid) {
+        return origin + Math.round((startMs - origin) / (float) grid) * grid;
+    }
+
+    /** Snap a duration (in beats) to a standard note value: 16th, 8th, dotted 8th, quarter, dotted quarter, half, dotted half, whole. */
+    private static float quantiseBeats(float beats) {
+        if (Float.isNaN(beats) || beats <= 0f) {
+            return 0.25f;
+        }
+        float best = 1f;
+        float bestDiff = Float.MAX_VALUE;
+        for (double d : DUR_BEATS) {
+            float diff = (float) Math.abs(d - beats);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = (float) d;
             }
-            sb.append(notationOf(n[0]));
-            bar++;
-            if (bar >= 8) {
-                bar = 0;
-                lineBars++;
-                if (lineBars >= 4) {
-                    lineBars = 0;
+        }
+        return best;
+    }
+
+    /** Run-length note events: {midi, startMs, durMs}. Uses the same median filter as {@link #smoothNotes}. */
+    private static List<int[]> noteEvents(Frame[] frames, int sr) {
+        int n = frames.length;
+        int[] midi = new int[n];
+        for (int i = 0; i < n; i++) {
+            midi[i] = frames[i] != null && frames[i].voiced
+                    ? (int) Math.round(69 + 12 * Math.log(frames[i].freq / 440.0) / Math.log(2)) : -1;
+        }
+        int[] med = new int[n];
+        for (int i = 0; i < n; i++) {
+            int a = i > 0 && midi[i - 1] > 0 ? midi[i - 1] : -1;
+            int b = midi[i];
+            int c2 = i + 1 < n && midi[i + 1] > 0 ? midi[i + 1] : -1;
+            int[] v = new int[3];
+            int k = 0;
+            if (a > 0) {
+                v[k++] = a;
+            }
+            if (b > 0) {
+                v[k++] = b;
+            }
+            if (c2 > 0) {
+                v[k++] = c2;
+            }
+            if (k == 0) {
+                med[i] = -1;
+            } else {
+                Arrays.sort(v, 0, k);
+                med[i] = v[k / 2];
+            }
+        }
+        for (int i = 1; i + 1 < n; i++) {
+            if (med[i] > 0 && med[i - 1] != med[i] && med[i + 1] != med[i]) {
+                if (med[i - 1] == med[i + 1]) {
+                    med[i] = med[i - 1];
+                } else if (med[i - 1] < 0 && med[i + 1] < 0) {
+                    med[i] = -1;
                 }
             }
         }
-        if (notes.size() > shown) {
+        List<int[]> out = new ArrayList<>();
+        int i = 0;
+        while (i < n) {
+            int m = med[i];
+            int j = i + 1;
+            while (j < n && med[j] == m) {
+                j++;
+            }
+            if (m >= 36 && m <= 96) {
+                int startMs = i * HOP * 1000 / Math.max(1, sr);
+                int durMs = Math.max(50, (j - i) * HOP * 1000 / Math.max(1, sr));
+                out.add(new int[]{m, startMs, durMs});
+            }
+            i = j;
+        }
+        return out;
+    }
+
+    /** Autocorrelation of the onset impulse train → integer BPM folded into 60–150. */
+    private static int estimateBpm(int[][] ev, int sr) {
+        if (ev == null || ev.length < 4) {
+            return 96;
+        }
+        int last = ev[ev.length - 1][1] * sr / 1000 / HOP + 4;
+        double[] onset = new double[last + 2];
+        for (int[] e : ev) {
+            int f = (int) Math.round(e[1] * (sr / 1000.0) / HOP);
+            if (f >= 0 && f < onset.length) {
+                onset[f] += 1.0;
+            }
+        }
+        double[] on = new double[last + 2];
+        for (int i = 0; i < last + 2; i++) {
+            double v = onset[i] * 0.6;
+            if (i > 0) {
+                v += onset[i - 1] * 0.2;
+            }
+            if (i + 1 < onset.length) {
+                v += onset[i + 1] * 0.2;
+            }
+            on[i] = v;
+        }
+        double hopSec = (double) HOP / Math.max(1, sr);
+        int minLag = Math.max(2, (int) Math.floor(60.0 / (180.0 * hopSec)));
+        int maxLag = Math.max(minLag + 2, (int) Math.ceil(60.0 / (50.0 * hopSec)));
+        double[] sc = new double[maxLag + 2];
+        double best = -1;
+        int bestLag = -1;
+        for (int lag = minLag; lag <= maxLag && lag < on.length; lag++) {
+            double s = 0;
+            for (int i = 0; i + lag < on.length; i++) {
+                s += on[i] * on[i + lag];
+            }
+            double bpm = 60.0 / (lag * hopSec);
+            if (bpm >= 70 && bpm <= 130) {
+                s *= 1.08;
+            }
+            sc[lag] = s;
+            if (s > best) {
+                best = s;
+                bestLag = lag;
+            }
+        }
+        if (bestLag < 0 || best <= 0) {
+            return 96;
+        }
+        int lag = bestLag;
+        // Avoid half-time estimates when the double-time lag is nearly as strong.
+        int half = Math.round(lag / 2.0f);
+        if (half >= minLag && half < lag && sc[half] >= best * 0.86) {
+            double b2 = 60.0 / (half * hopSec);
+            if (b2 >= 60 && b2 <= 165) {
+                lag = half;
+            }
+        }
+        // Prefer halving very fast pulse into a comfortable tempo when the 2-beat lag fits.
+        int dbl = lag * 2;
+        if (dbl <= maxLag && sc[dbl] >= best * 0.92) {
+            double b2 = 60.0 / (dbl * hopSec);
+            if (b2 >= 65) {
+                lag = dbl;
+            }
+        }
+        double bpm = 60.0 / (lag * hopSec);
+        while (bpm < 60) {
+            bpm *= 2;
+        }
+        while (bpm > 150) {
+            bpm /= 2;
+        }
+        return (int) Math.round(bpm);
+    }
+
+    /** Krumhansl–Schmuckler key profile correlation on duration-weighted pitch classes → {tonicPc, minor(1)/major(0)}. */
+    private static int[] estimateKey(int[][] ev) {
+        double[] hist = new double[12];
+        double total = 0;
+        for (int[] e : ev) {
+            int pc = ((e[0] % 12) + 12) % 12;
+            double w = Math.max(0.25, e[2] / 1000.0);
+            hist[pc] += w;
+            total += w;
+        }
+        if (total <= 0) {
+            return new int[]{0, 0};
+        }
+        for (int i = 0; i < 12; i++) {
+            hist[i] /= total;
+        }
+        double best = -2;
+        int bestTonic = 0;
+        int bestMinor = 0;
+        for (int tonic = 0; tonic < 12; tonic++) {
+            for (int mode = 0; mode < 2; mode++) {
+                double[] prof = mode == 0 ? KEY_MAJOR : KEY_MINOR;
+                double c = correlation(hist, prof, tonic);
+                if (c > best) {
+                    best = c;
+                    bestTonic = tonic;
+                    bestMinor = mode;
+                }
+            }
+        }
+        return new int[]{bestTonic, bestMinor};
+    }
+
+    private static double correlation(double[] hist, double[] profile, int tonic) {
+        double mx = 0, my = 0;
+        for (int i = 0; i < 12; i++) {
+            mx += hist[i];
+            my += profile[i];
+        }
+        mx /= 12.0;
+        my /= 12.0;
+        double num = 0, dx = 0, dy = 0;
+        for (int i = 0; i < 12; i++) {
+            double x = hist[i] - mx;
+            double y = profile[(i - tonic + 12) % 12] - my;
+            num += x * y;
+            dx += x * x;
+            dy += y * y;
+        }
+        double den = Math.sqrt(dx * dy);
+        return den > 1e-12 ? num / den : 0;
+    }
+
+    /** MIDI → numbered notation in the estimated key (1 = tonic), with ' and , for octaves and # for chromatic notes. */
+    public static String notationOfKey(int midi, int tonicPc, boolean minor) {
+        int rel = midi - (60 + tonicPc);
+        int octShift = Math.floorDiv(rel, 12);
+        int pc = ((rel % 12) + 12) % 12;
+        String[] major = {"1", "#1", "2", "#2", "3", "4", "#4", "5", "#5", "6", "#6", "7"};
+        String[] minorMap = {"1", "#1", "2", "3", "#3", "4", "#4", "5", "#5", "6", "#6", "7"};
+        String s = (minor ? minorMap : major)[pc];
+        StringBuilder sb = new StringBuilder(s);
+        if (octShift > 0) {
+            for (int k = 0; k < Math.min(2, octShift); k++) {
+                sb.append('\'');
+            }
+        } else if (octShift < 0) {
+            for (int k = 0; k < Math.min(2, -octShift); k++) {
+                sb.append(',');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String durationSuffix(float beats) {
+        if (beats >= 3.9f) {
+            return " - - -";
+        }
+        if (beats >= 2.9f) {
+            return " - -";
+        }
+        if (beats >= 1.9f) {
+            return " -";
+        }
+        if (beats >= 1.4f) {
+            return "· -";
+        }
+        if (beats >= 0.9f) {
+            return "";
+        }
+        if (beats >= 0.7f) {
+            return "·";
+        }
+        if (beats >= 0.4f) {
+            return "_";
+        }
+        return "__";
+    }
+
+    /** Text notation with key / tempo header, bars and note-value marks; up to 480 notes. */
+    private static String buildNotationText(int[][] ev, int origin, int grid, int beatMs, String keyName,
+                                            int tonicPc, boolean minor) {
+        StringBuilder sb = new StringBuilder();
+        int shown = Math.min(ev.length, 480);
+        double cursor = 0; // in quarter-note beats from origin
+        int[] st = new int[]{0, 0}; // [barBeats × 100, barsInLine]
+        for (int i = 0; i < shown; i++) {
+            double startBeat = Math.round((ev[i][1] - origin) / (double) grid) * (grid / (double) beatMs);
+            double gap = startBeat - cursor;
+            if (gap >= 1.5) {
+                int rest = Math.min(8, (int) Math.floor(gap + 0.25));
+                for (int k = 0; k < rest; k++) {
+                    emitToken(sb, "0", 1.0f, ev[i][1], st, false);
+                    cursor += 1.0;
+                }
+            }
+            float beats = quantiseBeats(ev[i][2] / (float) beatMs);
+            String token = notationOfKey(ev[i][0], tonicPc, minor);
+            emitToken(sb, token, beats, ev[i][1], st, true);
+            cursor = Math.max(cursor, startBeat) + beats;
+        }
+        if (ev.length > shown) {
             sb.append("\n…（仅显示前 ").append(shown).append(" 个音符）");
         }
-        r.notation = sb.toString();
-        return r;
+        return sb.toString().trim();
+    }
+
+    /** Emit one notation token, inserting barlines every 4 beats and timestamps every 4 bars (st = {barBeats×100, barsInLine}). */
+    private static void emitToken(StringBuilder sb, String token, float beats, int atMs, int[] st, boolean withSuffix) {
+        final int barCap = 400;
+        int b100 = Math.round(beats * 100);
+        if (st[0] > 0 && st[0] + b100 > barCap) {
+            sb.append("| ");
+            st[0] = 0;
+            st[1]++;
+            if (st[1] >= 4) {
+                sb.append('\n');
+                st[1] = 0;
+            }
+        }
+        if (st[0] == 0 && (sb.length() == 0 || sb.charAt(sb.length() - 1) == '\n')) {
+            int sec = Math.max(0, atMs / 1000);
+            sb.append('[').append(String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)).append("] ");
+        }
+        sb.append(token);
+        if (withSuffix) {
+            sb.append(durationSuffix(beats));
+        }
+        sb.append(' ');
+        st[0] += b100;
+        if (st[0] >= barCap) {
+            sb.append("| ");
+            st[0] = 0;
+            st[1]++;
+            if (st[1] >= 4) {
+                sb.append('\n');
+                st[1] = 0;
+            }
+        }
     }
 
     private static String baseName(String fileName) {
@@ -227,7 +568,15 @@ public final class MusicAi {
                     if (voiced < 4) {
                         throw new IOException("没有识别到清晰的旋律音高，无法自动改编（纯节奏 / 噪音音频暂不支持）");
                     }
-                    short[] out = renderMelody(frames, d.sr, ins);
+                    List<int[]> nev = noteEvents(frames, d.sr);
+                    int[][] nevArr = nev.toArray(new int[nev.size()][]);
+                    int arrBpm = estimateBpm(nevArr, d.sr);
+                    if (arrBpm < 40) {
+                        arrBpm = 96;
+                    }
+                    int[] arrKey = estimateKey(nevArr);
+                    int[] chordCounter = new int[1];
+                    short[] out = renderMelody(frames, d.sr, ins, arrBpm, arrKey[0], arrKey[1] == 1, chordCounter);
                     if (out == null || out.length == 0) {
                         throw new IOException("改编结果为空");
                     }
@@ -242,6 +591,9 @@ public final class MusicAi {
                     r.durationSec = out.length / Math.max(1, d.sr);
                     r.noteCount = smoothNotes(frames).size();
                     r.coveragePercent = 100f * voiced / Math.max(1, frames.length);
+                    r.chordNotes = chordCounter[0];
+                    r.bpm = arrBpm;
+                    r.keyName = TONIC_NAMES[arrKey[0]] + (arrKey[1] == 1 ? "m" : "");
 
                     Community.AiTrack tr = new Community.AiTrack();
                     tr.name = r.title + " · " + ins + "改编";
@@ -487,8 +839,13 @@ public final class MusicAi {
         return new Timbre(new double[]{1, 2, 3, 4}, new double[]{1.0, 0.42, 0.2, 0.09}, 0.006, 1.6, 0.95, 0);
     }
 
-    /** Render the tracked melody frames into a mono 16-bit PCM signal with the instrument timbre. */
-    private static short[] renderMelody(Frame[] frames, int sr, String instrument) {
+    /**
+     * Render the tracked melody frames into a mono 16-bit PCM signal with the instrument timbre,
+     * then layer chord/bass accompaniment and a soft feedback echo (v1.1.0 local arrangement).
+     * Chord progression is chosen per melody note from the estimated key (I–V–vi–IV family).
+     */
+    private static short[] renderMelody(Frame[] frames, int sr, String instrument, int bpm, int tonicPc,
+                                        boolean minor, int[] chordCounter) {
         int n = frames.length;
         if (n == 0) {
             return null;
@@ -579,7 +936,53 @@ public final class MusicAi {
                 buf[base + j] += frameOut[j];
             }
         }
-        // find peak and normalise to ~0.72 full scale
+        // ---- v1.1.0: add chord / bass accompaniment under each melody note ----
+        int ci = 0;
+        while (ci < n) {
+            int m = med[ci];
+            int cj = ci + 1;
+            while (cj < n && med[cj] == m) {
+                cj++;
+            }
+            if (m > 0 && chordCounter != null) {
+                int eff = m + tb.transpose;
+                if (eff < 24 || eff > 108) {
+                    eff = m;
+                }
+                int startSample = ci * HOP;
+                int endSample = Math.min(total, cj * HOP + FRAME_LEN / 2);
+                double durSec = Math.max(0.20, (endSample - startSample) / (double) sr);
+                if (durSec > 2.2) {
+                    durSec = 2.2;
+                }
+                int[] ch = chordFor(m, tonicPc, minor);
+                int rootMidi = 48 + tonicPc + ch[0];
+                if (rootMidi > 59) {
+                    rootMidi -= 12;
+                }
+                int[] tones = {rootMidi - 12, rootMidi, rootMidi + ch[1], rootMidi + 7, rootMidi + 12};
+                double[] amps = {0.30, 0.20, 0.14, 0.13, 0.07};
+                for (int k = 0; k < tones.length; k++) {
+                    addPad(buf, sr, tones[k], startSample, durSec + 0.30, amps[k],
+                            k == 0 ? 0.03 : 0.07, 0.85 + k * 0.10);
+                    chordCounter[0]++;
+                }
+            }
+            ci = cj;
+        }
+
+        // ---- v1.1.0: soft feedback echo (eighth-note delay + gentle low-pass) for space / warmth ----
+        int delay = Math.max(1, (int) Math.round(sr * (60.0 / Math.max(60, bpm)) * 0.5));
+        if (delay < total) {
+            float lp = 0f;
+            for (int i = delay; i < total; i++) {
+                // one-pole low-pass on the delayed copy so repeats get progressively darker
+                lp += 0.35f * ((buf[i - delay] * 0.22f) - lp);
+                buf[i] += lp;
+            }
+        }
+
+        // find peak and normalise to ~0.82 full scale
         float peak = 0;
         for (float v : buf) {
             float a = Math.abs(v);
@@ -590,7 +993,7 @@ public final class MusicAi {
         if (peak < 1e-4f) {
             return null;
         }
-        float scale = 0.72f / peak;
+        float scale = 0.82f / peak;
         // trim trailing silence
         int end = buf.length;
         while (end > 0 && Math.abs(buf[end - 1]) < 1e-5f) {
@@ -607,6 +1010,71 @@ public final class MusicAi {
             out[i] = (short) v;
         }
         return out;
+    }
+
+    /** Pick a diatonic triad for a melody note: returns {root semitones from tonic, third (3 or 4)}. */
+    private static int[] chordFor(int midi, int tonicPc, boolean minor) {
+        int rel = ((midi - tonicPc) % 12 + 12) % 12;
+        int[][] cands = minor
+                ? new int[][]{{0, 3}, {8, 4}, {3, 4}, {5, 3}, {7, 3}, {10, 4}, {2, 3}}
+                : new int[][]{{0, 4}, {7, 4}, {5, 4}, {9, 3}, {2, 3}, {4, 3}, {11, 3}};
+        for (int[] c : cands) {
+            int r = c[0];
+            int t = c[1];
+            if (rel == r || rel == (r + t) % 12 || rel == (r + 7) % 12) {
+                return c;
+            }
+        }
+        return cands[0];
+    }
+
+    /** Add a soft pad note (3 harmonics, slow attack, exponential decay, short release) into buf. */
+    private static void addPad(float[] buf, int sr, int midi, int start, double durSec, double amp,
+                               double attackSec, double decayPerSec) {
+        if (buf == null || start < 0 || start >= buf.length || midi < 24 || midi > 108) {
+            return;
+        }
+        double freq = 440.0 * Math.pow(2.0, (midi - 69) / 12.0);
+        if (freq > sr * 0.45) {
+            return;
+        }
+        int len = (int) Math.round(durSec * sr);
+        if (len <= 0) {
+            return;
+        }
+        int attack = Math.max(1, (int) Math.round(attackSec * sr));
+        int release = Math.max(1, (int) Math.round(0.12 * sr));
+        double[] harm = {1.0, 2.0, 3.0};
+        double[] ha = {1.0, 0.30, 0.12};
+        double[] ph = new double[3];
+        for (int j = 0; j < len; j++) {
+            int idx = start + j;
+            if (idx >= buf.length) {
+                break;
+            }
+            double t = (double) j / sr;
+            double env = amp * Math.exp(-decayPerSec * t);
+            if (j < attack) {
+                env *= (double) (j + 1) / attack;
+            }
+            int remain = len - j;
+            if (remain < release) {
+                env *= (double) remain / release;
+            }
+            double s = 0;
+            for (int k = 0; k < harm.length; k++) {
+                double f = freq * harm[k];
+                if (f >= sr * 0.45) {
+                    continue;
+                }
+                s += ha[k] * Math.sin(ph[k]);
+                ph[k] += 2.0 * Math.PI * f / sr;
+                if (ph[k] > 2.0 * Math.PI) {
+                    ph[k] -= 2.0 * Math.PI;
+                }
+            }
+            buf[idx] += (float) (s * env);
+        }
     }
 
     private static void writeWav(File out, short[] pcm, int sampleRate) throws IOException {

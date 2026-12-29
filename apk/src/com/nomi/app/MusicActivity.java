@@ -25,6 +25,10 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * v0.9.3 独立音乐页（播放页右上角「⋯」/ 播放设置页右上角进入）：
@@ -68,6 +72,14 @@ public final class MusicActivity extends Activity {
     private long lyrHoldUntil = 0L;
     private LinearLayout libList;
     private TextView lrcOffsetBtn;
+
+    // v1.1.0: all metadata / lyrics file IO runs off the main thread, so switching tabs and
+    // tapping "信息 / 歌词·曲库" from the player's "⋯" entry can never be blocked by MediaMetadataRetriever.
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private final Map<String, String[]> infoCache = new ConcurrentHashMap<>();
+    private int libToken = 0;
+    private int lyrToken = 0;
+    private int metaToken = 0;
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -133,6 +145,10 @@ public final class MusicActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacks(tickRunnable);
         dismissEditSheet();
+        try {
+            bg.shutdownNow();
+        } catch (Throwable ignored) {
+        }
         super.onDestroy();
     }
 
@@ -284,15 +300,32 @@ public final class MusicActivity extends Activity {
             return;
         }
         npFile = nm;
+        final int tok = ++metaToken;
         if (nm.length() == 0) {
-            fillMeta(null);
+            fillMeta(null, null);
             return;
         }
-        MusicMeta.Meta m = MusicMeta.read(this, nm);
-        fillMeta(m);
+        final String name = nm;
+        final android.content.Context app = getApplicationContext();
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final MusicMeta.Meta m = MusicMeta.read(app, name);
+                final MusicMeta.Lyrics ly = MusicMeta.lyrics(app, name);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tok != metaToken || metaGroup == null || tab != 0 || isFinishing()) {
+                            return;
+                        }
+                        fillMeta(m, ly);
+                    }
+                });
+            }
+        });
     }
 
-    private void fillMeta(MusicMeta.Meta m) {
+    private void fillMeta(MusicMeta.Meta m, MusicMeta.Lyrics ly) {
         if (metaGroup == null) {
             return;
         }
@@ -301,8 +334,9 @@ public final class MusicActivity extends Activity {
             addKv("提示", "还没有本地音乐；到「歌词·曲库」导入后这里会显示歌曲的元数据与内嵌封面", true);
             return;
         }
-        File f = new File(m.path);
-        MusicMeta.Lyrics ly = MusicMeta.lyrics(this, f);
+        if (ly == null) {
+            ly = MusicMeta.lyrics(this, m.path);
+        }
         String lyrInfo = ly.isEmpty() ? "暂无歌词" : ly.source + (ly.synced ? "（时间轴）" : "（纯文本）");
         addKv("歌名", emptyDash(m.title), true);
         addKv("歌手", emptyDash(m.artist), false);
@@ -690,11 +724,13 @@ public final class MusicActivity extends Activity {
         if (lyrBox == null) {
             return;
         }
-        lyrBox.removeAllViews();
+        final int tok = ++lyrToken;
+        final LinearLayout box = lyrBox;
+        box.removeAllViews();
         lineViews = new ArrayList<>();
         lyr = null;
         lastLine = -2;
-        String nm = lyricsTrackName();
+        final String nm = lyricsTrackName();
         lyrShownFile = nm;
         refreshLrcOffsetLabel(nm);
         if (nm.length() == 0) {
@@ -704,12 +740,40 @@ public final class MusicActivity extends Activity {
             addLyricsHint("先在下方「本地曲库」导入音乐，\n再点击音乐文件选择对应的 .lrc 歌词文件导入。");
             return;
         }
-        MusicMeta.Meta m = MusicMeta.read(this, nm);
-        MusicMeta.Lyrics ly = MusicMeta.lyrics(this, nm);
+        if (lyrSource != null) {
+            lyrSource.setText("正在读取歌词…");
+        }
+        final android.content.Context app = getApplicationContext();
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final MusicMeta.Meta m = MusicMeta.read(app, nm);
+                final MusicMeta.Lyrics ly = MusicMeta.lyrics(app, nm);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tok != lyrToken || lyrBox != box || tab != 1 || isFinishing()) {
+                            return;
+                        }
+                        renderLyrics(nm, m, ly);
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderLyrics(String nm, MusicMeta.Meta m, MusicMeta.Lyrics ly) {
+        if (lyrBox == null) {
+            return;
+        }
+        final String title = m != null && m.title != null && m.title.length() > 0 ? m.title : nm;
         lyr = ly;
+        if (ly == null) {
+            ly = new MusicMeta.Lyrics();
+        }
         if (ly.isEmpty()) {
             if (lyrSource != null) {
-                lyrSource.setText("《" + m.title + "》 · 暂无歌词");
+                lyrSource.setText("《" + title + "》 · 暂无歌词");
             }
             addLyricsHint("暂无歌词\n\n正在自动联网匹配歌词（按歌名 / 歌手检索免费歌词并保存为 .lrc）；\n也可以点击下方按钮导入本地 .lrc 歌词文件，或点击音乐文件选择「联网匹配歌词」重试；\n也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
             addLyricsPickBtn(nm);
@@ -719,7 +783,7 @@ public final class MusicActivity extends Activity {
         if (lyrSource != null) {
             float off = Prefs.lrcOffsetSec(this, nm);
             String offTxt = Math.abs(off) > 0.001f ? " · 偏移 " + offsetLabel(off).replace("偏移 ", "") : "";
-            lyrSource.setText("《" + m.title + "》 · 歌词来源：" + ly.source + (ly.synced ? " · 时间轴歌词" : " · 纯文本") + offTxt);
+            lyrSource.setText("《" + title + "》 · 歌词来源：" + ly.source + (ly.synced ? " · 时间轴歌词" : " · 纯文本") + offTxt);
         }
         final boolean fromLrc = ly.source != null && ly.source.indexOf(".lrc") >= 0;
         if (!ly.synced) {
@@ -738,7 +802,7 @@ public final class MusicActivity extends Activity {
         }
         for (int i = 0; i < ly.lines.size(); i++) {
             String text = ly.lines.get(i).text;
-            TextView t = Ui.tv(this, text.length() == 0 ? "♪" : text, 15, Ui.TEXT3, false);
+            TextView t = Ui.tv(this, text == null || text.length() == 0 ? "♪" : text, 15, Ui.TEXT3, false);
             t.setPadding(dp(2), dp(8), dp(2), dp(8));
             t.setLineSpacing(dp(2), 1.4f);
             t.setContentDescription(text);
@@ -832,10 +896,31 @@ public final class MusicActivity extends Activity {
         return new String[]{title, artist, dur};
     }
 
+    private static String[] placeholderInfo(File f) {
+        String base = f.getName();
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            base = base.substring(0, dot);
+        }
+        return new String[]{base, "", "--:--"};
+    }
+
+    private String libSubText(String nm, String[] info, boolean isCur) {
+        File f = new File(Library.musicDir(this), nm);
+        File lrcSide = MusicMeta.findLrc(f);
+        String artist = info != null && info.length > 1 && info[1] != null ? info[1] : "";
+        String sub = (artist.length() > 0 ? artist + " · " : "") + (lrcSide != null ? "歌词：" + lrcSide.getName() : "本地音频");
+        if (isCur) {
+            sub = (Ambience.musicPlaying() ? "正在播放 · " : "已暂停 · ") + sub;
+        }
+        return sub;
+    }
+
     private void refreshLibrary() {
         if (libList == null) {
             return;
         }
+        final int tok = ++libToken;
         libList.removeAllViews();
         List<String> names = Ambience.musicNames(this);
         if (names.isEmpty()) {
@@ -874,10 +959,17 @@ public final class MusicActivity extends Activity {
         final boolean curActive = Ambience.musicPlaying() || Ambience.isMusicPaused();
         final String lyricNm = lyricsTrackName();
         File dir = Library.musicDir(this);
+        final List<Runnable> pending = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
             final String nm = names.get(i);
             final File f = new File(dir, nm);
-            String[] info = quickInfo(f);
+            final String cacheKey = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
+            String[] info = infoCache.get(cacheKey);
+            final boolean needInfo = info == null;
+            if (info == null) {
+                info = placeholderInfo(f);
+            }
+            final String[] shownInfo = info;
             boolean isCur = curActive && nm.equals(curName);
             boolean isLyr = nm.equals(lyricNm);
             LinearLayout row = Ui.row(this);
@@ -897,17 +989,14 @@ public final class MusicActivity extends Activity {
             nt.setSingleLine(true);
             nt.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             col.addView(nt);
-            File lrcSide = MusicMeta.findLrc(f);
-            String sub = (info[1].length() > 0 ? info[1] + " · " : "") + (lrcSide != null ? "歌词：" + lrcSide.getName() : "本地音频");
-            if (isCur) {
-                sub = (Ambience.musicPlaying() ? "正在播放 · " : "已暂停 · ") + sub;
-            }
-            TextView st = Ui.tv(this, sub, 10.5f, isCur ? Ui.OK : Ui.TEXT3, false);
+            TextView st = Ui.tv(this, libSubText(nm, shownInfo, isCur), 10.5f, isCur ? Ui.OK : Ui.TEXT3, false);
             st.setSingleLine(true);
             st.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(st);
             row.addView(col);
-            TextView dur = Ui.tnum(this, info[2], 10.5f, Ui.TEXT3, false);
+            final TextView stRef = st;
+            TextView dur = Ui.tnum(this, shownInfo.length > 2 ? shownInfo[2] : "--:--", 10.5f, Ui.TEXT3, false);
+            final TextView durRef = dur;
             dur.setPadding(dp(8), 0, dp(6), 0);
             row.addView(dur);
             TextView edit = Ui.tv(this, "编辑 ›", 11.5f, Ui.BRAND, true);
@@ -924,6 +1013,44 @@ public final class MusicActivity extends Activity {
                 }
             });
             libList.addView(row, Ui.lpMatchWrap());
+            if (needInfo) {
+                pending.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String[] got = quickInfo(f);
+                        infoCache.put(cacheKey, got);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (tok != libToken || tab != 1 || isFinishing()) {
+                                    return;
+                                }
+                                durRef.setText(got.length > 2 ? got[2] : "--:--");
+                                boolean nowCur = nm.equals(Ambience.currentMusicName())
+                                        && (Ambience.musicPlaying() || Ambience.isMusicPaused());
+                                stRef.setText(libSubText(nm, got, nowCur));
+                                stRef.setTextColor(nowCur ? Ui.OK : Ui.TEXT3);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        if (!pending.isEmpty()) {
+            bg.execute(new Runnable() {
+                @Override
+                public void run() {
+                    for (Runnable r : pending) {
+                        if (tok != libToken) {
+                            break;
+                        }
+                        try {
+                            r.run();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            });
         }
     }
 

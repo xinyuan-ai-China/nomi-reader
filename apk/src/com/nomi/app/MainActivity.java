@@ -1918,6 +1918,25 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                     }
                 }));
 
+        boolean isBookFile = "txt".equalsIgnoreCase(b.format) || "epub".equalsIgnoreCase(b.format);
+        if (isBookFile) {
+            String aiState = BookAi.hasCleaned(this, b.id) ? "已整理 · 可重新整理或清除整理稿" : "先清理排版与段落，再识别人物与形象";
+            box.addView(sheetAction("✦", "AI 整理与人物识别", aiState, false,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            closeSheets();
+                            try {
+                                Intent i = new Intent(MainActivity.this, AdvancedDeveloperActivity.class);
+                                i.putExtra(AdvancedDeveloperActivity.EXTRA_BOOK_ID, b.id);
+                                startActivity(i);
+                            } catch (Throwable t) {
+                                Ui.toast(MainActivity.this, "暂时无法打开书稿整理");
+                            }
+                        }
+                    }));
+        }
+
         box.addView(sheetAction("✕", "从资产移除", "同时清除本地缓存语音、角色与进度，且无法恢复", true,
                 new View.OnClickListener() {
                     @Override

@@ -2,6 +2,8 @@ package com.nomi.app;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.ProgressDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -29,6 +31,8 @@ import java.util.Set;
  */
 public class AdvancedDeveloperActivity extends Activity {
 
+    public static final String EXTRA_BOOK_ID = "book_id";
+
     private LinearLayout providerBox;
     private TextView providerNow;
     private TextView systemTtsSummary;
@@ -37,7 +41,10 @@ public class AdvancedDeveloperActivity extends Activity {
     private EditText llmBase;
     private EditText llmKey;
     private EditText llmModel;
+    private EditText llmPriceIn;
+    private EditText llmPriceOut;
     private Dialog sheet;
+    private boolean autoBookOpened = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,6 +55,22 @@ public class AdvancedDeveloperActivity extends Activity {
         Ui.syncBars(this);
         refreshSystemTts();
         refreshProviders();
+        openBookFromIntent();
+    }
+
+    private void openBookFromIntent() {
+        if (autoBookOpened || getIntent() == null) {
+            return;
+        }
+        final String bid = getIntent().getStringExtra(EXTRA_BOOK_ID);
+        if (bid == null || bid.length() == 0) {
+            return;
+        }
+        autoBookOpened = true;
+        getIntent().removeExtra(EXTRA_BOOK_ID);
+        if (Library.get(this, bid) != null) {
+            openBookAiConfirm(bid);
+        }
     }
 
     @Override
@@ -118,8 +141,9 @@ public class AdvancedDeveloperActivity extends Activity {
 
         buildTtsSection(page);
         buildLlmSection(page);
+        buildBookAiSection(page);
 
-        TextView foot = Ui.tv(this, "播放相关设置（朗读模式、声线、语速、混音、定时等）都在播放页右上角「⋯」的播放设置里；这里只保留朗读引擎与 AI 接口等工程参数。", 11, Ui.TEXT3, false);
+        TextView foot = Ui.tv(this, "播放相关设置（朗读模式、声线、语速、混音、定时等）都在播放页右上角「⋯」的播放设置里；这里保留朗读引擎、AI 接口与书稿整理等工程参数。", 11, Ui.TEXT3, false);
         foot.setLineSpacing(Ui.dp(this, 2), 1.45f);
         foot.setPadding(Ui.dp(this, 2), Ui.dp(this, 18), Ui.dp(this, 2), 0);
         page.addView(foot, Ui.lpMatchWrap());
@@ -198,7 +222,7 @@ public class AdvancedDeveloperActivity extends Activity {
         sysBtns.addView(retry, w2);
         sysCard.addView(sysBtns);
 
-        TextView sysNote = Ui.tv(this, "播放时会自动尝试所有系统 TTS 引擎并优先中文；不可用时自动改用下方「诺眠离线语音」，无需额外设置。", 12, Ui.MUTED, false);
+        TextView sysNote = Ui.tv(this, "v1.1.0 起默认使用系统朗读（内置）：播放时会自动尝试所有系统 TTS 引擎并优先中文；不可用时自动改用下方「诺眠离线语音」，无需额外设置。", 12, Ui.MUTED, false);
         sysNote.setLineSpacing(Ui.dp(this, 3), 1.4f);
         LinearLayout.LayoutParams snlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         snlp.topMargin = Ui.dp(this, 12);
@@ -243,7 +267,7 @@ public class AdvancedDeveloperActivity extends Activity {
         pclp.topMargin = Ui.dp(this, 12);
 
         provCard.addView(Ui.tv(this, "全部朗读引擎", 15, Ui.TEXT, true));
-        TextView hint = Ui.tv(this, "点选即可切换当前使用的引擎。也可以添加自己的云端朗读接口，获得更自然、更有感情的声音；未配置或调用失败时会自动退回本地朗读。API Key 只保存在本机。", 12, Ui.MUTED, false);
+        TextView hint = Ui.tv(this, "点选即可切换当前使用的引擎（默认「系统朗读（内置）」）。「nomi_tts（PRO专享）」预留 API Key 与多线路代理，可一次启用多条线路并自动轮换/故障转移；也可以添加自己的云端朗读接口。未配置或调用失败时会自动退回本地朗读。API Key 只保存在本机。", 12, Ui.MUTED, false);
         hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.topMargin = Ui.dp(this, 6);
@@ -357,7 +381,7 @@ public class AdvancedDeveloperActivity extends Activity {
         page.addView(sectionHeader("AI 设置（可选）"));
         LinearLayout card = cardBox();
 
-        TextView hint = Ui.tv(this, "用于「三人视角解说」「哄睡故事」的改编与「AI 识别角色」。支持 OpenAI 兼容的 Chat Completions 接口（如 OpenAI、DeepSeek、通义、硅基流动等，按其文档填写 Base URL）。不配置时相关模式使用离线模板，不影响听书。", 12, Ui.MUTED, false);
+        TextView hint = Ui.tv(this, "用于书稿一键排版/段落整理、人物识别与形象提取、「三人视角解说」「哄睡故事」的改编与「AI 识别角色」。支持 OpenAI 兼容的 Chat Completions 接口（如 OpenAI、DeepSeek、通义、硅基流动等，按其文档填写 Base URL）。不配置时相关模式使用离线模板，书稿整理只走本地规则。", 12, Ui.MUTED, false);
         hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
         card.addView(hint);
 
@@ -367,9 +391,13 @@ public class AdvancedDeveloperActivity extends Activity {
         llmBase.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         llmKey = Ui.edit(this, "API Key（仅保存在本机）", Prefs.llmKey(this), false);
         llmModel = Ui.edit(this, "模型名，如 gpt-4o-mini / deepseek-chat", Prefs.llmModel(this), false);
+        llmPriceIn = Ui.edit(this, "输入单价：元 / 百万 tokens（可选）", priceText(Prefs.llmPriceIn(this)), false);
+        llmPriceOut = Ui.edit(this, "输出单价：元 / 百万 tokens（可选）", priceText(Prefs.llmPriceOut(this)), false);
         llmBox.addView(Ui.field(this, "Base URL", llmBase));
         llmBox.addView(Ui.field(this, "API Key", llmKey));
         llmBox.addView(Ui.field(this, "模型", llmModel));
+        llmBox.addView(Ui.field(this, "输入费率（元 / 百万 tokens，用于书稿整理预估）", llmPriceIn));
+        llmBox.addView(Ui.field(this, "输出费率（元 / 百万 tokens，用于书稿整理预估）", llmPriceOut));
 
         TextView saveLlm = Ui.primaryBtn(this, "保存 AI 设置");
         saveLlm.setTextSize(14);
@@ -377,6 +405,7 @@ public class AdvancedDeveloperActivity extends Activity {
             @Override
             public void onClick(View v) {
                 Prefs.setLlm(AdvancedDeveloperActivity.this, text(llmBase), text(llmKey), text(llmModel));
+                Prefs.setLlmPrices(AdvancedDeveloperActivity.this, parsePrice(llmPriceIn), parsePrice(llmPriceOut));
                 Ui.toast(AdvancedDeveloperActivity.this, "AI 设置已保存到本机");
             }
         });
@@ -387,10 +416,317 @@ public class AdvancedDeveloperActivity extends Activity {
         page.addView(card, cardLp());
     }
 
+    private static String priceText(float v) {
+        if (v <= 0f) {
+            return "";
+        }
+        return String.valueOf(v);
+    }
+
+    private static float parsePrice(EditText e) {
+        try {
+            String t = text(e).replace("¥", "").replace("￥", "").replace(",", "");
+            if (t.length() == 0) {
+                return 0f;
+            }
+            float v = Float.parseFloat(t);
+            return Float.isNaN(v) || v < 0f ? 0f : v;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    // ------------------------------------------------------------ Book AI (cleanup + characters)
+
+    private void buildBookAiSection(LinearLayout page) {
+        page.addView(sectionHeader("书稿整理与人物识别（AI）"));
+        LinearLayout card = cardBox();
+        TextView hint = Ui.tv(this, "自己上传的 TXT / EPUB 与发现页下载的书，都可以在这里一键做排版/段落整理与人物识别。排版清洗是人物识别、人物形象、扮演读书与三人解说能用起来的前提：整理稿单独保存为 ai_clean.json（不改原文件），播放/阅读/角色识别会自动优先使用它；识别出的角色写入角色表。执行前会先按字数预估 token 与费用，确认后再调用上面配置的 AI 接口；也可随时恢复原文。", 12, Ui.MUTED, false);
+        hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
+        card.addView(hint);
+
+        TextView pick = Ui.primaryBtn(this, "选择书籍并一键整理");
+        pick.setTextSize(14);
+        pick.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openBookAiPicker();
+            }
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 12);
+        card.addView(pick, plp);
+
+        TextView note = Ui.tv(this, "费用说明：按你填写的「输入/输出费率」估算，实际以你的 API 账单为准；不填费率时只显示 token 估算。整理过程中的分块结果会保存断点，可继续；单块失败自动回退本地排版规则。", 11, Ui.TEXT3, false);
+        note.setLineSpacing(Ui.dp(this, 2), 1.4f);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = Ui.dp(this, 8);
+        card.addView(note, nlp);
+        page.addView(card, cardLp());
+    }
+
+    private void openBookAiPicker() {
+        dismissSheet();
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout box = Ui.col(this);
+        TextView head = Ui.tv(this, "选择要整理的书", 17, Ui.TEXT, true);
+        head.setPadding(0, 0, 0, Ui.dp(this, 4));
+        box.addView(head);
+        TextView sub = Ui.tv(this, "支持 TXT / EPUB；整理后的派生稿不会覆盖原始上传文件。", 12, Ui.MUTED, false);
+        sub.setPadding(0, 0, 0, Ui.dp(this, 10));
+        box.addView(sub);
+        List<Library.Book> books = Library.list(this);
+        List<Library.Book> usable = new ArrayList<>();
+        for (Library.Book b : books) {
+            if ("epub".equalsIgnoreCase(b.format) || "txt".equalsIgnoreCase(b.format)) {
+                usable.add(b);
+            }
+        }
+        if (usable.isEmpty()) {
+            box.addView(Ui.tv(this, "书架上还没有 TXT / EPUB 书籍。请先在「资产」导入书籍，或在「发现」加入公版书后再回来。", 13, Ui.TEXT2, false));
+        } else {
+            for (final Library.Book b : usable) {
+                String label = "《" + b.title + "》\n" + BookAi.cleanSummary(this, b.id);
+                TextView opt = Ui.optionRow(this, label, false, false);
+                opt.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        try {
+                            if (holder[0] != null) {
+                                holder[0].dismiss();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        openBookAiConfirm(b.id);
+                    }
+                });
+                box.addView(opt);
+            }
+        }
+        TextView close = Ui.ghostBtn(this, "关闭");
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = Ui.dp(this, 8);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissSheet();
+            }
+        });
+        box.addView(close, clp);
+        holder[0] = Ui.bottomSheet(this, "书稿整理与人物识别", box);
+        sheet = holder[0];
+    }
+
+    private void openBookAiConfirm(final String bookId) {
+        final Library.Book b = Library.get(this, bookId);
+        if (b == null) {
+            Ui.toast(this, "找不到这本书，可能已被移除");
+            return;
+        }
+        final ProgressDialog wait = new ProgressDialog(this);
+        wait.setMessage("正在估算字数与费用…");
+        wait.setCancelable(false);
+        try {
+            wait.show();
+        } catch (Throwable ignored) {
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                BookAi.Estimate est = null;
+                final String[] err = new String[]{""};
+                try {
+                    est = BookAi.estimate(AdvancedDeveloperActivity.this, b, Prefs.llmPriceIn(AdvancedDeveloperActivity.this), Prefs.llmPriceOut(AdvancedDeveloperActivity.this));
+                } catch (Throwable t) {
+                    err[0] = t.getMessage() == null ? t.toString() : t.getMessage();
+                }
+                if (est == null) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                wait.dismiss();
+                            } catch (Throwable ignored) {
+                            }
+                            if (!isFinishing()) {
+                                Ui.toast(AdvancedDeveloperActivity.this, "无法读取书稿：" + err[0]);
+                            }
+                        }
+                    });
+                    return;
+                }
+                final BookAi.Estimate fEst = est;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            wait.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        if (!isFinishing()) {
+                            showBookAiConfirmSheet(b, fEst);
+                        }
+                    }
+                });
+            }
+        }, "nomi-bookai-estimate").start();
+    }
+
+    private void showBookAiConfirmSheet(final Library.Book b, final BookAi.Estimate est) {
+        dismissSheet();
+        LinearLayout box = Ui.col(this);
+        TextView msg = Ui.tv(this, est.summary(b.title), 13, Ui.TEXT_SOFT, false);
+        msg.setLineSpacing(Ui.dp(this, 3), 1.45f);
+        box.addView(msg);
+        if (!Prefs.llm(this).ok()) {
+            TextView warn = Ui.tv(this, "尚未配置可用的 AI 接口（Base URL / API Key / 模型）：本次只会执行本地规则排版与本地角色提取，不会产生 API 费用。配置 AI 后可重新整理（会覆盖当前整理稿）。", 12, Ui.WARN, false);
+            warn.setLineSpacing(Ui.dp(this, 3), 1.4f);
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wlp.topMargin = Ui.dp(this, 10);
+            box.addView(warn, wlp);
+        }
+        TextView restore = Ui.textBtn(this, "清除整理稿，恢复使用原文", Ui.TEXT2);
+        restore.setPadding(Ui.dp(this, 2), Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 2));
+        restore.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                BookAi.clear(AdvancedDeveloperActivity.this, b.id);
+                dismissSheet();
+                Ui.toast(AdvancedDeveloperActivity.this, "已清除《" + b.title + "》的整理稿，恢复使用原文");
+            }
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(this, 6);
+        box.addView(restore, rlp);
+        TextView cancel = Ui.ghostBtn(this, "取消");
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissSheet();
+            }
+        });
+        TextView go = Ui.primaryBtn(this, "确认并开始整理", 46);
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissSheet();
+                runBookAi(b.id);
+            }
+        });
+        box.addView(Ui.sheetActions(this, cancel, go));
+        sheet = Ui.bottomSheet(this, "确认整理《" + b.title + "》", box);
+    }
+
+    private void runBookAi(final String bookId) {
+        final Library.Book b = Library.get(this, bookId);
+        if (b == null) {
+            Ui.toast(this, "找不到这本书，可能已被移除");
+            return;
+        }
+        final Context app = getApplicationContext();
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在整理书稿…");
+        pd.setCancelable(false);
+        try {
+            pd.show();
+        } catch (Throwable ignored) {
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final BookAi.CleanResult[] resBox = new BookAi.CleanResult[1];
+                final String[] errBox = new String[]{""};
+                try {
+                    resBox[0] = BookAi.cleanAndRecognize(app, b, Prefs.llm(app), Prefs.llmPriceIn(app), Prefs.llmPriceOut(app), new BookAi.Progress() {
+                        @Override
+                        public void onProgress(final String stage, final int done, final int total) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (isFinishing() || !pd.isShowing()) {
+                                        return;
+                                    }
+                                    if ("characters".equals(stage)) {
+                                        pd.setMessage("正在识别角色与人物形象…");
+                                    } else if ("clean".equals(stage)) {
+                                        pd.setMessage("正在整理排版与段落… " + done + " / " + total + " 章");
+                                    } else if ("done".equals(stage)) {
+                                        pd.setMessage("整理完成，正在写入…");
+                                    }
+                                }
+                            });
+                        }
+                    });
+                } catch (Throwable t) {
+                    errBox[0] = t.getMessage() == null ? t.toString() : t.getMessage();
+                }
+                final BookAi.CleanResult res = resBox[0];
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            pd.dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                        if (isFinishing()) {
+                            return;
+                        }
+                        if (res == null) {
+                            Ui.toast(AdvancedDeveloperActivity.this, "整理失败：" + errBox[0]);
+                            return;
+                        }
+                        Ui.toast(AdvancedDeveloperActivity.this, res.summary());
+                        final Dialog[] holder = new Dialog[1];
+                        LinearLayout box = Ui.col(AdvancedDeveloperActivity.this);
+                        TextView msg = Ui.tv(AdvancedDeveloperActivity.this, "《" + b.title + "》\n" + res.summary()
+                                + "\n\n之后在阅读器、播放页和角色识别中会自动优先使用整理稿；重新整理会覆盖当前整理稿。", 13, Ui.TEXT_SOFT, false);
+                        msg.setLineSpacing(Ui.dp(AdvancedDeveloperActivity.this, 3), 1.45f);
+                        box.addView(msg);
+                        TextView ok = Ui.primaryBtn(AdvancedDeveloperActivity.this, "知道了", 46);
+                        ok.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                try {
+                                    if (holder[0] != null) {
+                                        holder[0].dismiss();
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        okLp.topMargin = Ui.dp(AdvancedDeveloperActivity.this, 12);
+                        box.addView(ok, okLp);
+                        holder[0] = Ui.bottomSheet(AdvancedDeveloperActivity.this, "书稿整理完成", box);
+                        sheet = holder[0];
+                    }
+                });
+            }
+        }, "nomi-bookai-run").start();
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static String text(EditText e) {
         return e.getText() == null ? "" : e.getText().toString().trim();
+    }
+
+    private static boolean hasInvalidProxyLine(String lines) {
+        if (lines == null) {
+            return false;
+        }
+        for (String row : lines.split("\\r?\\n")) {
+            String t = row == null ? "" : row.trim();
+            if (t.length() == 0 || t.startsWith("#")) {
+                continue;
+            }
+            String[] parts = t.split("\\|", -1);
+            String url = parts.length >= 2 ? parts[1].trim() : parts[0].trim();
+            if (url.length() > 0 && !url.startsWith("http")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ------------------------------------------------------------ provider list
@@ -404,9 +740,10 @@ public class AdvancedDeveloperActivity extends Activity {
         providerNow.setText("当前使用：" + (active == null ? "系统朗读（内置）" : active.name + "（" + active.typeLabel() + "）"));
         providerBox.removeAllViews();
         for (final TtsProviders.Provider p : list) {
-            boolean isActive = p.id != null && p.id.equals(active == null ? "" : active.id);
+            final boolean isActive = p.id != null && p.id.equals(active == null ? "" : active.id);
             boolean isSystem = "system".equals(p.id);
             boolean isBuiltin = "builtin".equals(p.id);
+            final boolean isNomi = "nomi".equals(p.type) || TtsProviders.NOMI_ID.equals(p.id);
             boolean locked = isSystem || isBuiltin;
             LinearLayout row = Ui.row(this);
             if (isActive) {
@@ -423,6 +760,11 @@ public class AdvancedDeveloperActivity extends Activity {
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (isNomi && !MeTab.isProActive(AdvancedDeveloperActivity.this)) {
+                        MeTab.showProLockDialog(AdvancedDeveloperActivity.this, "nomi_tts（PRO专享）",
+                                "nomi_tts 的云端声线与多线路代理需要持续的服务器与模型成本，所以放进了 NOMI PRO；不赞助也能照常用系统朗读、离线语音和自己的云端接口。");
+                        return;
+                    }
                     Prefs.setActiveProviderId(AdvancedDeveloperActivity.this, p.id);
                     refreshProviders();
                     Ui.toast(AdvancedDeveloperActivity.this, "已切换朗读引擎：" + p.name);
@@ -440,7 +782,16 @@ public class AdvancedDeveloperActivity extends Activity {
             if (isBuiltin) {
                 sub = "内置离线语音 · 无需联网";
             }
-            if (!locked && p.model != null && p.model.trim().length() > 0) {
+            if (isNomi) {
+                sub = "PRO 专享 · " + TtsProviders.enabledProxyCount(p) + " 条已启用线路";
+                if (!MeTab.isProActive(AdvancedDeveloperActivity.this)) {
+                    sub += " · 需 PRO";
+                }
+                if ((p.apiKey == null || p.apiKey.trim().length() == 0) && TtsProviders.enabledProxyCount(p) == 0) {
+                    sub += " · 待配置 API Key";
+                }
+            }
+            if (!locked && !isNomi && p.model != null && p.model.trim().length() > 0) {
                 sub += " · " + p.model.trim();
             }
             if (isActive) {
@@ -505,7 +856,9 @@ public class AdvancedDeveloperActivity extends Activity {
                 List<TtsProviders.Provider> list = Prefs.providers(AdvancedDeveloperActivity.this);
                 List<TtsProviders.Provider> keep = new ArrayList<>();
                 for (TtsProviders.Provider x : list) {
-                    if (x.id == null || !x.id.equals(p.id) || "system".equals(x.id) || "builtin".equals(x.id)) {
+                    boolean protectedProvider = "system".equals(x.id) || "builtin".equals(x.id)
+                            || TtsProviders.NOMI_ID.equals(x.id) || "nomi".equals(x.type);
+                    if (x.id == null || !x.id.equals(p.id) || protectedProvider) {
                         keep.add(x);
                     }
                 }
@@ -574,6 +927,12 @@ public class AdvancedDeveloperActivity extends Activity {
             Ui.toast(this, "诺眠离线语音已内置在应用中，无需配置；在列表中点选即可启用");
             return;
         }
+        final boolean isNomi = "nomi".equals(p.type) || TtsProviders.NOMI_ID.equals(p.id);
+        if (isNomi && !MeTab.isProActive(this)) {
+            MeTab.showProLockDialog(this, "nomi_tts（PRO专享）",
+                    "nomi_tts 的云端声线与多线路代理需要持续的服务器与模型成本，所以放进了 NOMI PRO；不订阅也可以继续使用系统朗读、离线语音和自定义接口。");
+            return;
+        }
         dismissSheet();
         LinearLayout box = Ui.col(this);
         final EditText eName = Ui.edit(this, "名称（显示在列表里）", p.name, false);
@@ -586,6 +945,8 @@ public class AdvancedDeveloperActivity extends Activity {
         final EditText eCompanion = Ui.edit(this, "三人解说的「感性共鸣」音色（可选）", p.voiceCompanion, false);
         final EditText eBody = Ui.edit(this, "请求体模板 {{text}} {{voice}} {{speed}} {{emotion}} {{pitch}} {{model}} {{apiKey}}", p.bodyTemplate, true);
         final EditText eHeaders = Ui.edit(this, "请求头 JSON，如 {\"Authorization\":\"Bearer {{apiKey}}\"}", p.headersJson, true);
+        final EditText eProxies = Ui.edit(this, "每行一条：名称 | Base URL | API Key | 启用(1/0)",
+                TtsProviders.proxiesToLines(p.proxiesJson), true);
 
         box.addView(Ui.field(this, "名称", eName));
         box.addView(Ui.field(this, "Base URL / 请求地址", eBase));
@@ -596,6 +957,14 @@ public class AdvancedDeveloperActivity extends Activity {
         boolean isOpenai = "openai".equals(p.type);
         boolean isEleven = "elevenlabs".equals(p.type);
         boolean isCustom = "custom".equals(p.type);
+        if (isNomi) {
+            box.addView(Ui.field(this, "多人/多代理线路（每行一条，可启用多条）", eProxies));
+            TextView note = Ui.tv(this, "nomi_tts 预留接口：按 OpenAI 兼容 /audio/speech 调用。API Key 可稍后填写；线路格式「名称 | Base URL | API Key | 启用(1/0)」，也支持只写「Base URL」或「名称 | Base URL」。请求时按轮询选择已启用线路，失败会自动切换到下一条。", 12, Ui.MUTED, false);
+            note.setLineSpacing(Ui.dp(this, 3), 1.4f);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.bottomMargin = Ui.dp(this, 6);
+            box.addView(note, nlp);
+        }
         if (isOpenai || isEleven) {
             box.addView(Ui.field(this, "三人解说 · 理性梳理音色", eAnalyst));
             box.addView(Ui.field(this, "三人解说 · 感性共鸣音色", eCompanion));
@@ -631,7 +1000,7 @@ public class AdvancedDeveloperActivity extends Activity {
         save.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                boolean ok = saveProvider(p, isNew, eName, eBase, eKey, eModel, eVoice, eAnalyst, eCompanion, eBody, eHeaders);
+                boolean ok = saveProvider(p, isNew, eName, eBase, eKey, eModel, eVoice, eAnalyst, eCompanion, eBody, eHeaders, eProxies);
                 if (ok) {
                     dismissSheet();
                 }
@@ -644,7 +1013,7 @@ public class AdvancedDeveloperActivity extends Activity {
     /** Returns true when saved; shows a toast and returns false when validation fails. */
     private boolean saveProvider(TtsProviders.Provider src, boolean isNew, EditText eName, EditText eBase, EditText eKey,
                                  EditText eModel, EditText eVoice, EditText eAnalyst, EditText eCompanion,
-                                 EditText eBody, EditText eHeaders) {
+                                 EditText eBody, EditText eHeaders, EditText eProxies) {
         TtsProviders.Provider p = new TtsProviders.Provider();
         p.id = src.id;
         p.type = src.type;
@@ -657,6 +1026,26 @@ public class AdvancedDeveloperActivity extends Activity {
         p.voiceCompanion = text(eCompanion);
         p.bodyTemplate = text(eBody);
         p.headersJson = text(eHeaders);
+        String proxyLines = text(eProxies);
+        p.proxiesJson = "nomi".equals(p.type) ? TtsProviders.linesToProxies(proxyLines) : "";
+        if ("nomi".equals(p.type)) {
+            p.id = TtsProviders.NOMI_ID;
+            p.name = TtsProviders.NOMI_NAME;
+            if ((p.baseUrl.length() > 0 && !p.baseUrl.startsWith("http")) || hasInvalidProxyLine(proxyLines)) {
+                Ui.toast(this, "nomi_tts 的 Base URL / 线路地址需要以 http 开头");
+                return false;
+            }
+            if (TtsProviders.enabledProxyCount(p) == 0) {
+                Ui.toast(this, "请至少填写并启用一条 nomi_tts 线路（可先填写 Base URL，API Key 稍后补）");
+                return false;
+            }
+            if (p.model.length() == 0) {
+                p.model = "tts-1";
+            }
+            if (p.voice.length() == 0) {
+                p.voice = "alloy";
+            }
+        }
         if (p.name.length() == 0) {
             p.name = p.typeLabel();
         }

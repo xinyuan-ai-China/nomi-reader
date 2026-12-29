@@ -57,7 +57,7 @@ public final class AiMusicSheet {
         LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
         rlp.bottomMargin = dp(a, 10);
         row.setLayoutParams(rlp);
-        LinearLayout arrangeTile = tile(a, "⇄", "音乐改编", "改成钢琴 / 八音盒等器乐纯音乐", new View.OnClickListener() {
+        LinearLayout arrangeTile = tile(a, "⇄", "音乐改编", "主旋律 + 和弦伴奏 + 回声，改成钢琴 / 八音盒等器乐纯音乐", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 File f = requireCurrentTrack(a);
@@ -68,7 +68,7 @@ public final class AiMusicSheet {
         });
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         row.addView(arrangeTile, lp1);
-        LinearLayout scoreTile = tile(a, "♫", "AI 识谱", "识别当前音乐的旋律并生成 C 调简谱", new View.OnClickListener() {
+        LinearLayout scoreTile = tile(a, "♫", "AI 识谱", "识别旋律，估计调性 / 速度 / 时值并绘制简谱与五线谱", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 File f = requireCurrentTrack(a);
@@ -116,7 +116,7 @@ public final class AiMusicSheet {
         });
         box.addView(other, Ui.lpMatchWrap());
 
-        TextView note = Ui.tv(a, "识谱与改编为本地算法自动识别（C 调简谱 / 单旋律重新演奏），适合快速抓取主旋律，不能替代专业扒谱；生成结果保存在「资产 → AI 音乐」中。", 11, Ui.TEXT3, false);
+        TextView note = Ui.tv(a, "识谱为本地算法自动估计调性、速度、拍号与音符时值并绘制简谱 / 五线谱；改编为本地增强版（主旋律 + 三和弦伴奏 + 延迟回声）。两者都适合快速抓取与练习，不能替代专业扒谱或商业级编曲；生成结果保存在「资产 → AI 音乐」中。", 11, Ui.TEXT3, false);
         note.setLineSpacing(dp(a, 2), 1.45f);
         note.setPadding(dp(a, 2), dp(a, 10), dp(a, 2), 0);
         box.addView(note, Ui.lpMatchWrap());
@@ -222,7 +222,7 @@ public final class AiMusicSheet {
 
     private static void runScore(final Activity a, final File f) {
         final TaskSheet sheet = new TaskSheet(a, "AI 识谱",
-                "正在分析《" + f.getName() + "》的音高与旋律（本机计算，约需数秒）…");
+                "正在分析《" + f.getName() + "》的音高、节奏与调性（本机计算，约需数秒）…");
         MusicAi.transcribeScore(a, f, new MusicAi.Callback<MusicAi.ScoreResult>() {
             @Override
             public void onDone(MusicAi.ScoreResult result) {
@@ -253,12 +253,15 @@ public final class AiMusicSheet {
         sum.setLineSpacing(dp(a, 2), 1.45f);
         box.addView(sum, Ui.lpMatchWrap());
 
-        ScoreView score = new ScoreView(a, result.midis, result.startMs);
+        ScoreView score = new ScoreView(a, result.midis, result.startMs, result.durationsMs, result.bpm,
+                result.beatsPerBar, result.tonicPc, result.minorKey, result.keyLabel);
         LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
         slp.topMargin = dp(a, 10);
         box.addView(score, slp);
 
-        TextView note = Ui.tv(a, "简谱：1–7 = do re mi fa sol la si，数字上 / 下方的圆点表示高 / 低八度，# 表示升半音。\n五线谱：高音谱表（C 调），绘制符头、符干、升号与加线（超出五线谱范围的音）；本机识谱不识别节奏，符头统一按四分音符等距排列，仅供参考。",
+        TextView note = Ui.tv(a, "简谱：按估计调性定调（" + result.keyLabel + "），1–7 = do re mi fa sol la si，数字上 / 下方的圆点表示高 / 低八度，# 表示升半音；数字下方一条 / 两条横线为八分 / 十六分音符，右侧圆点为附点，后面的短横线为延长线。\n"
+                        + "五线谱：高音谱表，带调号（# / b）、小节线、符头（实心四分及更短、空心二分及更长）、符干、符尾（八分 / 十六分）、附点、临时升降号与加线。\n"
+                        + "节拍（约 " + result.bpm + " BPM）、拍号（" + result.timeSigNum + "/" + result.timeSigDen + "，默认推定）、时值与调性均为本地算法对音频的估计，仅供参考，不能替代专业扒谱。",
                 11, Ui.TEXT3, false);
         note.setLineSpacing(dp(a, 2), 1.45f);
         LinearLayout.LayoutParams nlp = Ui.lpMatchWrap();
@@ -334,7 +337,7 @@ public final class AiMusicSheet {
             return;
         }
         final TaskSheet sheet = new TaskSheet(a, "音乐改编",
-                "正在提取《" + f.getName() + "》的主旋律并用「" + instrument + "」重新演奏（本机合成，约需数秒）…");
+                "正在提取《" + f.getName() + "》的主旋律，配上和弦伴奏与回声并用「" + instrument + "」重新演奏（本机合成，约需数秒）…");
         MusicAi.arrange(a, f, instrument, new MusicAi.Callback<MusicAi.ArrangeResult>() {
             @Override
             public void onDone(final MusicAi.ArrangeResult result) {

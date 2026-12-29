@@ -97,6 +97,36 @@ public final class Library {
         return new File(bookDir(c, book.id), "source." + book.format);
     }
 
+    /** File that all reading / narration paths parse: the AI-cleaned manuscript when available, else the original source. */
+    public static File readableFile(Context c, Book book) {
+        File clean = BookAi.cleanFile(c, book.id);
+        if (clean != null && clean.isFile() && clean.length() > 0) {
+            return clean;
+        }
+        return sourceFile(c, book);
+    }
+
+    public static String readableFormat(Context c, Book book) {
+        File clean = BookAi.cleanFile(c, book.id);
+        if (clean != null && clean.isFile() && clean.length() > 0) {
+            return "clean";
+        }
+        return book.format;
+    }
+
+    /** Parse a book for reading/playback, transparently using the AI-cleaned manuscript if present. */
+    public static BookParser.BookContent parseBook(Context c, Book book) throws IOException {
+        File f = readableFile(c, book);
+        if ("clean".equals(readableFormat(c, book))) {
+            try {
+                return BookParser.parseClean(f);
+            } catch (Throwable ignored) {
+                // Corrupt/stale clean file: fall through to the original source.
+            }
+        }
+        return BookParser.parse(sourceFile(c, book), book.format);
+    }
+
     public static synchronized List<Book> list(Context c) {
         List<Book> out = new ArrayList<>();
         File f = booksFile(c);

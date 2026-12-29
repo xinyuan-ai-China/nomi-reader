@@ -52,6 +52,47 @@ public final class BookParser {
         return parseTxt(file);
     }
 
+    /**
+     * Parse a cleaned manuscript produced by {@link BookAi} (ai_clean.json): keeps the exact
+     * chapter structure (title + cleaned text) instead of re-guessing headings from plain text.
+     */
+    public static BookContent parseClean(File file) throws IOException {
+        String raw = decode(readBytes(new FileInputStream(file)));
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(raw);
+            org.json.JSONArray arr = root.optJSONArray("chapters");
+            if (arr == null || arr.length() == 0) {
+                throw new IOException("整理稿没有章节");
+            }
+            BookContent bc = new BookContent();
+            bc.title = root.optString("title", "");
+            bc.author = root.optString("author", "");
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                Chapter c = new Chapter();
+                c.title = o.optString("title", "");
+                c.text = cleanText(o.optString("text", ""));
+                if (c.text.length() > 0) {
+                    if (c.title.length() == 0) {
+                        c.title = "第 " + (bc.chapters.size() + 1) + " 章";
+                    }
+                    bc.chapters.add(c);
+                }
+            }
+            if (bc.chapters.isEmpty()) {
+                throw new IOException("整理稿没有可读章节");
+            }
+            return bc;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("整理稿格式无效：" + e.getMessage());
+        }
+    }
+
     // ------------------------------------------------------------------ TXT
 
     private static BookContent parseTxt(File file) throws IOException {

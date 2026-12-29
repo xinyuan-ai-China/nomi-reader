@@ -770,7 +770,7 @@ public final class PlaybackService extends Service {
             if (b == null) {
                 throw new IOException("找不到这本书，可能已被删除");
             }
-            BookParser.BookContent bc = BookParser.parse(Library.sourceFile(this, b), b.format);
+            BookParser.BookContent bc = Library.parseBook(this, b);
             if (chapterIdx < 0 || chapterIdx >= bc.chapters.size()) {
                 throw new IOException("章节不存在（第 " + (chapterIdx + 1) + " 章）");
             }

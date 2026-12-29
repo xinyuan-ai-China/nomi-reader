@@ -839,7 +839,7 @@ public class ReaderActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    final BookParser.BookContent bc = BookParser.parse(Library.sourceFile(app, book), book.format);
+                    final BookParser.BookContent bc = Library.parseBook(app, book);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {

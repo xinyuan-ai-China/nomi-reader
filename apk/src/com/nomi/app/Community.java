@@ -282,53 +282,76 @@ public final class Community {
                         addIfAbsent(out, r);
                     }
                 }
-                // 3) online: multiple free public sources in parallel (books + music)
+                // 3) online: multiple free public sources in parallel (books + music).
+                // v1.1.0: added Gutendex (Gutenberg mirror), iTunes Search (free previews) and
+                // Internet Archive audio, because gutenberg.org / Openverse / Commons are often
+                // unreachable or slow on mainland China networks. Every source reports its own status.
                 final String bookQ = q.length() == 0 ? "classic literature" : mapQuery(q);
                 final String zhQ = mapQueryZh(q);
                 final String musicQ = mapQueryMusic(q);
+                final Map<String, String> status = new java.util.concurrent.ConcurrentHashMap<>();
                 final List<Resource> guten = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> gutendex = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> wiki = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> itunes = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> openverse = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> commons = Collections.synchronizedList(new ArrayList<Resource>());
-                final java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger(0);
+                final List<Resource> archive = Collections.synchronizedList(new ArrayList<Resource>());
                 Thread[] workers = new Thread[]{
                         sourceThread("gutenberg", new Runnable() {
                             @Override
                             public void run() {
-                                if (searchGutenberg(bookQ, guten)) {
-                                    ok.incrementAndGet();
-                                }
+                                boolean r = searchGutenberg(bookQ, guten);
+                                status.put("古腾堡", r ? "✓" + guten.size() : "不可达");
+                            }
+                        }),
+                        sourceThread("gutendex", new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean r = searchGutendex(bookQ, gutendex);
+                                status.put("Gutendex镜像", r ? "✓" + gutendex.size() : "不可达");
                             }
                         }),
                         sourceThread("wikisource", new Runnable() {
                             @Override
                             public void run() {
-                                if (searchWikisource(zhQ, wiki)) {
-                                    ok.incrementAndGet();
-                                }
+                                boolean r = searchWikisource(zhQ, wiki);
+                                status.put("维基文库", r ? "✓" + wiki.size() : "不可达");
+                            }
+                        }),
+                        sourceThread("itunes", new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean r = searchItunes(musicQ, itunes);
+                                status.put("iTunes试听", r ? "✓" + itunes.size() : "不可达");
                             }
                         }),
                         sourceThread("openverse", new Runnable() {
                             @Override
                             public void run() {
-                                if (searchOpenverse(musicQ, openverse)) {
-                                    ok.incrementAndGet();
-                                }
+                                boolean r = searchOpenverse(musicQ, openverse);
+                                status.put("Openverse", r ? "✓" + openverse.size() : "不可达");
                             }
                         }),
                         sourceThread("commons", new Runnable() {
                             @Override
                             public void run() {
-                                if (searchCommonsAudio(musicQ, commons)) {
-                                    ok.incrementAndGet();
-                                }
+                                boolean r = searchCommonsAudio(musicQ, commons);
+                                status.put("维基共享", r ? "✓" + commons.size() : "不可达");
+                            }
+                        }),
+                        sourceThread("archive", new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean r = searchArchiveAudio(musicQ, archive);
+                                status.put("Internet Archive", r ? "✓" + archive.size() : "不可达");
                             }
                         })
                 };
                 for (Thread t : workers) {
                     t.start();
                 }
-                long deadline = System.currentTimeMillis() + 7500L;
+                long deadline = System.currentTimeMillis() + 8500L;
                 for (Thread t : workers) {
                     long left = deadline - System.currentTimeMillis();
                     if (left <= 0) {
@@ -343,21 +366,52 @@ public final class Community {
                 }
                 List<List<Resource>> groups = new ArrayList<>();
                 groups.add(guten);
+                groups.add(gutendex);
                 groups.add(wiki);
+                groups.add(itunes);
                 groups.add(openverse);
                 groups.add(commons);
+                groups.add(archive);
+                int okCount = 0;
                 for (List<Resource> g : groups) {
                     List<Resource> copy;
                     synchronized (g) {
                         copy = new ArrayList<>(g);
                     }
+                    if (!copy.isEmpty()) {
+                        okCount++;
+                    }
                     for (Resource r : copy) {
                         addIfAbsent(out, r);
                     }
                 }
-                if (ok.get() == 0) {
-                    // Some networks return an empty body / slow handshake; still show curated books offline.
-                    ok.set(0);
+                // Any source without a status finished after the deadline (still running) or threw.
+                String[] sourceNames = {"古腾堡", "Gutendex镜像", "维基文库", "iTunes试听", "Openverse", "维基共享", "Internet Archive"};
+                for (String sn : sourceNames) {
+                    if (!status.containsKey(sn)) {
+                        status.put(sn, "超时");
+                    }
+                }
+                StringBuilder okList = new StringBuilder();
+                StringBuilder badList = new StringBuilder();
+                boolean anyReachable = false;
+                for (String sn : sourceNames) {
+                    String st = status.get(sn);
+                    boolean good = st != null && st.startsWith("✓");
+                    if (good) {
+                        anyReachable = true;
+                    }
+                    if (good && st.length() > 1 && !"✓0".equals(st)) {
+                        if (okList.length() > 0) {
+                            okList.append("、");
+                        }
+                        okList.append(sn).append("(").append(st.substring(1)).append(")");
+                    } else if (!good) {
+                        if (badList.length() > 0) {
+                            badList.append("、");
+                        }
+                        badList.append(sn).append(" ").append(st == null ? "超时" : st);
+                    }
                 }
                 Collections.sort(out, new Comparator<Resource>() {
                     @Override
@@ -367,10 +421,25 @@ public final class Community {
                         return pa - pb;
                     }
                 });
-                boolean online = ok.get() > 0;
-                String note = online
-                        ? "已联网检索古腾堡计划 / 维基文库 / Openverse / 维基共享资源等免费公开来源 · 找到 " + out.size() + " 条结果"
-                        : "当前无法联网检索，展示本地目录与离线公版书推荐 · " + out.size() + " 条结果";
+                boolean online = anyReachable || okCount > 0;
+                StringBuilder noteB = new StringBuilder();
+                if (online) {
+                    noteB.append("已联网检索 7 个免费公开来源");
+                    if (okList.length() > 0) {
+                        noteB.append("，成功：").append(okList);
+                    }
+                    if (badList.length() > 0) {
+                        noteB.append("；部分来源不可达：").append(badList);
+                    }
+                    noteB.append(" · 找到 ").append(out.size()).append(" 条结果");
+                } else {
+                    // Some networks return an empty body / slow handshake; still show curated books offline.
+                    noteB.append("当前无法联网检索，展示本地目录与离线公版书推荐 · ").append(out.size()).append(" 条结果");
+                    if (badList.length() > 0) {
+                        noteB.append("（来源状态：").append(badList).append("）");
+                    }
+                }
+                String note = noteB.toString();
                 final List<Resource> fin = out;
                 final boolean on = online;
                 final String fnote = note;
@@ -976,6 +1045,263 @@ public final class Community {
         }
     }
 
+    // ---- source 6: Gutendex (JSON mirror of Project Gutenberg; reachable when gutenberg.org is blocked)
+    private static boolean searchGutendex(String q, List<Resource> out) {
+        String body = httpGet("https://gutendex.com/books/?search=" + enc(q), 6000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONArray results = json.optJSONArray("results");
+            if (results == null) {
+                return true;
+            }
+            int added = 0;
+            for (int i = 0; i < results.length() && added < 10; i++) {
+                JSONObject o = results.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                String id = o.optString("id", "").trim();
+                if (id.length() == 0) {
+                    continue;
+                }
+                String title = o.optString("title", "").trim();
+                if (title.length() == 0) {
+                    title = "未命名";
+                }
+                StringBuilder authors = new StringBuilder();
+                JSONArray as = o.optJSONArray("authors");
+                if (as != null) {
+                    for (int k = 0; k < as.length() && authors.length() < 60; k++) {
+                        JSONObject a = as.optJSONObject(k);
+                        if (a == null) {
+                            continue;
+                        }
+                        String nm = a.optString("name", "").trim();
+                        if (nm.length() == 0) {
+                            continue;
+                        }
+                        int comma = nm.indexOf(',');
+                        if (comma > 0 && comma < nm.length() - 1) {
+                            nm = nm.substring(comma + 1).trim() + " " + nm.substring(0, comma).trim();
+                        }
+                        if (authors.length() > 0) {
+                            authors.append(" / ");
+                        }
+                        authors.append(nm);
+                    }
+                }
+                String lang = "";
+                JSONArray langs = o.optJSONArray("languages");
+                if (langs != null && langs.length() > 0) {
+                    lang = langs.optString(0, "");
+                }
+                JSONObject formats = o.optJSONObject("formats");
+                String plain = "";
+                String cover = "";
+                if (formats != null) {
+                    Iterator<String> fit = formats.keys();
+                    while (fit.hasNext()) {
+                        String key = fit.next();
+                        String val = formats.optString(key, "").trim();
+                        if (val.length() == 0) {
+                            continue;
+                        }
+                        String kl = key.toLowerCase(Locale.ROOT);
+                        if (plain.length() == 0 && kl.startsWith("text/plain")) {
+                            plain = val;
+                        }
+                        if (cover.length() == 0 && kl.startsWith("image/jpeg")) {
+                            cover = val;
+                        }
+                    }
+                }
+                Resource r = new Resource();
+                r.id = "pg-" + id;
+                r.title = title;
+                r.author = authors.toString();
+                r.type = "公版书";
+                r.source = "古腾堡计划 · Gutendex 镜像";
+                r.license = "公版书 · Public Domain";
+                r.desc = "古腾堡计划公开电子文本" + (lang.length() > 0 ? " · " + lang : "")
+                        + " · 下载量 " + o.optLong("download_count", 0L);
+                // Prefer the canonical cache text URL (same path as searchGutenberg, deduped by id);
+                // keep the mirror-provided plain-text URL as fallback only when the id looks unusual.
+                r.downloadUrl = "https://www.gutenberg.org/cache/epub/" + id + "/pg" + id + ".txt";
+                if (cover.length() > 0 && (cover.startsWith("http://") || cover.startsWith("https://"))) {
+                    r.coverUrl = cover;
+                } else if (plain.startsWith("http")) {
+                    r.coverUrl = "";
+                }
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---- source 7: iTunes Search API (free ~30s music previews, usually reachable on mainland networks)
+    private static boolean searchItunes(String q, List<Resource> out) {
+        // US storefront has the largest catalogue of free previews; CN storefront often returns 0 songs.
+        String body = httpGet("https://itunes.apple.com/search?media=music&entity=song&limit=12&country=US&term=" + enc(q), 6000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONArray results = json.optJSONArray("results");
+            if (results == null) {
+                return true;
+            }
+            int added = 0;
+            for (int i = 0; i < results.length() && added < 8; i++) {
+                JSONObject o = results.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                String preview = o.optString("previewUrl", "").trim();
+                if (preview.length() == 0 || !(preview.startsWith("http://") || preview.startsWith("https://"))) {
+                    continue;
+                }
+                String title = o.optString("trackName", "").trim();
+                if (title.length() == 0) {
+                    title = "免费音乐";
+                }
+                String artist = o.optString("artistName", "").trim();
+                String album = o.optString("collectionName", "").trim();
+                String genre = o.optString("primaryGenreName", "").trim();
+                long durMs = o.optLong("trackTimeMillis", 0L);
+                Resource r = new Resource();
+                r.id = "it-" + o.optString("trackId", String.valueOf(i));
+                r.title = title;
+                r.author = artist;
+                r.type = "音频";
+                r.source = "iTunes Search API · Apple 音乐试听";
+                r.license = "免费试听片段（约 30 秒）";
+                r.desc = "Apple 音乐提供的免费试听片段（约 30 秒，非完整歌曲）"
+                        + (album.length() > 0 ? " · 专辑《" + clip(album, 30) + "》" : "")
+                        + (genre.length() > 0 ? " · " + genre : "")
+                        + (durMs > 0 ? " · 原曲 " + fmtAudioDuration((int) Math.round(durMs / 1000.0)) : "")
+                        + "，加入音频资产后可在音乐页 / 混音中播放。";
+                r.downloadUrl = preview;
+                String art = o.optString("artworkUrl100", "").trim();
+                if (art.length() > 0) {
+                    r.coverUrl = art;
+                }
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---- source 8: Internet Archive audio (public-domain / CC recordings and live concerts)
+    private static boolean searchArchiveAudio(String q, List<Resource> out) {
+        String safe = q == null ? "" : q.replace("\"", " ").replace("\\", " ").trim();
+        String url = "https://archive.org/advancedsearch.php?q=" + enc("mediatype:audio AND (" + safe + ")")
+                + "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=description"
+                + "&fl%5B%5D=licenseurl&fl%5B%5D=downloads&rows=8&page=1&output=json";
+        String body = httpGet(url, 6000);
+        if (body == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(body);
+            JSONObject resp = json.optJSONObject("response");
+            JSONArray docs = resp == null ? null : resp.optJSONArray("docs");
+            if (docs == null) {
+                return true;
+            }
+            int added = 0;
+            long stopAt = System.currentTimeMillis() + 4500L;
+            for (int i = 0; i < docs.length() && added < 6 && System.currentTimeMillis() < stopAt; i++) {
+                JSONObject d = docs.optJSONObject(i);
+                if (d == null) {
+                    continue;
+                }
+                String identifier = d.optString("identifier", "").trim();
+                if (identifier.length() == 0) {
+                    continue;
+                }
+                String title = d.optString("title", "").trim();
+                if (title.length() == 0) {
+                    title = identifier;
+                }
+                String metaBody = httpGet("https://archive.org/metadata/" + enc(identifier), 2500);
+                if (metaBody == null) {
+                    continue;
+                }
+                String fileName = "";
+                try {
+                    JSONObject meta = new JSONObject(metaBody);
+                    JSONArray files = meta.optJSONArray("files");
+                    if (files != null) {
+                        for (int k = 0; k < files.length(); k++) {
+                            JSONObject f = files.optJSONObject(k);
+                            if (f == null) {
+                                continue;
+                            }
+                            String name = f.optString("name", "").trim();
+                            String format = f.optString("format", "");
+                            String nl = name.toLowerCase(Locale.ROOT);
+                            if (name.length() == 0 || name.indexOf('/') >= 0) {
+                                continue;
+                            }
+                            boolean isMp3 = nl.endsWith(".mp3") || format.toLowerCase(Locale.ROOT).contains("mp3");
+                            if (!isMp3) {
+                                continue;
+                            }
+                            String sizeTxt = f.optString("size", "");
+                            long size = 0L;
+                            try {
+                                size = Long.parseLong(sizeTxt);
+                            } catch (Throwable ignored) {
+                            }
+                            if (size > 45L * 1024L * 1024L) {
+                                continue;
+                            }
+                            fileName = name;
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (fileName.length() == 0) {
+                    continue;
+                }
+                String creator = d.optString("creator", "").trim();
+                if (creator.startsWith("[")) {
+                    creator = creator.replace("[", "").replace("]", "").replace("\"", "");
+                }
+                String desc = d.optString("description", "");
+                desc = stripHtml(desc);
+                String licUrl = d.optString("licenseurl", "").trim();
+                Resource r = new Resource();
+                r.id = "ia-" + identifier;
+                r.title = title;
+                r.author = clip(creator, 40);
+                r.type = "音频";
+                r.source = "Internet Archive · archive.org";
+                r.license = licUrl.length() > 0 ? "开放授权（见来源页）" : "公开音频（以来源页授权为准）";
+                r.desc = "Internet Archive 免费公开音频" + (desc.length() > 0 ? " · " + clip(desc, 70) : "")
+                        + "，加入音频资产后可在音乐页 / 混音中播放。";
+                r.downloadUrl = "https://archive.org/download/" + enc(identifier) + "/" + enc(fileName);
+                r.previewUrl = "https://archive.org/details/" + enc(identifier);
+                out.add(r);
+                added++;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static String optExt(JSONObject ext, String key) {
         if (ext == null) {
             return "";
@@ -1035,6 +1361,17 @@ public final class Community {
             return fetchWikisourceBook(url.substring("wikisource-book:".length()), Math.max(timeoutMs, 15000));
         }
         String body = httpGet(url, timeoutMs);
+        if (body == null && url.contains("gutenberg.org/cache/epub/")) {
+            // v1.1.0: gutenberg.org 在部分网络下不可达时，依次尝试官方镜像。
+            String path = url.substring(url.indexOf("/cache/epub/"));
+            String[] mirrors = {"https://gutenberg.pglaf.org", "https://aleph.gutenberg.org"};
+            for (String m : mirrors) {
+                body = httpGet(m + path, Math.max(2500, timeoutMs / 2));
+                if (body != null) {
+                    break;
+                }
+            }
+        }
         if (body == null) {
             return null;
         }

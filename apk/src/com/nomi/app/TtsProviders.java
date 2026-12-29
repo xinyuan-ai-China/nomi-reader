@@ -19,13 +19,49 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 
-/** TTS providers: built-in system TTS, built-in offline neural voice, OpenAI-compatible, ElevenLabs, custom HTTP. */
+/** TTS providers: built-in system TTS, nomi_tts (PRO), built-in offline neural voice, OpenAI-compatible, ElevenLabs, custom HTTP. */
 public final class TtsProviders {
+
+    public static final String NOMI_ID = "nomi_tts";
+    public static final String NOMI_NAME = "nomi_tts（PRO专享）";
+
+    /** One relay/agent endpoint for nomi_tts (OpenAI-compatible /audio/speech). */
+    public static class Proxy {
+        public String name = "";
+        public String baseUrl = "";
+        public String apiKey = "";
+        public boolean enabled = true;
+
+        public JSONObject toJson() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("name", name == null ? "" : name);
+                o.put("baseUrl", baseUrl == null ? "" : baseUrl);
+                o.put("apiKey", apiKey == null ? "" : apiKey);
+                o.put("enabled", enabled);
+                return o;
+            } catch (Exception e) {
+                return new JSONObject();
+            }
+        }
+
+        public static Proxy fromJson(JSONObject o) {
+            Proxy x = new Proxy();
+            if (o == null) {
+                return x;
+            }
+            x.name = o.optString("name", "");
+            x.baseUrl = o.optString("baseUrl", "");
+            x.apiKey = o.optString("apiKey", "");
+            x.enabled = o.optBoolean("enabled", true);
+            return x;
+        }
+    }
 
     public static class Provider {
         public String id = "";
         public String name = "";
-        public String type = "system"; // system | builtin | openai | elevenlabs | custom
+        public String type = "system"; // system | nomi | builtin | openai | elevenlabs | custom
         public String baseUrl = "";
         public String apiKey = "";
         public String model = "";
@@ -34,6 +70,8 @@ public final class TtsProviders {
         public String voiceCompanion = "";
         public String bodyTemplate = "";
         public String headersJson = "";
+        /** nomi_tts only: JSON array of relays/agents: [{name,baseUrl,apiKey,enabled}]. */
+        public String proxiesJson = "";
 
         public JSONObject toJson() {
             try {
@@ -49,6 +87,7 @@ public final class TtsProviders {
                 o.put("voiceCompanion", voiceCompanion);
                 o.put("bodyTemplate", bodyTemplate);
                 o.put("headersJson", headersJson);
+                o.put("proxiesJson", proxiesJson);
                 return o;
             } catch (Exception e) {
                 return new JSONObject();
@@ -68,6 +107,7 @@ public final class TtsProviders {
             p.voiceCompanion = o.optString("voiceCompanion");
             p.bodyTemplate = o.optString("bodyTemplate");
             p.headersJson = o.optString("headersJson");
+            p.proxiesJson = o.optString("proxiesJson");
             return p;
         }
 
@@ -83,6 +123,9 @@ public final class TtsProviders {
             }
             if ("builtin".equals(type)) {
                 return "内置离线语音";
+            }
+            if ("nomi".equals(type)) {
+                return "PRO 专享";
             }
             return "系统 TTS";
         }
@@ -106,6 +149,119 @@ public final class TtsProviders {
         p.name = "诺眠离线语音（内置）";
         p.type = "builtin";
         return p;
+    }
+
+    /** v1.1.0 nomi_tts（PRO 专享）：接口与 API Key 预留，可配置多条启用中的代理线路。 */
+    public static Provider nomiProvider() {
+        Provider p = new Provider();
+        p.id = NOMI_ID;
+        p.name = NOMI_NAME;
+        p.type = "nomi";
+        p.model = "tts-1";
+        p.voice = "alloy";
+        return p;
+    }
+
+    /** Parse the user-friendly line format: 名称 | Base URL | API Key | 启用(1/0) — one relay per line. */
+    public static String proxiesToLines(String json) {
+        StringBuilder sb = new StringBuilder();
+        for (Proxy x : parseProxies(json)) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(x.name == null ? "" : x.name).append(" | ")
+                    .append(x.baseUrl == null ? "" : x.baseUrl).append(" | ")
+                    .append(x.apiKey == null ? "" : x.apiKey).append(" | ")
+                    .append(x.enabled ? "1" : "0");
+        }
+        return sb.toString();
+    }
+
+    /** Parse lines "名称 | Base URL | API Key | 启用(1/0)". '#' starts a comment line. */
+    public static String linesToProxies(String lines) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        if (lines != null) {
+            String[] rows = lines.split("\\r?\\n");
+            for (String row : rows) {
+                String t = row == null ? "" : row.trim();
+                if (t.length() == 0 || t.startsWith("#")) {
+                    continue;
+                }
+                String[] parts = t.split("\\|", -1);
+                Proxy x = new Proxy();
+                if (parts.length >= 4) {
+                    x.name = parts[0].trim();
+                    x.baseUrl = parts[1].trim();
+                    x.apiKey = parts[2].trim();
+                    String en = parts[3].trim().toLowerCase(Locale.ROOT);
+                    x.enabled = !("0".equals(en) || "false".equals(en) || "off".equals(en) || "否".equals(en) || "停用".equals(en));
+                } else if (parts.length == 3) {
+                    x.name = parts[0].trim();
+                    x.baseUrl = parts[1].trim();
+                    x.apiKey = parts[2].trim();
+                    x.enabled = true;
+                } else if (parts.length == 2) {
+                    x.name = parts[0].trim();
+                    x.baseUrl = parts[1].trim();
+                    x.enabled = true;
+                } else {
+                    x.name = "线路 " + (arr.length() + 1);
+                    x.baseUrl = parts[0].trim();
+                    x.enabled = true;
+                }
+                if (x.baseUrl.length() == 0) {
+                    continue;
+                }
+                arr.put(x.toJson());
+            }
+        }
+        return arr.toString();
+    }
+
+    /** Parse proxiesJson; tolerant of legacy JSON arrays and line format. */
+    public static java.util.List<Proxy> parseProxies(String json) {
+        java.util.List<Proxy> out = new java.util.ArrayList<>();
+        if (json == null || json.trim().length() == 0) {
+            return out;
+        }
+        String raw = json.trim();
+        if (!raw.startsWith("[")) {
+            raw = linesToProxies(raw);
+        }
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null) {
+                    out.add(Proxy.fromJson(o));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Candidate endpoints for nomi_tts: the legacy single baseUrl (if set) plus enabled proxies. */
+    private static java.util.List<Proxy> nomiCandidates(Provider p) {
+        java.util.List<Proxy> out = new java.util.ArrayList<>();
+        for (Proxy x : parseProxies(p.proxiesJson)) {
+            if (x.enabled && x.baseUrl != null && x.baseUrl.trim().startsWith("http")) {
+                out.add(x);
+            }
+        }
+        if (out.isEmpty() && p.baseUrl != null && p.baseUrl.trim().startsWith("http")) {
+            Proxy x = new Proxy();
+            x.name = "默认线路";
+            x.baseUrl = p.baseUrl.trim();
+            x.apiKey = p.apiKey == null ? "" : p.apiKey;
+            x.enabled = true;
+            out.add(x);
+        }
+        return out;
+    }
+
+    public static int enabledProxyCount(Provider p) {
+        return p == null ? 0 : nomiCandidates(p).size();
     }
 
     public static String md5(String s) {
@@ -146,6 +302,8 @@ public final class TtsProviders {
             audio = elevenSpeech(p, text, voice);
         } else if ("custom".equals(p.type)) {
             audio = customSpeech(p, text, voice, sp, emotion, pitch);
+        } else if ("nomi".equals(p.type)) {
+            audio = nomiSpeech(p, text, voice, sp, emotion);
         } else {
             throw new IOException("该提供商不需要云端合成: " + p.type);
         }
@@ -202,7 +360,9 @@ public final class TtsProviders {
             body.put("speed", Math.max(0.25, Math.min(4.0, speed)));
             body.put("response_format", "mp3");
             java.util.HashMap<String, String> headers = new java.util.HashMap<>();
-            headers.put("Authorization", "Bearer " + p.apiKey.trim());
+            if (p.apiKey != null && p.apiKey.trim().length() > 0) {
+                headers.put("Authorization", "Bearer " + p.apiKey.trim());
+            }
             headers.put("Content-Type", "application/json; charset=utf-8");
             headers.put("Accept", "audio/mpeg, application/octet-stream");
             Resp r = http("POST", url, body.toString().getBytes(StandardCharsets.UTF_8), headers);
@@ -219,6 +379,42 @@ public final class TtsProviders {
         } catch (Exception e) {
             throw new IOException("TTS 请求失败：" + e.getMessage());
         }
+    }
+
+    // ------------------------------------------------------------------ nomi_tts (PRO, multi-proxy)
+
+    private static final java.util.concurrent.atomic.AtomicInteger NOMI_RR = new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** Try enabled relay/agent lines in round-robin order; fail over to the next line on any error. */
+    private static byte[] nomiSpeech(Provider p, String text, String voice, double speed, String emotion) throws IOException {
+        java.util.List<Proxy> lines = nomiCandidates(p);
+        if (lines.isEmpty()) {
+            throw new IOException("nomi_tts 尚未配置可用线路（请在「设置 → 高级与开发者 → 朗读引擎 → nomi_tts」填写 Base URL / API Key 并启用至少一条线路）");
+        }
+        int start = Math.abs(NOMI_RR.getAndIncrement() % lines.size());
+        IOException last = null;
+        for (int k = 0; k < lines.size(); k++) {
+            Proxy line = lines.get((start + k) % lines.size());
+            Provider sub = new Provider();
+            sub.id = p.id;
+            sub.name = p.name;
+            sub.type = "openai";
+            sub.baseUrl = line.baseUrl;
+            sub.apiKey = line.apiKey != null && line.apiKey.trim().length() > 0 ? line.apiKey : (p.apiKey == null ? "" : p.apiKey);
+            sub.model = p.model == null || p.model.trim().length() == 0 ? "tts-1" : p.model;
+            sub.voice = voice != null && voice.trim().length() > 0 ? voice : p.voice;
+            try {
+                byte[] audio = openaiSpeech(sub, text, sub.voice, speed);
+                if (audio != null && audio.length >= 64) {
+                    return audio;
+                }
+                last = new IOException("线路「" + line.name + "」返回空音频");
+            } catch (Throwable t) {
+                String m = t.getMessage() == null ? t.toString() : t.getMessage();
+                last = new IOException("线路「" + line.name + "」失败：" + m);
+            }
+        }
+        throw last != null ? last : new IOException("nomi_tts 所有线路均不可用");
     }
 
     // ------------------------------------------------------------------ ElevenLabs
