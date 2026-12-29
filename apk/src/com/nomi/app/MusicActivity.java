@@ -15,6 +15,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -71,6 +72,7 @@ public final class MusicActivity extends Activity {
     private int lastLine = -2;
     private long lyrHoldUntil = 0L;
     private LinearLayout libList;
+    private LinearLayout libPlaylistBar;
     private TextView lrcOffsetBtn;
 
     // v1.1.0: all metadata / lyrics file IO runs off the main thread, so switching tabs and
@@ -505,7 +507,14 @@ public final class MusicActivity extends Activity {
         head.addView(imp);
         c.addView(head, Ui.lpMatchWrap());
 
-        TextView tip = Ui.tv(this, "点击任意音乐文件可编辑：导入 / 更换 LRC 歌词、查看歌词、播放或从曲库移除。", 11, Ui.TEXT3, false);
+        HorizontalScrollView plHsv = new HorizontalScrollView(this);
+        plHsv.setHorizontalScrollBarEnabled(false);
+        libPlaylistBar = Ui.row(this);
+        libPlaylistBar.setPadding(0, dp(2), 0, dp(2));
+        plHsv.addView(libPlaylistBar);
+        c.addView(plHsv, Ui.lpMatchWrap());
+
+        TextView tip = Ui.tv(this, "点击任意音乐文件可编辑：导入 / 更换 LRC 歌词、查看歌词、播放或从曲库移除。右上「歌单与排序」可新建歌单并按住拖动自定义顺序。", 11, Ui.TEXT3, false);
         tip.setLineSpacing(dp(2), 1.4f);
         tip.setPadding(dp(2), dp(4), dp(2), dp(8));
         c.addView(tip, Ui.lpMatchWrap());
@@ -922,7 +931,39 @@ public final class MusicActivity extends Activity {
         }
         final int tok = ++libToken;
         libList.removeAllViews();
-        List<String> names = Ambience.musicNames(this);
+        if (libPlaylistBar != null) {
+            libPlaylistBar.removeAllViews();
+            final String activePl = MusicStore.activeId(this);
+            for (final MusicStore.Playlist pl : MusicStore.playlists(this)) {
+                boolean on = pl.id.equals(activePl);
+                TextView chip = Ui.chip(this, pl.name, on);
+                chip.setTextSize(11.5f);
+                chip.setPadding(dp(11), dp(6), dp(11), dp(6));
+                LinearLayout.LayoutParams clp = Ui.lpWrap();
+                clp.rightMargin = dp(6);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Ambience.switchPlaylist(MusicActivity.this, pl.id);
+                        MusicService.send(MusicActivity.this, MusicService.ACTION_SYNC);
+                        refreshLibrary();
+                    }
+                });
+                libPlaylistBar.addView(chip, clp);
+            }
+            TextView mgr = Ui.tv(this, "歌单与排序 ›", 12, Ui.BRAND, true);
+            mgr.setPadding(dp(8), dp(6), dp(4), dp(6));
+            mgr.setClickable(true);
+            mgr.setFocusable(true);
+            mgr.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startActivity(new Intent(MusicActivity.this, PlaylistActivity.class));
+                }
+            });
+            libPlaylistBar.addView(mgr, Ui.lpWrap());
+        }
+        List<String> names = MusicStore.tracks(this, MusicStore.activeId(this));
         if (names.isEmpty()) {
             LinearLayout empty = Ui.col(this);
             empty.setBackground(Ui.bg(Ui.CARD, 14, this));
@@ -1194,6 +1235,7 @@ public final class MusicActivity extends Activity {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
+        MusicStore.forgetTrack(this, nm);
         if (wasCur) {
             Ambience.stopMusic();
             MusicService.send(MusicActivity.this, MusicService.ACTION_SYNC);

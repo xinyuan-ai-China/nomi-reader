@@ -3,6 +3,7 @@ package com.nomi.app;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.media.MediaMetadataRetriever;
 import android.os.Handler;
 import android.os.Looper;
@@ -10,6 +11,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -81,6 +83,51 @@ public final class MusicUi {
         head.setLayoutParams(hlp);
         box.addView(head);
 
+        // ---- v1.1.0: playlist selector (activity playlist drives playback order) + manage entry
+        final String activeId = MusicStore.activeId(a);
+        HorizontalScrollView pHsv = new HorizontalScrollView(a);
+        pHsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout pRow = Ui.row(a);
+        pRow.setPadding(0, 0, 0, Ui.dp(a, 8));
+        for (final MusicStore.Playlist pl : MusicStore.playlists(a)) {
+            boolean on = pl.id.equals(activeId);
+            TextView chip = Ui.chip(a, pl.name, on);
+            chip.setTextSize(11.5f);
+            chip.setPadding(Ui.dp(a, 12), Ui.dp(a, 6), Ui.dp(a, 12), Ui.dp(a, 6));
+            LinearLayout.LayoutParams lp = Ui.lpWrap();
+            lp.rightMargin = Ui.dp(a, 6);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Ambience.switchPlaylist(a, pl.id);
+                    MusicService.send(a, MusicService.ACTION_SYNC);
+                    dismiss();
+                    new Handler(Looper.getMainLooper()).post(new Runnable() {
+                        @Override
+                        public void run() {
+                            show(a, host, null);
+                        }
+                    });
+                }
+            });
+            pRow.addView(chip, lp);
+        }
+        TextView manage = Ui.tv(a, "管理 / 排序 ›", 12, Ui.BRAND, true);
+        manage.setPadding(Ui.dp(a, 8), Ui.dp(a, 4), Ui.dp(a, 2), Ui.dp(a, 4));
+        manage.setClickable(true);
+        manage.setFocusable(true);
+        manage.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismiss();
+                Intent i = new Intent(a, PlaylistActivity.class);
+                a.startActivity(i);
+            }
+        });
+        pRow.addView(manage);
+        pHsv.addView(pRow);
+        box.addView(pHsv, Ui.lpMatchWrap());
+
         // ---- play mode chips (persisted)
         LinearLayout modes = Ui.row(a);
         LinearLayout.LayoutParams mlp = Ui.lpMatchWrap();
@@ -116,8 +163,8 @@ public final class MusicUi {
         }
         box.addView(modes);
 
-        // ---- playlist rows
-        final List<String> names = Ambience.musicNames(a);
+        // ---- playlist rows (active playlist order)
+        final List<String> names = Ambience.playQueue(a);
         if (names.isEmpty()) {
             LinearLayout empty = Ui.col(a);
             empty.setBackground(Ui.bg(Ui.CARD, 12, a));
@@ -182,18 +229,28 @@ public final class MusicUi {
                 rm.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        File f = new File(Library.musicDir(a), nm);
                         boolean wasCur = nm.equals(Ambience.currentMusicName());
-                        if (f.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            f.delete();
+                        if (MusicStore.DEFAULT_ID.equals(activeId)) {
+                            File f = new File(Library.musicDir(a), nm);
+                            if (f.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                f.delete();
+                            }
+                            MusicStore.forgetTrack(a, nm);
+                            DURATION_CACHE.remove(nm);
+                            if (wasCur) {
+                                Ambience.stopMusic();
+                                MusicService.send(a, MusicService.ACTION_SYNC);
+                            }
+                            Ui.toast(a, "已从播放列表移除：" + nm);
+                        } else {
+                            MusicStore.removeTrack(a, activeId, nm);
+                            if (wasCur) {
+                                Ambience.stopMusic();
+                                MusicService.send(a, MusicService.ACTION_SYNC);
+                            }
+                            Ui.toast(a, "已从歌单移除：" + nm);
                         }
-                        DURATION_CACHE.remove(nm);
-                        if (wasCur) {
-                            Ambience.stopMusic();
-                            MusicService.send(a, MusicService.ACTION_SYNC);
-                        }
-                        Ui.toast(a, "已从播放列表移除：" + nm);
                         final Handler h = new Handler(Looper.getMainLooper());
                         dismiss();
                         h.post(new Runnable() {
@@ -229,7 +286,7 @@ public final class MusicUi {
             }
         }
 
-        TextView note = Ui.tv(a, "顺序播放到最后一首自动停止；随机播放在每首结束后随机切歌。播放方式与列表保存在本机。当前曲目可在播放页「混音」中调节音量或单独停止。", 11, Ui.TEXT3, false);
+        TextView note = Ui.tv(a, "当前歌单：" + MusicStore.playlistName(a, activeId) + "。点「管理 / 排序」可新建歌单、把歌曲加入歌单并按住 ≡ 自定义顺序；顺序播放到最后一首自动停止，随机播放结束后随机切歌。播放方式与歌单保存在本机。", 11, Ui.TEXT3, false);
         note.setLineSpacing(Ui.dp(a, 2), 1.45f);
         note.setPadding(Ui.dp(a, 2), Ui.dp(a, 8), Ui.dp(a, 2), 0);
         box.addView(note);

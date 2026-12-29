@@ -5,6 +5,7 @@ import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -86,6 +87,8 @@ public final class Ambience {
     private static int fadeToken = 0;
     private static Handler handler;
     private static MusicListener musicListener;
+    /** Random-play history (track names) so "上一首" goes back to what was actually played. */
+    private static final List<String> shuffleHistory = new ArrayList<>();
 
     private Ambience() {
     }
@@ -157,21 +160,39 @@ public final class Ambience {
         return id;
     }
 
+    /** 全部本地音频，按「全部音乐」歌单的自定义顺序排列。 */
     public static List<String> musicNames(Context c) {
-        List<String> out = new ArrayList<>();
         if (c == null) {
-            return out;
+            return new ArrayList<>();
         }
-        File[] fs = Library.listMusic(c);
-        if (fs != null) {
-            for (File f : fs) {
-                if (f.isFile() && f.length() > 0) {
-                    out.add(f.getName());
-                }
+        return MusicStore.allTracks(c);
+    }
+
+    /** 当前活动歌单的播放队列。 */
+    public static List<String> playQueue(Context c) {
+        if (c == null) {
+            return new ArrayList<>();
+        }
+        return MusicStore.tracks(c, MusicStore.activeId(c));
+    }
+
+    /** 切换活动歌单；若音乐层已加载则立即切到新歌单第一首（空歌单则停止）。 */
+    public static void switchPlaylist(Context c, String playlistId) {
+        if (c == null) {
+            return;
+        }
+        final Context app = c.getApplicationContext();
+        appCtx = app;
+        Prefs.setMusicPlaylist(app, playlistId);
+        shuffleHistory.clear();
+        if (musicPlayer != null) {
+            List<String> q = playQueue(app);
+            if (q.isEmpty()) {
+                stopMusic();
+            } else {
+                playMusicIndexInternal(app, 0);
             }
         }
-        java.util.Collections.sort(out);
-        return out;
     }
 
     private static AudioAttributes musicAttrs() {
@@ -329,16 +350,18 @@ public final class Ambience {
                 try {
                     musicPlayer.start();
                     musicPaused = false;
+                    Prefs.setMusicActive(app, true, false);
                 } catch (Throwable ignored) {
                 }
                 notifyMusic();
             }
             return;
         }
-        List<String> names = musicNames(app);
+        List<String> names = playQueue(app);
         if (names.isEmpty()) {
             musicName = "";
             musicIndex = -1;
+            Prefs.setMusicActive(app, false, false);
             return;
         }
         int idx = names.indexOf(Prefs.musicTrack(app));
@@ -356,8 +379,15 @@ public final class Ambience {
         final Context app = c.getApplicationContext();
         appCtx = app;
         musicVol = clamp(volumePercent);
-        List<String> names = musicNames(app);
+        List<String> names = playQueue(app);
         int idx = names.indexOf(fileName);
+        if (idx < 0) {
+            // Tapping a track outside the active playlist (e.g. from the asset list): switch to 全部音乐.
+            Prefs.setMusicPlaylist(app, MusicStore.DEFAULT_ID);
+            shuffleHistory.clear();
+            names = playQueue(app);
+            idx = names.indexOf(fileName);
+        }
         if (idx < 0) {
             if (names.isEmpty()) {
                 stopMusic();
@@ -366,6 +396,7 @@ public final class Ambience {
             }
             return;
         }
+        shuffleHistory.clear();
         playMusicIndexInternal(app, idx);
     }
 
@@ -385,7 +416,7 @@ public final class Ambience {
     }
 
     private static void playMusicIndexInner(Context app, int idx) {
-        List<String> names = musicNames(app);
+        List<String> names = playQueue(app);
         if (names.isEmpty()) {
             stopMusic();
             return;
@@ -405,6 +436,10 @@ public final class Ambience {
         try {
             mp = new MediaPlayer();
             mp.setAudioAttributes(musicAttrs());
+            try {
+                mp.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK);
+            } catch (Throwable ignored) {
+            }
             mp.setDataSource(f.getAbsolutePath());
             // v0.9.0 play modes: loop_one repeats the same file in MediaPlayer; a single-track playlist
             // repeats too except in "order" mode (it plays once and then stops). order / shuffle /
@@ -432,6 +467,7 @@ public final class Ambience {
                         musicName = "";
                         musicIndex = -1;
                         musicPaused = false;
+                        Prefs.setMusicActive(app, false, false);
                         // Let MusicService / UI drop their "playing" state instead of keeping a stale notification.
                         notifyMusic();
                     }
@@ -446,6 +482,7 @@ public final class Ambience {
             musicIndex = idx;
             musicPaused = false;
             Prefs.setMusicTrack(app, name);
+            Prefs.setMusicActive(app, true, false);
         } catch (Throwable t) {
             if (mp != null) {
                 try {
@@ -465,7 +502,7 @@ public final class Ambience {
      * shuffle -> a random different track; loop_one is handled by MediaPlayer.setLooping().
      */
     private static void playNextOnCompletion(Context app) {
-        List<String> names = musicNames(app);
+        List<String> names = playQueue(app);
         if (names.isEmpty()) {
             stopMusic();
             return;
@@ -484,9 +521,20 @@ public final class Ambience {
                 stopMusic();
             }
         } else if (MODE_SHUFFLE.equals(mode)) {
+            rememberShuffle(musicName);
             playMusicIndexInternal(app, randomOther(Math.max(0, cur), n));
         } else {
             playMusicIndexInternal(app, cur + 1);
+        }
+    }
+
+    private static void rememberShuffle(String name) {
+        if (name == null || name.length() == 0) {
+            return;
+        }
+        shuffleHistory.add(name);
+        while (shuffleHistory.size() > 200) {
+            shuffleHistory.remove(0);
         }
     }
 
@@ -499,7 +547,7 @@ public final class Ambience {
             return;
         }
         try {
-            int n = musicNames(c).size();
+            int n = playQueue(c).size();
             String mode = Prefs.musicPlayMode(c);
             boolean repeatSelf = MODE_LOOP_ONE.equals(mode) || (n <= 1 && !MODE_ORDER.equals(mode));
             musicPlayer.setLooping(repeatSelf);
@@ -521,6 +569,9 @@ public final class Ambience {
                     musicPlayer.pause();
                     musicPaused = true;
                 }
+                if (appCtx != null) {
+                    Prefs.setMusicActive(appCtx, true, musicPaused);
+                }
             } catch (Throwable ignored) {
             }
             notifyMusic();
@@ -538,7 +589,7 @@ public final class Ambience {
         if (appCtx == null) {
             return;
         }
-        List<String> names = musicNames(appCtx);
+        List<String> names = playQueue(appCtx);
         if (names.isEmpty()) {
             return;
         }
@@ -547,6 +598,7 @@ public final class Ambience {
             cur = names.indexOf(musicName);
         }
         if (MODE_SHUFFLE.equals(Prefs.musicPlayMode(appCtx))) {
+            rememberShuffle(musicName);
             playMusicIndexInternal(appCtx, randomOther(Math.max(0, cur), names.size()));
         } else {
             playMusicIndexInternal(appCtx, cur + 1);
@@ -560,7 +612,7 @@ public final class Ambience {
         if (appCtx == null) {
             return;
         }
-        List<String> names = musicNames(appCtx);
+        List<String> names = playQueue(appCtx);
         if (names.isEmpty()) {
             return;
         }
@@ -569,6 +621,15 @@ public final class Ambience {
             cur = names.indexOf(musicName);
         }
         if (MODE_SHUFFLE.equals(Prefs.musicPlayMode(appCtx))) {
+            // Go back through the real shuffle history when available.
+            while (!shuffleHistory.isEmpty()) {
+                String prev = shuffleHistory.remove(shuffleHistory.size() - 1);
+                int pi = names.indexOf(prev);
+                if (pi >= 0 && !prev.equals(musicName)) {
+                    playMusicIndexInternal(appCtx, pi);
+                    return;
+                }
+            }
             playMusicIndexInternal(appCtx, randomOther(Math.max(0, cur), names.size()));
         } else {
             if (cur < 0) {
@@ -583,6 +644,10 @@ public final class Ambience {
         musicName = "";
         musicIndex = -1;
         musicPaused = false;
+        shuffleHistory.clear();
+        if (appCtx != null) {
+            Prefs.setMusicActive(appCtx, false, false);
+        }
         notifyMusic();
     }
 
@@ -696,6 +761,10 @@ public final class Ambience {
         musicName = "";
         musicIndex = -1;
         musicPaused = false;
+        shuffleHistory.clear();
+        if (appCtx != null) {
+            Prefs.setMusicActive(appCtx, false, false);
+        }
         if (hadMusic) {
             notifyMusic();
         }
