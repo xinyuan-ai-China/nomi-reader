@@ -3932,9 +3932,9 @@ details:hover{border-color:var(--line2)}
 
 <section class="hero">
   <div>
-    <div class="eyebrow"><i></i> v1.0.0 · Android · 客户端 AGPL-3.0 开源</div>
+    <div class="eyebrow"><i></i> v1.1.0 · Android · 客户端 AGPL-3.0 开源</div>
     <h1>书和朗读，<br><span>都能离线。</span></h1>
-    <p class="lead">诺眠 Nomi 是一个本地优先的安卓听书与阅读应用。导入 EPUB、TXT 或本地音乐后，书籍、进度和设置默认只保存在本机；内置离线中文语音，不联网也能朗读。需要用云同步时，再用邮箱验证码登录。</p>
+    <p class="lead">诺眠 Nomi 是一个本地优先的安卓听书与阅读应用。导入 EPUB、TXT 或本地音乐后，书籍、进度和设置默认只保存在本机；内置离线中文语音，不联网也能朗读。v1.1.0 新增云盘 / NAS 直连导入、歌单与拖动排序、息屏保活增强，以及发现页高级搜索与 AI 增强（使用你自己的 API Key）。需要用云同步时，再用邮箱验证码登录。</p>
     <div class="actions">
       <a class="btn btn-primary btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版（Android）</a>
       <a class="btn btn-ghost btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">查看源码</a>
@@ -4014,12 +4014,12 @@ details:hover{border-color:var(--line2)}
   <div class="carousel" id="featureCarousel" aria-roledescription="轮播" aria-label="主要功能">
     <div class="car-viewport">
       <div class="car-track">
-        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v14H6.5A2.5 2.5 0 0 0 4 19.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20v4H6.5A2.5 2.5 0 0 1 4 19.5z"/></svg></div><h3>书架与导入</h3><p>支持 EPUB、TXT 和本地音频。书籍、封面、阅读进度、书签和浏览记录默认只存在手机里。</p></article>
+        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v14H6.5A2.5 2.5 0 0 0 4 19.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20v4H6.5A2.5 2.5 0 0 1 4 19.5z"/></svg></div><h3>书架与导入</h3><p>支持 EPUB、TXT 和本地音频，PRO 还可直连 WebDAV / NAS / HTTP 目录下载导入；PDF、DOCX 需配置你自己的 AI API 转为阅读版。书籍、封面、进度和书签默认只存在手机里。</p></article>
         <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg></div><h3>离线中文语音</h3><p>内置离线语音模型，自带 8 种音色，没有系统 TTS 也能朗读。语速 0.25× 到 4×，音调和音量可以单独调。</p></article>
         <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10 5 7.5 4.5 4 5v13c3.5-.5 6 0 8 1.5 2-1.5 4.5-2 8-1.5V5c-3.5-.5-6 0-8 1.5z"/><path d="M12 6.5V19.5"/></svg></div><h3>朗读与阅读</h3><p>朗读页和音乐页左右滑动切换，整章文字可以上下滚，点一下进入全屏阅读。支持跟随朗读、原文显示和多种朗读模式。</p></article>
-        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div><h3>音乐与 AI 帮写</h3><p>读取本地音乐的封面、歌词和内嵌信息，支持歌词同步和偏移调整；AI 可以识谱（简谱 / 五线谱），也能创作歌曲和哄睡音乐。</p></article>
-        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 3.6 3 14.4 0 18-3-3.6-3-14.4 0-18z"/></svg></div><h3>发现公开来源</h3><p>登录后可以检索古腾堡、维基文库、Openverse 和维基共享资源，找到的公版书与免费音乐可以直接试听，结果里会写明来源和授权方式。</p></article>
-        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 17 9.5a4.25 4.25 0 0 1 .5 8.5z"/><path d="M9.5 13.5 12 16l2.5-2.5"/><path d="M12 16v-5"/></svg></div><h3>账号与同步</h3><p>邮箱验证码登录，未注册会自动注册，不需要密码。开启后可同步进度、书签、历史与偏好，也支持 WebDAV 和自定义 HTTP 备份。</p></article>
+        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></div><h3>音乐与 AI 帮写</h3><p>读取本地音乐的封面、歌词和内嵌信息，v1.1.0 支持新建歌单与按住拖动自定义排序，歌词按「歌名 - 歌手」或「歌手 - 歌名」双向联网匹配；AI 可以识谱（简谱 / 五线谱），也能创作歌曲和哄睡音乐。</p></article>
+        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 3.6 3 14.4 0 18-3-3.6-3-14.4 0-18z"/></svg></div><h3>发现公开来源</h3><p>检索古腾堡、Gutendex、维基文库、iTunes 试听、Openverse、维基共享资源与 Internet Archive；书籍与音乐尽量显示真实封面，结果标明来源与授权（开放授权 / 授权待核实），v1.1.0 支持按类型、来源、仅开放授权筛选与 AI 增强，加入资产前需确认授权与用途。</p></article>
+        <article class="card car-slide"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 17 9.5a4.25 4.25 0 0 1 .5 8.5z"/><path d="M9.5 13.5 12 16l2.5-2.5"/><path d="M12 16v-5"/></svg></div><h3>账号与同步</h3><p>邮箱验证码登录，未注册会自动注册，不需要密码。开启后可同步进度、书签、历史与偏好，也支持 WebDAV 和自定义 HTTP 备份。退出登录或切换账号会清除本机全部个人数据，其他账号无法查看前号主信息。</p></article>
       </div>
     </div>
     <div class="car-nav">
@@ -4058,7 +4058,7 @@ details:hover{border-color:var(--line2)}
     </div>
     <ul>
       <li>账号云同步：进度、书签、历史、偏好跨设备同步</li>
-      <li>WebDAV / 自定义 HTTP 备份</li>
+      <li>WebDAV / 自定义 HTTP 备份与云盘 / NAS 直连导入</li>
       <li>四条专属 TTS 声线：云深、景行、清风、墨言</li>
       <li>AI 创作歌曲 · AI 哄睡音乐</li>
       <li>一次付费，不自动续费；权益跟随账号，可在多设备生效</li>
@@ -4075,7 +4075,7 @@ details:hover{border-color:var(--line2)}
   <div class="trust">
     <div class="card"><h3>默认只存本机</h3><p>书籍、音频、封面、朗读缓存、进度、书签和设置都放在应用的私有目录里。不登录、不开云同步，就不会向官方服务器上传阅读数据。</p></div>
     <div class="card"><h3>官方账号服务</h3><p>App 内置官方地址 <code>https://nomi-reader.duckdns.org</code>，走 HTTPS，用户不能改成别的地址，登录令牌不会被发到第三方。</p></div>
-    <div class="card"><h3>不需要密码</h3><p>登录只用邮箱验证码，客户端不保存密码。同一账号最多同时登录 3 台设备，可以在「账号管理 → 登录设备」里移除。赞助记录只保存备注码、你填的付款提示和核对结果，不涉及银行卡号或支付密码。</p></div>
+    <div class="card"><h3>不需要密码，退出即清本机</h3><p>登录只用邮箱验证码，客户端不保存密码。同一账号最多同时登录 3 台设备，可以在「账号管理 → 登录设备」里移除。在「账号与同步」或「账号管理」中退出登录、注销账号或改用其他账号登录时，本机会清除前号主的书架、音频与歌单、进度、书签、评论/集锦、偏好、云盘凭据与 AI API Key，其他账号无法查看。赞助记录只保存备注码、你填的付款提示和核对结果，不涉及银行卡号或支付密码。</p></div>
     <div class="card"><h3>开源范围</h3><p>安卓客户端以 AGPL-3.0 开源，可以自己查看和编译。官方账号服务、云同步、支付与运营后台是单独维护的闭源服务；「诺眠 / Nomi」名称、Logo 和官方收款码不随客户端一起授权。</p></div>
   </div>
 </section>
@@ -4090,6 +4090,9 @@ details:hover{border-color:var(--line2)}
     <details><summary>NOMI PRO 现在能开通吗？怎么付款？</summary><p>暂时不能在线开通。微信支付商户号还在办理中，之前过渡用的「个人收款码 + 8 位专属备注码 + 人工核对」赞助方式已经暂停，App 里不会再展示收款码，避免产生不必要的收款风险。已有会员兑换码可以继续在 App 里兑换使用。等微信支付商户开通后会恢复在线支付，届时在 App 里选月度（¥6.6 / 30 天）或年度（¥60 / 365 天）并直接跳转微信付款。</p><p>NOMI PRO 是虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请发邮件给作者处理。</p></details>
     <details><summary>会收集我的哪些信息？</summary><p>账号服务会保存邮箱、昵称、签名、登录设备信息（随机设备标识、型号、IP、最近活跃时间）、订单 / 赞助记录和 PRO 到期时间；赞助记录里包括备注码、你主动填写的付款提示和作者的核对备注。内容偏好只收集你主动填写的标签和两个开关。书籍正文、书签内容、音频文件和界面素材不会上传。</p></details>
     <details><summary>我的书和进度会上传到服务器吗？</summary><p>默认不会。只有你主动登录并开启账号云同步，或者配置了 WebDAV / 自定义 HTTP 备份，进度、书签、历史和偏好这些 JSON 数据才会发到你指定的服务。书籍和音频文件本身不上传。诺眠目前也没有在 App 内上传文件或发布资源的功能；以后如果做轻量社区，服务器只保存帖子、简介、标签和外链，文件仍由分享者自己的云盘承载。</p></details>
+    <details><summary>退出登录后，换个账号还能看到我之前的数据吗？</summary><p>不能。在「账号与同步」或「账号管理」中退出登录会立即停止播放并清除本机上的全部个人数据，包括书架与导入的书籍、音乐与歌单、进度、书签、评论/集锦、收藏、偏好、云盘凭据与 AI API Key；之后其他账号在本机登录也看不到前号主的任何信息。账号云端的同步数据按账号隔离并保留在你的账号中，同一账号重新登录后可恢复进度、书签、历史与偏好（本地导入的书籍和音频文件不在云同步范围内，退出前请自行备份）。</p></details>
+    <details><summary>发现页的高级搜索、AI 增强与授权标注怎么用？</summary><p>发现页可按类型（公版书 / 网页文章 / 音频）、来源站点和「仅开放授权」筛选；加入资产前会展示来源、授权与用途确认，未标注明确开放授权的资源会标记为「授权待核实」并提示风险。AI 增强需要你在「我的 → 高级与开发者」填写自己的 OpenAI 兼容接口（Base URL、API Key、模型），费用由你的 API 账户承担；未配置时自动跳过，只做基础检索。AI 只用于扩展检索关键词与对候选列表做保守排序，可能出错或遗漏，不构成授权保证。</p></details>
+    <details><summary>云盘 / NAS 导入支持哪些格式？</summary><p>PRO 用户可在资产页「云盘 · NAS 导入」中填写 WebDAV（NAS、坚果云等）或 HTTP 目录 / JSON 索引地址，文件下载到本机后导入：EPUB、TXT 直接进入书库，MP3 / M4A / FLAC / WAV / OGG / AAC 进入音乐库；PDF、DOCX 必须先配置你自己的 AI API，本机提取文本后经你的 API 整理为阅读版再入书库（原始文件保留在本机）。不提供云阅读，云盘账号、密码与令牌只保存在本机。</p></details>
     <details><summary>客户端是开源的吗？</summary><p>是，安卓客户端代码以 AGPL-3.0 开源，欢迎查看源码和提交问题。品牌名称、Logo、官方收款码以及官方线上服务（账号、云同步、支付与运营后台）不在开源授权范围内。</p></details>
     <details><summary>安装时提示「未知来源」怎么办？</summary><p>安卓安装应用商店以外的 APK 时都会这样提示，属于正常现象。请在系统设置里允许当前浏览器或文件管理器安装未知应用，再继续安装。安装包由 GitHub Actions 从本仓库构建，签名一致，已装旧版可以直接覆盖升级。</p></details>
     <details><summary>为什么安装包有 160 多 MB？</summary><p>离线语音模型 Kokoro-82M 中文版和运行库都随安装包一起附带，所以体积偏大。换来的是不联网、不装系统语音引擎也能朗读。</p></details>
@@ -4098,7 +4101,7 @@ details:hover{border-color:var(--line2)}
 
 <section class="cta">
   <h2>下载下来用用看</h2>
-  <p>最新版 v1.0.0，Android 安装包约 161 MB。本地功能不登录就能用，不合适卸载即可。</p>
+  <p>最新版 v1.1.0，Android 安装包约 161 MB。本地功能不登录就能用，不合适卸载即可。</p>
   <div class="actions" style="justify-content:center;margin-bottom:0">
     <a class="btn btn-primary btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载最新版（Android）</a>
     <a class="btn btn-ghost btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener noreferrer">GitHub 源码</a>

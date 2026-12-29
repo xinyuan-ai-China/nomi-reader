@@ -885,6 +885,9 @@ class SponsorClaimTests(ServerTestCase):
         html = landing.raw.decode("utf-8")
         for text in ("自愿", "个人收款码", "备注码", "绝大部分功能", "人工核对", "不开 PRO"):
             self.assertIn(text, html)
+        # v1.1.0 copy: cloud drive / NAS import, logout isolation, discover AI & licence labels.
+        for text in ("v1.1.0", "云盘 / NAS", "退出登录", "授权待核实", "AI 增强", "其他账号无法查看"):
+            self.assertIn(text, html)
         self.assertNotIn("卖惨", html)
         # Landing page rewrite: real book-cover SVG (not the app icon stretched),
         # six feature cards in an auto-playing carousel, no old English kickers/emoji.

@@ -1,5 +1,34 @@
 # 更新日志
 
+## v1.1.0（2026-12-29，versionCode 11000）
+
+> 版本号 **1.1.0 / versionCode 11000**（`AndroidManifest.xml`、`BuildInfo.java` 同步）；旧版安装包与 `v1.0.0` 标签保持不动，新 APK 由同名签名证书签发，可直接覆盖升级。
+
+### 账号与数据隔离
+- **「账号与同步」新增退出登录入口**：在「我的 → 账号与同步」的已登录账号面板与「账号管理」中都增加「退出登录」，原有个人卡片按钮保留。
+- **退出即清除本机个人数据**：`AccountStore.logout` 先尽力注销服务端令牌，再调用 `purgeLocalUserData` 停止朗读 / 音乐服务并彻底清除本机用户数据——全部 SharedPreferences（书架进度、书签、历史、偏好、评论/集锦、收藏、同步配置、云盘账号与密码、AI API Key、登录会话）、`filesDir`（书架、音乐、歌单、云下载、AI 音乐、备份等）、缓存与数据库；仅保留安装级随机设备标识与解压的离线语音数据。注销账号同样清理。
+- **切换账号隔离**：记录 `last_owner`，同一设备改用其他账号登录时先清除前号主全部本机数据；注销 / 切换后重启应用进程以清空内存缓存，其他账号无法查看前号主任何信息。账号云端同步数据本身按 user 隔离；客户端清理后同步配置恢复默认关闭。
+- `LegalDocs` 隐私政策与用户说明同步补充退出登录 / 切换账号清除本机数据的说明。
+
+### 歌词匹配
+- **双向检索**：`LrcFinder` 同时尝试「歌名 - 歌手」与「歌手 - 歌名」两种文件名命名（并读取音频内嵌标题 / 歌手标签及其反序），对 LRCLIB 逐组查询并统一评分，补充 LRCLIB `q=` 全文兜底；网易云音乐同样按多组候选关键词与反向顺序匹配，仅接受标题 / 歌手确实命中的结果。
+
+### 发现页封面与音乐信息
+- **真实封面**：新增 `RemoteCover`（内存 LruCache + `cacheDir/remote_covers` 磁盘缓存 + 异步下载），发现页列表与资源详情页的书籍优先显示古腾堡 / Gutendex 封面并以 Open Library 标题封面兜底，失败才回退文字渐变占位图；音乐显示 iTunes 400×400 专辑图、Openverse 缩略图、Internet Archive 条目图、维基共享缩略图，无图时显示音符渐变封面。
+- **更多音乐信息**：iTunes 补充歌手 / 专辑 / 流派 / 发行年份 / 原曲时长与歌曲页链接；Openverse 补充时长与标签；维基共享补充专辑与时长；Internet Archive 补充创作者与条目图；新增 `Resource.metaLine` 在发现卡片与详情页展示。书籍加入资产时保存封面也使用同一候选链。
+
+### 第一轮五项体验修复（v1.1.0 前一提交）
+- 系统朗读 / nomi_tts 多线路；书稿 AI 整理与人物识别；音乐页异步加载；发现页 7 来源并行检索（新增 Gutendex、iTunes 试听、Internet Archive，古腾堡镜像兜底）；识谱节奏调性与改编和弦回声。
+
+### 第二轮功能
+- **云盘 / NAS 导入（PRO）**：资产页新增入口，支持 WebDAV（PROPFIND）与 HTTP 目录 / JSON 索引 / 单文件直链；EPUB / TXT 直接入书库，MP3 / M4A / FLAC / WAV / OGG / AAC 入音乐库；PDF / DOCX 强制检查用户自己的 AI API，下载原始文件到 `filesDir/cloud_downloads`，本地提取文本后经 `LlmClient.chat` 分块整理为阅读版入书库；不提供云阅读，凭据只存本机。
+- **音乐歌单与排序**：新增 `MusicStore`（`music_playlists.json`：全部音乐自定义顺序 + 自定义歌单），播放面板与音乐页新增歌单 chip 与「歌单与排序」入口，新增 `PlaylistActivity` 支持新建 / 重命名 / 删除歌单、添加曲目、按住 `≡` 拖动排序并持久化；播放队列按活动歌单构建，随机模式支持上一首历史回退；删除音频同步清理歌单引用。
+- **息屏保活**：`PlaybackService` / `MusicService` 返回 `START_STICKY`，`onTaskRemoved` 不停播，被系统重建时按持久化进度 / 音乐状态恢复；播放 / 准备期间持 `PARTIAL_WAKE_LOCK` + Wi-Fi 锁，暂停 / 停止释放；`Ambience` MediaPlayer 设置 `setWakeMode`；`SleepTimer` 新增 `AlarmManager.setAndAllowWhileIdle` 闹钟与截止时间持久化（`SleepTimerReceiver`）；「播放设置 → 后台保活」新增「忽略电池优化」入口。
+- **发现页高级搜索 + AI 增强 + 法律协议**：支持类型（公版书 / 网页文章 / 音频）、来源、仅开放授权过滤；AI 增强使用用户自备 API Key 做关键词扩展补充检索与候选内保守排序 / 推荐理由（不编造资源、不把未核实授权说成公版）；每条结果标注「开放授权 / 授权待核实」，加入资产前强制确认来源、授权与用途，未核实授权额外警示；`LegalDocs` 用户协议 / 隐私政策 / 用户说明全面更新云盘导入、PDF/Word AI 转换、发现页高级搜索与 AI 边界、授权白名单、第三方 API 费用与责任限制。
+- **官网与测试**：官网 `LANDING_HTML` 更新至 v1.1.0 文案（云盘 / NAS、歌单、保活、发现页高级搜索 / AI、退出登录清除本机数据），保留赞助暂停与 CSP 脚本哈希；`test_sponsor_copy_and_pages` 增补 v1.1.0 文案断言，服务端 34 项测试全部通过。
+
+---
+
 ## v1.0.0 商业化修订（2026-12-29，versionCode 10000，覆盖 v1.0.0 安装包）
 
 > 版本号保持 **1.0.0 / versionCode 10000**（`AndroidManifest.xml`、`BuildInfo.java`、`apk/build.sh` 同步），覆盖原 v1.0.0 安装包与标签。本机无 JDK / Android SDK，客户端改动仅做静态检查，APK 由 GitHub Actions 构建后需真机验收。
