@@ -421,7 +421,7 @@ public final class MeTab {
         });
         box.addView(redeem);
 
-        TextView note = Ui.tv(a, "如果微信支付还没开通，会直接给你个人收款码：扫码后填上 8 位专属备注码，作者核对到账后手动点通过，一般 24 小时内到账。不着急，也不用有负担——不赞助同样能继续用。", 11.5f, Ui.TEXT3, false);
+        TextView note = Ui.tv(a, "目前在线开通暂未开放：微信支付商户还在办理中，之前过渡用的个人收款码赞助已暂停；已有会员兑换码仍可使用。不着急，也不用有负担——不赞助同样能继续用。", 11.5f, Ui.TEXT3, false);
         note.setLineSpacing(Ui.dp(a, 2), 1.45f);
         note.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));
         box.addView(note, Ui.lpMatchWrap());
@@ -466,7 +466,7 @@ public final class MeTab {
                 if (err != null) {
                     dismissQuietly(waiting[0]);
                     if (err instanceof AccountStore.ApiException && "pay_not_configured".equals(((AccountStore.ApiException) err).code)) {
-                        startSponsorClaim(a, host, plan);
+                        Ui.toast(a, "在线开通暂未开放：微信支付商户还在办理中；已有兑换码仍可使用");
                         return;
                     }
                     toastErr(a, err);

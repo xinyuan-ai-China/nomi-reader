@@ -4,6 +4,12 @@
 
 > 版本号保持 **1.0.0 / versionCode 10000**（`AndroidManifest.xml`、`BuildInfo.java`、`apk/build.sh` 同步），覆盖原 v1.0.0 安装包与标签。本机无 JDK / Android SDK，客户端改动仅做静态检查，APK 由 GitHub Actions 构建后需真机验收。
 
+### 个人收款码赞助默认暂停（2026-12-29 续）
+- **背景**：个人静态收款码用于远程、反复的会员收款，存在被举报后触发微信风控（限制收款 / 支付功能，严重时限制账号）的风险，也不符合个人静态码原则上不用于远程经营收款的要求。为暂避风险，线上先停掉个人收款码赞助，等微信支付商户号办下来后再恢复在线开通。
+- **服务端开关**：`Config` 新增 `sponsor_qr_enabled`（环境变量 `NOMI_SPONSOR_QR_ENABLED`，**默认 `false`**）。关闭时：`GET /api/v1/pay/sponsor` 返回 `enabled=false`、`qrUrl=""`、`manualReview=false` 与暂停提示；`GET /sponsor-qr.jpg` 返回 404 `sponsor_disabled`；`POST /api/v1/pay/sponsor-claims` 与 `submit` 返回 403 `sponsor_disabled`；`POST /api/v1/pay/orders` 的 `pay_not_configured` 文案去掉「可使用个人收款码」；已有兑换码、`GET /sponsor-claims` 列表与后台「赞助核验」历史记录 / 审核不受影响。测试或临时恢复时才显式设 `NOMI_SPONSOR_QR_ENABLED=1`。
+- **客户端与文案**：`MeTab` 在 `pay_not_configured` 时不再自动进入收款码流程，改为提示「在线开通暂未开放：微信支付商户还在办理中；已有兑换码仍可使用」，PRO 面板说明同步改为暂停状态（旧的收款码面板代码保留，便于以后恢复）；`LegalDocs` 用户协议 / 用户说明改为当前暂停、不展示个人收款码、已有兑换码可用；官网 PRO 区与 FAQ 改为「在线开通暂未开放、个人收款码 + 8 位备注码 + 人工核对的过渡方式已暂停」，保留自愿赞助、免费范围、价格与隐私 / 许可边界等事实。
+- **测试与文档**：新增 `SponsorPausedTests`（默认 `enabled=false`、二维码 404、下单返回 `pay_not_configured`、创建 / 提交返回 403、列表可用、官网含暂停说明）与配置默认值断言；`SponsorClaimTests` 显式开启 `sponsor_qr_enabled=True` 保留原流程回归测试；服务端测试共 33 项全部通过。`.env.example`、`README.md`、`server/README.md`、`server/ADMIN_GUIDE.md`、`docs/account-sync-api.md` 同步说明暂停与恢复开关。
+
 ### 官网重构（2026-12-29 续）
 - **主视觉修复**：官网 hero 里的手机样机封面不再用 `/icon.png` 拉伸充当书封，改为内联 SVG 夜景书封（夜空渐变、弯月、星点、山丘），`object-fit` 不再把图标拉变形；右侧两张浮动标签（离线朗读 / NOMI PRO）移到样机外沿（上方 `top:-15px` 与左下 `bottom:-15px`），不再遮挡「朗读中 · 1.0×」等界面文字。
 - **核心体验改自动轮播**：6 张功能卡片由静态网格改为横向自动轮播（`#featureCarousel`），桌面显示 3 张、≤920px 显示 2 张、≤620px 显示 1 张，每 4.2 秒切换一组；带左右按钮和按可见组数动态生成的分页点；鼠标悬停 / 键盘聚焦 / 页面切到后台时暂停，`prefers-reduced-motion` 下不自动播放且关闭过渡。功能图标全部由 emoji 换成内联 SVG 线性图标，播控条符号（⏮ ▶ ⏭）也改为 SVG。

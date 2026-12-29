@@ -1,7 +1,7 @@
 # 诺眠账号服务与运营管理后台 · 部署运营指南（v1.0.0）
 
 本指南用于把 `server/nomi_server.py`（Python 3.12 标准库；仅微信支付需要 `cryptography`，Native 扫码页另需 `segno`）正式部署到一台公网服务器，
-提供**邮箱验证码登录 / 自动注册、登录设备限制、内容偏好画像、NOMI PRO（个人收款码人工核验 / 微信支付 / 兑换码 / 后台补发）、云同步、运营管理后台 `/admin`**。当前没有个体工商户资质，线上默认使用「个人收款码 + 8 位专属备注码 + 管理员人工核对」，微信支付保留待后续启用。
+提供**邮箱验证码登录 / 自动注册、登录设备限制、内容偏好画像、NOMI PRO（微信支付 / 兑换码 / 后台补发；个人收款码人工核验默认暂停）、云同步、运营管理后台 `/admin`**。当前没有个体工商户资质，且个人静态收款码用于远程会员收款存在被举报、风控限制收款甚至封号的风险，因此**线上默认暂停个人收款码赞助（`NOMI_SPONSOR_QR_ENABLED=0`）**，线上暂时不能在线开通 PRO，已有兑换码仍可用。原「个人收款码 + 8 位专属备注码 + 管理员人工核对」流程与后台「赞助核验」页仍保留，仅在明确了解风险并显式设置 `NOMI_SPONSOR_QR_ENABLED=1` 时启用；微信支付保留待办好商户号后启用。
 App 客户端内置官方地址 `https://nomi-reader.duckdns.org`，用户无需也不能填写服务地址；如更换域名需同步修改客户端 `AccountStore.DEFAULT_SERVER_URL` 与 `server/nomi_server.py` 中的默认回调 / 支付链接。
 
 ---
@@ -122,7 +122,7 @@ nomi.example.com {
 2. 输入邮箱 → 点「发送邮箱验证码」→ 查收 6 位验证码 → 输入验证码（可选昵称）→「验证码登录 / 注册」。
 3. 首次验证的邮箱自动注册并登录；再次登录同一邮箱直接登录。同一账号最多同时登录 3 台设备（`NOMI_MAX_DEVICES`），超限需在「账号管理 → 登录设备」移除旧设备。
 4. 支付 / 赞助验证：
-   - **个人收款码（当前线上默认）**：在「我的 → NOMI PRO」选择 ¥6.6/月 或 ¥60/年 → 出现收款码与 8 位备注码 → 扫码付款并在备注中填写备注码 → 回 App 点「我已付款，提交核对」（可填付款人提示）→ 后台「赞助核验」出现待核对记录 → 核对微信收款记录后点「通过并发 PRO」→ 刷新后 PRO 卡应显示剩余天数与到期时间，发放记录来源为 `sponsor_qr`。
+   - **在线开通（当前默认暂停）**：当前线上不配置微信支付且 `NOMI_SPONSOR_QR_ENABLED=0`，在「我的 → NOMI PRO」选择方案只会提示「在线开通暂未开放：微信支付商户还在办理中；已有兑换码仍可使用」，不会展示收款码。如显式开启 `NOMI_SPONSOR_QR_ENABLED=1`，则按 11.6 的个人收款码 + 8 位备注码 + 人工核对流程验收（发放记录来源 `sponsor_qr`）。
    - **模拟支付（仅开发环境，服务端需 `NOMI_DEV_MODE=1` + `NOMI_PAY_MOCK=1`）**：选择方案后客户端调用 mock 支付并走服务端同一入账函数，刷新后 PRO 卡显示剩余天数与到期时间。
    - **真实微信支付**：配置 `NOMI_WECHAT_*` 后走系统浏览器付款（见第 11 节）。
 5. 开启 PRO 后到「我的 → 同步与备份」选择「账号云同步」，同步后后台 `/admin` 即可看到该用户的同步概况与偏好信息。
@@ -284,14 +284,16 @@ NOMI_PAY_MOCK=0
 - **回调验签失败**：平台证书不正确或已轮换、`Wechatpay-Serial` 与配置不一致；更新证书并重启容器。
 - **开发环境测试**：`NOMI_DEV_MODE=1` + `NOMI_PAY_MOCK=1` 时订单返回 `mock: true`，App 自动调用 `/api/v1/pay/mock/<orderId>`，不打开浏览器；生产严禁开启。
 
-### 11.6 个人收款码赞助与人工核对 SOP（当前线上默认）
+### 11.6 个人收款码赞助与人工核对 SOP（默认暂停；仅 `NOMI_SPONSOR_QR_ENABLED=1` 时启用）
 
+> **默认暂停说明**：`NOMI_SPONSOR_QR_ENABLED=0`（未设置也按 0 处理）时，`GET /sponsor-qr.jpg` 返回 404 `sponsor_disabled`，`POST /api/v1/pay/sponsor-claims` 与 `submit` 返回 403 `sponsor_disabled`，`GET /api/v1/pay/sponsor` 返回 `enabled=false`、`qrUrl=""`；App / 官网不展示收款码。原因是个人静态收款码用于远程会员收款存在被举报后触发风控、限制收款甚至封号的风险，也不符合个人静态码原则上不用于远程经营收款的要求。建议等个体工商户 + 微信支付商户号办下来后走官方支付；确需临时启用再在 `server/.env` 设置 `NOMI_SPONSOR_QR_ENABLED=1` 并自担风险。
+>
 > 为什么不自动到账：微信个人收款码没有商户回调，服务端拿不到逐笔到账通知，只能靠「付款备注中的专属备注码 + 人工比对收款记录」识别。PRO 权益仍由 `users.pro_until` 唯一决定，管理员点通过后由服务端自动发放，不需要手工改到期时间。
 
-**收款码放置与替换**
-1. 收款码文件固定为 `server/static/sponsor_wechat_qr.jpg`（JPEG，约 145 KB；客户端下载上限 2 MB，请勿放大图）。`GET /sponsor-qr.jpg` 直接返回该文件，`GET /api/v1/pay/sponsor` 的 `enabled` 取决于文件是否存在。
+**收款码放置与替换（仅启用时）**
+1. 收款码文件固定为 `server/static/sponsor_wechat_qr.jpg`（JPEG，约 145 KB；客户端下载上限 2 MB，请勿放大图）。启用后 `GET /sponsor-qr.jpg` 直接返回该文件，`GET /api/v1/pay/sponsor` 的 `enabled` 取决于开关是否为 1 且文件是否存在。
 2. 更换收款码：把新的个人收款码保存为 JPEG 覆盖 `server/static/sponsor_wechat_qr.jpg`，`docker compose up -d --build` 重建容器（`Dockerfile` 的 `COPY server/ /app/server/` 会带入 `server/static/`）。App 每次打开赞助面板都会优先下载服务端收款码，因此无需发新版 APK；`apk/res/drawable/sponsor_wechat_qr.jpg` 只是离线兜底图，若换码且希望离线兜底也同步，需更新该资源后重新构建 APK。
-3. 上线前自检：`curl -s https://nomi-reader.duckdns.org/api/v1/pay/sponsor` 中 `"enabled": true`，且 `curl -sI https://nomi-reader.duckdns.org/sponsor-qr.jpg` 返回 `200 image/jpeg`。
+3. 启用时自检：`server/.env` 中 `NOMI_SPONSOR_QR_ENABLED=1` 且重建容器后，`curl -s https://nomi-reader.duckdns.org/api/v1/pay/sponsor` 中 `"enabled": true`，且 `curl -sI https://nomi-reader.duckdns.org/sponsor-qr.jpg` 返回 `200 image/jpeg`。默认暂停状态下前者应为 `"enabled": false`、后者应为 `404`。
 
 **一条赞助的完整生命周期**
 

@@ -134,7 +134,7 @@
 
 成功 `201 { "ok": true, "order": { "orderId": "N...", "plan": "month", "amountFen": 660, "days": 30, "status": "pending", "payUrl": "https://nomi-reader.duckdns.org/pay/<orderId>", "mock": false, "expiresAt": ... } }`。
 
-- 未配置微信支付（且未开启开发模拟）返回 `503 pay_not_configured`；客户端捕获该错误码后自动切换到第 8.5 节「个人收款码赞助」流程。
+- 未配置微信支付（且未开启开发模拟）返回 `503 pay_not_configured`；客户端提示在线开通暂未开放（第 8.5 节个人收款码赞助默认暂停，不再自动进入收款码流程）。
 - 订单 30 分钟有效，超时自动置为 `closed`。
 
 ### 查询订单 / 轮询
@@ -168,18 +168,25 @@
 
 需同时满足 `NOMI_DEV_MODE=1` 与 `NOMI_PAY_MOCK=1`（生产环境启动即报错）。此时 `POST /api/v1/pay/orders` 返回 `mock: true`，调用 `POST /api/v1/pay/mock/{orderId}`（Bearer，仅订单所有者）走与真实回调相同的入账函数 `_apply_payment_success`。
 
-## 8.5 个人收款码赞助（无商户资质时的过渡方案）
+## 8.5 个人收款码赞助（默认暂停；仅 `NOMI_SPONSOR_QR_ENABLED=1` 时启用）
 
-当前没有个体工商户资质，线上通常不配置微信支付；`POST /api/v1/pay/orders` 返回 `503 pay_not_configured` 后，App 改走以下流程。金额、天数、方案完全由服务端 `PLANS` 决定；静态个人收款码无法由服务端自动识别到账，依靠「唯一专属备注码 + 用户提交已付款 + 管理员人工核对」完成发放。
+当前没有个体工商户资质，线上通常不配置微信支付；`POST /api/v1/pay/orders` 返回 `503 pay_not_configured`，App 提示在线开通暂未开放。因个人静态收款码用于远程、反复的会员收款存在被举报后触发微信风控（限制收款 / 支付功能，严重时限制账号）的风险，也不符合个人静态码原则上不用于远程经营收款的要求，**个人收款码赞助默认暂停（`NOMI_SPONSOR_QR_ENABLED=0`）**：
+
+- `GET /api/v1/pay/sponsor` 返回 `enabled: false`、`qrUrl: ""`、`manualReview: false` 与暂停提示；
+- `GET /sponsor-qr.jpg` 返回 `404 {"ok":false,"code":"sponsor_disabled",...}`；
+- `POST /api/v1/pay/sponsor-claims` 与 `POST /api/v1/pay/sponsor-claims/{claimId}/submit` 返回 `403 sponsor_disabled`；
+- `GET /api/v1/pay/sponsor-claims`（本人历史记录）、`cancel`、后台列表 / 审核与已有兑换码不受影响。
+
+仅当部署时显式设置 `NOMI_SPONSOR_QR_ENABLED=1`（并自行承担账号 / 合规风险）才启用以下完整流程。金额、天数、方案完全由服务端 `PLANS` 决定；静态个人收款码无法由服务端自动识别到账，依靠「唯一专属备注码 + 用户提交已付款 + 管理员人工核对」完成发放。
 
 ### 收款码
 
-- `GET /sponsor-qr.jpg`（无需鉴权）：返回服务端托管的个人收款码 JPEG（`server/static/sponsor_wechat_qr.jpg`，`Cache-Control: public, max-age=3600`）。文件缺失时返回 `404 {"ok":false,"code":"not_found","error":"尚未配置收款码"}`。
+- `GET /sponsor-qr.jpg`（无需鉴权，需开启开关）：返回服务端托管的个人收款码 JPEG（`server/static/sponsor_wechat_qr.jpg`，`Cache-Control: public, max-age=3600`）。未开启开关时返回 404 `sponsor_disabled`；已开启但文件缺失时返回 `404 {"ok":false,"code":"not_found","error":"尚未配置收款码"}`。
 - 客户端优先展示服务端收款码（上限 2 MB），下载失败回退内置 `R.drawable.sponsor_wechat_qr`。
 
 ### 赞助信息
 
-`GET /api/v1/pay/sponsor`（无需鉴权）→
+`GET /api/v1/pay/sponsor`（无需鉴权；下例为 `NOMI_SPONSOR_QR_ENABLED=1` 且收款码文件存在时的返回）→
 
 ```json
 {

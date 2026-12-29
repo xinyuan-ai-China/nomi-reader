@@ -409,6 +409,11 @@ class Config:
     # Development-only mock payment (simulates a successful WeChat notification).
     # Only allowed together with NOMI_DEV_MODE=1.
     pay_mock: bool = False
+    # Personal WeChat collection QR fallback (8-char remark code + manual review).
+    # Disabled by default: using a personal collection code for remote paid
+    # memberships carries account / compliance risk. Set NOMI_SPONSOR_QR_ENABLED=1
+    # to re-enable once a proper merchant channel is available or at your own risk.
+    sponsor_qr_enabled: bool = False
 
     @property
     def mail_configured(self) -> bool:
@@ -505,6 +510,7 @@ class Config:
         pay_mock = _parse_bool(source.get("NOMI_PAY_MOCK"), False)
         if pay_mock and not dev_mode:
             raise ValueError("NOMI_PAY_MOCK 只能在 NOMI_DEV_MODE=1 的开发环境中开启")
+        sponsor_qr_enabled = _parse_bool(source.get("NOMI_SPONSOR_QR_ENABLED"), False)
 
         return cls(
             host=host,
@@ -540,6 +546,7 @@ class Config:
             wechat_pay_mode=wechat_pay_mode,
             wechat_api_base=((source.get("NOMI_WECHAT_API_BASE") or "").strip() or "https://api.mch.weixin.qq.com").rstrip("/"),
             pay_mock=pay_mock,
+            sponsor_qr_enabled=sponsor_qr_enabled,
         )
 
 
@@ -1757,7 +1764,13 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _sponsor_qr_available(self) -> bool:
+        return bool(self.server.config.sponsor_qr_enabled and SPONSOR_QR_PATH.exists())
+
     def _send_sponsor_qr(self) -> None:
+        if not self.server.config.sponsor_qr_enabled:
+            self._send_json(404, {"ok": False, "code": "sponsor_disabled", "error": "个人收款码赞助已暂停，微信支付商户开通后再开放"})
+            return
         try:
             body = SPONSOR_QR_PATH.read_bytes()
         except OSError:
@@ -3148,12 +3161,17 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             }
             for pid, p in PLANS.items()
         ]
+        enabled = self._sponsor_qr_available()
         return 200, {
             "ok": True,
-            "enabled": SPONSOR_QR_PATH.exists(),
-            "qrUrl": f"{SITE_URL}/sponsor-qr.jpg",
-            "manualReview": True,
-            "reviewHint": "付款时在备注里填专属备注码；提交后由作者人工核对，一般 24 小时内到账。",
+            "enabled": enabled,
+            "qrUrl": f"{SITE_URL}/sponsor-qr.jpg" if enabled else "",
+            "manualReview": enabled,
+            "reviewHint": (
+                "付款时在备注里填专属备注码；提交后由作者人工核对，一般 24 小时内到账。"
+                if enabled
+                else "个人收款码赞助已暂停，微信支付商户开通后再开放；已兑换的会员码仍可使用。"
+            ),
             "plans": plans,
             "wechatPay": self.server.config.wechat_configured and self.server.pay_provider is not None,
         }
@@ -3169,6 +3187,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_create_sponsor_claim(self) -> tuple[int, dict[str, Any]]:
         user = self._auth_required()
+        if not self._sponsor_qr_available():
+            raise ApiError(
+                403,
+                "sponsor_disabled",
+                "个人收款码赞助已暂停，微信支付商户开通后再开放；已兑换的会员码仍可使用",
+            )
         self._rate_limit("sponsor_claim", 20, 600.0)
         body = self._json_object_body()
         plan_id = body.get("plan")
@@ -3211,6 +3235,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_submit_sponsor_claim(self, claim_id: str) -> tuple[int, dict[str, Any]]:
         user = self._auth_required()
+        if not self._sponsor_qr_available():
+            raise ApiError(
+                403,
+                "sponsor_disabled",
+                "个人收款码赞助已暂停，微信支付商户开通后再开放；已兑换的会员码仍可使用",
+            )
         self._rate_limit("sponsor_submit", 30, 600.0)
         body = self._json_object_body()
         payer = body.get("payerName")
@@ -3276,7 +3306,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(
                 503,
                 "pay_not_configured",
-                "微信支付暂未开通，可使用个人收款码赞助（专属备注码 + 人工核对）；已兑换的会员码仍可使用",
+                "微信支付暂未开通，暂时无法在线开通 NOMI PRO；已兑换的会员码仍可使用",
             )
         now = self.server.now_ms()
         order_id = self._create_order_id()
@@ -4018,13 +4048,13 @@ details:hover{border-color:var(--line2)}
     <div>
       <div class="kicker">赞助与 NOMI PRO</div>
       <h2>NOMI PRO 是自愿赞助，不开也能正常用</h2>
-      <p class="pro-lead">阅读、听书、书签、导入、本地音乐和离线语音都不收费，也不需要登录。NOMI PRO 更像一份自愿的支持：云同步要占服务器，专属声线和 AI 音乐要按次调用模型，这些都有持续开销，所以我把这几项放在了这里。觉得用得上、愿意搭把手再开；不开，绝大部分功能也照常可用，量力而行。</p>
+      <p class="pro-lead">阅读、听书、书签、导入、本地音乐和离线语音都不收费，也不需要登录。NOMI PRO 是给愿意搭把手的人准备的一份自愿赞助，对应云同步、专属声线和 AI 音乐这几项有持续开销的功能。不过目前微信支付商户还没办下来，之前过渡用的个人收款码赞助已经暂停，所以线上暂时不能开通 PRO；不开 PRO，绝大部分功能照常可用，量力而行。</p>
       <div class="plans">
         <div class="plan hot"><div><b>年度 NOMI PRO<span class="badge-hot">一年省一点</span></b><small>365 天，折合每月约 ¥5</small></div><div class="amount">¥60 <span>/ 年</span></div></div>
         <div class="plan"><div><b>月度 NOMI PRO</b><small>30 天，先试一个月</small></div><div class="amount">¥6.6 <span>/ 月</span></div></div>
       </div>
       <a class="btn btn-gold btn-lg" href="https://github.com/xinyuan-ai-China/nomi-reader/releases/latest/download/nomi.apk" target="_blank" rel="noopener noreferrer">下载 App 查看 NOMI PRO</a>
-      <div class="pro-note">在 App 里「我的 → NOMI PRO」选择方案。目前微信支付商户还没办下来，所以默认走个人收款码：App 会生成一个 8 位专属备注码，扫码付款时填进微信备注，回来点「我已付款」。我看到收款记录后会人工核对，一般 24 小时内通过，PRO 自动到账。一次付费，不自动续费，到期后回到完整的免费功能。</div>
+      <div class="pro-note">目前在线开通暂未开放。微信支付商户办下来后会恢复在 App 里「我的 → NOMI PRO」选择方案并跳转微信支付；之前试运行的「个人收款码 + 8 位备注码 + 人工核对」方式已经暂停，App 和网页都不再展示收款码。已有会员兑换码不受影响，可以继续在 App 里兑换。一次付费，不自动续费，到期后回到完整的免费功能。</div>
     </div>
     <ul>
       <li>账号云同步：进度、书签、历史、偏好跨设备同步</li>
@@ -4057,7 +4087,7 @@ details:hover{border-color:var(--line2)}
   </div>
   <div class="faq">
     <details open><summary>不开 PRO、不登录，能用哪些功能？</summary><p>都能用。阅读、听书、书签、导入、本地音乐和离线语音都不收费，也不用登录。只有「发现」页联网检索、账号云同步、WebDAV / 自定义 HTTP 备份、四条专属声线以及 AI 创作歌曲 / 哄睡音乐需要登录或开通 PRO。绝大部分功能不开 PRO 也能一直用，没有试用期，到期也不会变样。</p></details>
-    <details><summary>NOMI PRO 怎么付款？个人收款码怎么核对？</summary><p>在 App 里选月度（¥6.6 / 30 天）或年度（¥60 / 365 天）。微信支付开通后会直接跳转微信付款；现在还没开通，所以 App 会显示个人收款码和 8 位专属备注码（形如 NMA1B2C3）。付款时在微信的备注里填上备注码，付完回 App 点「我已付款」（可以顺手填一下微信昵称或交易单号后 4 位），作者在后台核对收款记录后手动通过，系统自动发放对应天数的 PRO，一般 24 小时内到账。静态收款码没法自动识别到账，这一步只能人工核对。</p><p>NOMI PRO 是虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请发邮件给作者处理。</p></details>
+    <details><summary>NOMI PRO 现在能开通吗？怎么付款？</summary><p>暂时不能在线开通。微信支付商户号还在办理中，之前过渡用的「个人收款码 + 8 位专属备注码 + 人工核对」赞助方式已经暂停，App 里不会再展示收款码，避免产生不必要的收款风险。已有会员兑换码可以继续在 App 里兑换使用。等微信支付商户开通后会恢复在线支付，届时在 App 里选月度（¥6.6 / 30 天）或年度（¥60 / 365 天）并直接跳转微信付款。</p><p>NOMI PRO 是虚拟服务，开通后即时生效，原则上不支持退款；重复扣款或系统异常请发邮件给作者处理。</p></details>
     <details><summary>会收集我的哪些信息？</summary><p>账号服务会保存邮箱、昵称、签名、登录设备信息（随机设备标识、型号、IP、最近活跃时间）、订单 / 赞助记录和 PRO 到期时间；赞助记录里包括备注码、你主动填写的付款提示和作者的核对备注。内容偏好只收集你主动填写的标签和两个开关。书籍正文、书签内容、音频文件和界面素材不会上传。</p></details>
     <details><summary>我的书和进度会上传到服务器吗？</summary><p>默认不会。只有你主动登录并开启账号云同步，或者配置了 WebDAV / 自定义 HTTP 备份，进度、书签、历史和偏好这些 JSON 数据才会发到你指定的服务。书籍和音频文件本身不上传。诺眠目前也没有在 App 内上传文件或发布资源的功能；以后如果做轻量社区，服务器只保存帖子、简介、标签和外链，文件仍由分享者自己的云盘承载。</p></details>
     <details><summary>客户端是开源的吗？</summary><p>是，安卓客户端代码以 AGPL-3.0 开源，欢迎查看源码和提交问题。品牌名称、Logo、官方收款码以及官方线上服务（账号、云同步、支付与运营后台）不在开源授权范围内。</p></details>

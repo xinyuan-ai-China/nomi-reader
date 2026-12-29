@@ -672,12 +672,48 @@ class PaymentTests(ServerTestCase):
 # ---------------------------------------------------------------------------
 
 
+class SponsorPausedTests(ServerTestCase):
+    """Personal-QR sponsorship is off by default to avoid account / compliance risk."""
+
+    def test_sponsor_qr_paused_by_default(self) -> None:
+        info = self.api("GET", "/api/v1/pay/sponsor")
+        self.assertEqual(info.status, 200, info.body)
+        self.assertIs(info.body["enabled"], False)
+        self.assertEqual(info.body["qrUrl"], "")
+        self.assertIs(info.body["manualReview"], False)
+        self.assertIn("暂停", info.body["reviewHint"])
+        qr = self.api("GET", "/sponsor-qr.jpg")
+        self.assertEqual(qr.status, 404)
+        self.assertEqual(qr.body["code"], "sponsor_disabled")
+
+        token, _ = self.login_ok("paused@example.com")
+        self.assert_error(
+            self.api("POST", "/api/v1/pay/orders", json_body={"plan": "month"}, token=token),
+            503, "pay_not_configured",
+        )
+        # Creating or submitting a manual claim is refused while paused.
+        self.assert_error(
+            self.api("POST", "/api/v1/pay/sponsor-claims", json_body={"plan": "month"}, token=token),
+            403, "sponsor_disabled",
+        )
+        self.assert_error(
+            self.api("POST", "/api/v1/pay/sponsor-claims/SFAKE/submit", json_body={}, token=token),
+            403, "sponsor_disabled",
+        )
+        # Listing existing claims and admin review stay available for legacy records.
+        listed = self.api("GET", "/api/v1/pay/sponsor-claims", token=token)
+        self.assertEqual(listed.status, 200, listed.body)
+        self.assertEqual(listed.body["claims"], [])
+        page = self.api("GET", "/").raw.decode("utf-8")
+        self.assertIn("个人收款码赞助已经暂停", page)
+
+
 class SponsorClaimTests(ServerTestCase):
     ADMIN = "test-admin-token-456"
 
     def setUp(self) -> None:
         super().setUp()
-        self.start_server(pay_mock=False, admin_token=self.ADMIN)
+        self.start_server(pay_mock=False, admin_token=self.ADMIN, sponsor_qr_enabled=True)
 
     def admin(self, method: str, path: str, **kwargs: Any) -> ApiResponse:
         headers = dict(kwargs.pop("headers", None) or {})
@@ -1020,6 +1056,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.wechat_pay_mode, "h5")
         self.assertEqual(cfg.wechat_notify_url, "")
         self.assertFalse(cfg.pay_mock)
+        self.assertFalse(cfg.sponsor_qr_enabled)
         self.assertFalse(cfg.wechat_configured)
 
     def test_mock_requires_dev_mode(self) -> None:
@@ -1046,6 +1083,8 @@ class ConfigTests(unittest.TestCase):
             "https://nomi-reader.duckdns.org/api/v1/pay/wechat/notify",
         )
         self.assertFalse(cfg.wechat_configured)
+        self.assertFalse(cfg.sponsor_qr_enabled)
+        self.assertTrue(Config.from_env({"NOMI_SPONSOR_QR_ENABLED": "1"}).sponsor_qr_enabled)
         with self.assertRaises(ValueError):
             Config.from_env({"NOMI_WECHAT_PAY_MODE": "jsapi"})
         with self.assertRaises(ValueError):
