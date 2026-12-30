@@ -516,6 +516,7 @@ footer{
       <div><b>诺眠 NOMI</b><span>NOCTURNE READER</span></div>
     </a>
     <div class="nav-links">
+      <a href="#whats-new">2.0 新特性</a>
       <a href="#features">核心特性</a>
       <a href="#scenes">使用场景</a>
       <a href="docs.html">帮助文档</a>
@@ -584,6 +585,55 @@ footer{
     </div>
   </div>
 </header>
+
+<!-- WHAT'S NEW · v2.0.0 -->
+<section id="whats-new">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="tag-cap">WHAT'S NEW · v2.0.0</div>
+      <h2>v2.0.0：一次为深夜聆听而生的全面新生</h2>
+      <p>从底层算法、AI 门禁、主题细节到播放器与发现页，33+ 项升级一次到位。</p>
+    </div>
+    <div class="bento">
+      <article class="b-card">
+        <div class="b-ic"><svg class="ic ic-md"><use href="#ni-shield"/></svg></div>
+        <h3>门禁与安全</h3>
+        <p>扮演读书 / 说书 / 哄睡故事 / 翻译听未配置 API Key 时统一弹窗拦截，并可一键前往配置；非会员 AI 模型仅 1 个槽位；导入书籍/音乐双重 MIME 与扩展名校验。</p>
+        <div class="b-meta"><span>API Key 门禁</span><span>单模型槽位</span><span>导入安全</span></div>
+      </article>
+      <article class="b-card">
+        <div class="b-ic gold"><svg class="ic ic-md"><use href="#ni-voice"/></svg></div>
+        <h3>底层算法升级</h3>
+        <p>LocalTts 新增首尾死静音修剪与 6ms 半余弦淡入淡出包络，消除段间卡顿与爆音；MusicAi 升级 5 帧中值滤波、八度跳变抑制、调内音阶吸附与 LLM 联合和弦校正。</p>
+        <div class="b-meta"><span>静音修剪</span><span>半余弦包络</span><span>乐理和弦校正</span></div>
+      </article>
+      <article class="b-card">
+        <div class="b-ic"><svg class="ic ic-md"><use href="#ni-moon"/></svg></div>
+        <h3>节日主题与细节</h3>
+        <p>新增「中国新年 · 岁朝朱金」与「圣诞冬夜 · 松杉壁炉」两套护眼暗调主题；修复分段控件切回第 1 项失灵；全站圆形图标精确居中，睡眠定时月相圆环与手打分钟联动。</p>
+        <div class="b-meta"><span>2 套节日主题</span><span>月相定时圆环</span><span>图标居中</span></div>
+      </article>
+      <article class="b-card">
+        <div class="b-ic gold"><svg class="ic ic-md"><use href="#ni-music"/></svg></div>
+        <h3>播放器与歌词</h3>
+        <p>朗读 / 音乐统一顶栏、封面与液态玻璃控制舱，对称 4 项工具行；中间文字 3 行渐隐视窗；点击歌词进入全屏沉浸式歌词，支持 5 行实时同步、逐字落笔高亮、字号 A-/A+ 与时间偏移校准。</p>
+        <div class="b-meta"><span>全屏歌词</span><span>逐字高亮</span><span>字号 / 偏移校准</span></div>
+      </article>
+      <article class="b-card">
+        <div class="b-ic ok"><svg class="ic ic-md"><use href="#ni-chat-moon"/></svg></div>
+        <h3>发现页与 AI 音乐</h3>
+        <p>高级筛选改为原地内联展开卡片与两列紧凑胶囊；AI 哄睡对话长条固定底部且不遮挡列表；AI 音乐面板升级 v5 极光头卡；三路混音补回「平衡音量（响度稳定）」开关。</p>
+        <div class="b-meta"><span>内联高级筛选</span><span>AI 对话固定条</span><span>平衡音量</span></div>
+      </article>
+      <article class="b-card">
+        <div class="b-ic"><svg class="ic ic-md"><use href="#ni-cloud-nas"/></svg></div>
+        <h3>书稿整理与封面代理</h3>
+        <p>全书整理升级为进程级后台任务，退出页面仍继续运行并支持实时进度、暂停 / 继续 / 停止；服务端新增 /api/cover 白名单防 SSRF 封面转发缓存，直连失败自动兜底。</p>
+        <div class="b-meta"><span>后台书稿整理</span><span>进度可控</span><span>封面代理缓存</span></div>
+      </article>
+    </div>
+  </div>
+</section>
 
 <!-- FEATURES (WIDESCREEN CAROUSEL) -->
 <section id="features">
