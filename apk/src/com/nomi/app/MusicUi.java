@@ -112,7 +112,7 @@ public final class MusicUi {
             });
             pRow.addView(chip, lp);
         }
-        TextView manage = Ui.tv(a, "管理 / 排序 ›", 12, Ui.BRAND, true);
+        TextView manage = Ui.tv(a, "创建歌单", 12, Ui.BRAND, true);
         manage.setPadding(Ui.dp(a, 8), Ui.dp(a, 4), Ui.dp(a, 2), Ui.dp(a, 4));
         manage.setClickable(true);
         manage.setFocusable(true);
@@ -171,7 +171,7 @@ public final class MusicUi {
             empty.setElevation(Ui.dp(a, 2));
             empty.setPadding(Ui.dp(a, 16), Ui.dp(a, 18), Ui.dp(a, 16), Ui.dp(a, 18));
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView ic = Ui.tv(a, "♪", 24, Ui.BRAND, true);
+            TextView ic = Ui.tv(a, "·", 24, Ui.BRAND, true);
             ic.setGravity(Gravity.CENTER);
             empty.addView(ic);
             TextView t = Ui.tv(a, "播放列表还是空的", 14, Ui.TEXT, true);
@@ -286,7 +286,7 @@ public final class MusicUi {
             }
         }
 
-        TextView note = Ui.tv(a, "当前歌单：" + MusicStore.playlistName(a, activeId) + "。点「管理 / 排序」可新建歌单、把歌曲加入歌单并按住 ≡ 自定义顺序；顺序播放到最后一首自动停止，随机播放结束后随机切歌。播放方式与歌单保存在本机。", 11, Ui.TEXT3, false);
+        TextView note = Ui.tv(a, "当前歌单：" + MusicStore.playlistName(a, activeId) + "。点「创建歌单」可新建歌单、把歌曲加入歌单并按住拖动手柄自定义顺序；播放方式与歌单保存在本机。", 11, Ui.TEXT3, false);
         note.setLineSpacing(Ui.dp(a, 2), 1.45f);
         note.setPadding(Ui.dp(a, 2), Ui.dp(a, 8), Ui.dp(a, 2), 0);
         box.addView(note);

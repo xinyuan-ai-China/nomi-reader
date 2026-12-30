@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -126,24 +127,36 @@ public final class AiMusicActivity extends Activity {
         super.onDestroy();
     }
 
-    /** Shown when the signed-in account does not have an active NOMI PRO entitlement. */
-    private View buildLocked() {
-        LinearLayout root = Ui.col(this);
-        root.setBackground(Ui.pageBg(this));
-        root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        LinearLayout top = Ui.row(this);
-        top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+    /** v5 通用返回圆钮：36dp 圆形 card 底 + ic_nomi_back 双色图标。 */
+    private View backButton() {
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
-        TextView title = Ui.tv(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", 15, Ui.TEXT, true);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(18), dp(18));
+        lp.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), lp);
+        return back;
+    }
+
+    /** Shown when the signed-in account does not have an active NOMI PRO entitlement. */
+    private View buildLocked() {
+        LinearLayout root = Ui.col(this);
+        root.setBackground(Ui.pageBg(this));
+        root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout top = Ui.row(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(10), dp(16), dp(8));
+        top.addView(backButton(), new LinearLayout.LayoutParams(dp(36), dp(36)));
+        TextView title = Ui.tv(this, songMode ? "AI 创作歌曲" : "AI 哄睡音乐", 15.5f, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(top, Ui.lpMatchWrap());
@@ -156,14 +169,12 @@ public final class AiMusicActivity extends Activity {
         clp.topMargin = dp(28);
         clp.leftMargin = dp(18);
         clp.rightMargin = dp(18);
-        TextView emoji = Ui.tv(this, "🎵", 34, Ui.GOLD, true);
-        emoji.setGravity(Gravity.CENTER);
-        card.addView(emoji);
+        card.addView(Ui.icon(this, "music", Ui.GOLD, 42));
         TextView msg = Ui.tv(this, "AI 创作歌曲 / AI 哄睡音乐 是 NOMI PRO 的小礼物", 15.5f, Ui.TEXT, true);
         msg.setGravity(Gravity.CENTER);
         msg.setPadding(0, dp(8), 0, dp(6));
         card.addView(msg, Ui.lpMatchWrap());
-        TextView sub = Ui.tv(this, "不开 PRO，阅读、听书、书签、导入和离线语音这些绝大部分功能都能照常使用；AI 音乐要按次调用模型，所以放在这里。觉得值再搭把手，量力而行，别勉强 🤍", 12.5f, Ui.TEXT2, false);
+        TextView sub = Ui.tv(this, "不开 PRO，阅读、听书、书签、导入和离线语音这些绝大部分功能都能照常使用；AI 音乐要按次调用模型，所以放在这里。觉得值再搭把手，量力而行。", 12.5f, Ui.TEXT2, false);
         sub.setGravity(Gravity.CENTER);
         sub.setLineSpacing(dp(2), 1.45f);
         card.addView(sub, Ui.lpMatchWrap());
@@ -188,18 +199,10 @@ public final class AiMusicActivity extends Activity {
 
         // 1. 顶部栏：返回 + 标题 + 历史
         LinearLayout top = Ui.row(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
-        back.setContentDescription("返回");
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        top.addView(back);
-        TextView title = Ui.tv(this, songMode ? "AI 创作歌曲" : "AI 音乐", 15, Ui.TEXT, true);
+        top.addView(backButton(), new LinearLayout.LayoutParams(dp(36), dp(36)));
+        TextView title = Ui.tv(this, songMode ? "AI 创作歌曲" : "AI 音乐", 15.5f, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView history = Ui.iconCircle(this, "◷");
@@ -230,7 +233,7 @@ public final class AiMusicActivity extends Activity {
 
         // 2. 品牌渐变头卡
         LinearLayout hero = Ui.col(this);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF5B5BD6, 0xFF232A6B});
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF3C41B8, 0xFF262066, 0xFF5B3E2B});
         g.setCornerRadius(dp(16));
         hero.setBackground(g);
         hero.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -639,16 +642,14 @@ public final class AiMusicActivity extends Activity {
         card.setLayoutParams(clp);
 
         LinearLayout top = Ui.row(this);
-        TextView ic = new TextView(this);
-        ic.setText("♪");
-        ic.setTextSize(16);
-        ic.setTypeface(Ui.SANS_BOLD);
-        ic.setTextColor(Ui.BRAND_INK);
-        ic.setGravity(Gravity.CENTER);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF8E8FF5, 0xFF5B5BD6});
+        FrameLayout icBox = new FrameLayout(this);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Ui.BRAND, Ui.BRAND2});
         g.setCornerRadius(dp(10));
-        ic.setBackground(g);
-        top.addView(ic, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        icBox.setBackground(g);
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(18), dp(18));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, "music", 0xFFFFFFFF, 18), iclp);
+        top.addView(icBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cl.leftMargin = dp(10);
@@ -665,15 +666,21 @@ public final class AiMusicActivity extends Activity {
         st.setPadding(0, dp(3), 0, 0);
         col.addView(st);
         top.addView(col);
-        TextView del = Ui.iconBtn(this, "✕", Ui.FILL, Ui.TEXT3, 26, 11);
+        FrameLayout del = new FrameLayout(this);
+        del.setBackground(Ui.bg(Ui.FILL, 999, this));
         del.setContentDescription("删除 " + tr.name);
+        del.setClickable(true);
+        del.setFocusable(true);
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(12), dp(12));
+        dlp.gravity = Gravity.CENTER;
+        del.addView(Ui.icon(this, "close", Ui.TEXT3, 12), dlp);
         del.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmDelete(tr);
             }
         });
-        top.addView(del);
+        top.addView(del, new LinearLayout.LayoutParams(dp(26), dp(26)));
         card.addView(top, Ui.lpMatchWrap());
 
         LinearLayout acts = Ui.row(this);
@@ -681,7 +688,7 @@ public final class AiMusicActivity extends Activity {
         alp.topMargin = dp(8);
         acts.setLayoutParams(alp);
         boolean playingThis = previewPlayer != null && previewPath.length() > 0 && previewPath.equals(tr.filePath) && previewPlayer.isPlaying();
-        TextView listen = Ui.tv(this, playingThis ? "■ 停止" : "▶ 试听", 12, Ui.BRAND, true);
+        TextView listen = Ui.tv(this, playingThis ? "停止" : "试听", 12, Ui.BRAND, true);
         listen.setBackground(Ui.bg(Ui.BRAND_SOFT, 999, this));
         listen.setPadding(dp(12), dp(6), dp(12), dp(6));
         listen.setClickable(true);
@@ -698,7 +705,7 @@ public final class AiMusicActivity extends Activity {
         if (tr.inMix) {
             acts.addView(Ui.statePill(this, "已加入混音音乐层", 1));
         } else {
-            TextView mix = Ui.tv(this, "＋ 加入混音", 12, Ui.TEXT, true);
+            TextView mix = Ui.tv(this, "加入混音", 12, Ui.TEXT, true);
             mix.setBackground(Ui.bg(Ui.FILL, 999, this));
             mix.setPadding(dp(12), dp(6), dp(12), dp(6));
             mix.setClickable(true);

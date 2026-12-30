@@ -1,5 +1,107 @@
 # 更新日志
 
+## v2.0.0（2026-12-30，versionCode 20000 · 重大版本）
+
+> 版本号 **2.0.0 / versionCode 20000**（`AndroidManifest.xml`、`BuildInfo.java` 同步），本地正式包 `apk/nomi-2.0.0.apk`（`apk/debug.keystore` 签名，可覆盖升级）；旧 `apk/nomi-1.2.0.apk`、`apk/nomi-1.9.9.apk` 等历史包保留不动。
+
+### 门禁与安全
+- **严格 AI API Key 门禁**：扮演读书 / 说书 / 哄睡故事 / 翻译听在未配置 API Key 时统一弹窗拦截，并提供一键「前往配置 AI API Key」；非会员 AI 模型槽位限制为 1 个（`AdvancedDeveloperActivity`）。
+- **导入校验**：书籍 / 音乐导入同时校验 MIME 类型与扩展名白名单，拒绝伪装文件。
+- **封面代理防 SSRF**：`server/nomi_server.py` 新增 `GET /api/cover?url=...` 封面转发缓存接口，仅允许 HTTPS + 来源域名白名单、拒绝内网/回环/保留 IP、逐跳校验 3xx 重定向、限制 4 MB；`RemoteCover` 直连源站失败时经该接口兜底拉取。
+
+### 底层算法
+- **LocalTts**：新增首尾死静音修剪 + 6ms 半余弦淡入淡出包络，消除分段过渡卡顿与爆音。
+- **MusicAi**：升级 5 帧中值滤波、八度跳变抑制、调内音阶吸附，并结合 `LlmClient.chatAuto` 联合乐理和弦校正。
+
+### 主题与交互细节
+- **节日主题**：新增「中国新年 · 岁朝朱金」与「圣诞冬夜 · 松杉壁炉」两套护眼暗调主题（`Ui` / `SettingsActivity`）。
+- **Ui.Segmented**：根治切回第 0 项失灵的 Bug。
+- **全站圆形图标**（含 `circleCtl`）精确居中；睡眠定时新增月相渐变圆环、按钮实时联动与可手打输入自定义分钟数；三路混音补回「平衡音量」开关。
+- **布局修复**：资产页「继续聆听」卡片高度/比例修正；发现页筛选胶囊改两列换行不截断，底部永久固定「AI 哄睡对话」且不遮挡列表；设置/集锦/迷你条残余字符 glyph 统一替换为 `ic_nomi_*` 双色图标。
+
+### 播放器与发现页
+- **统一控制舱**：朗读 / 音乐共用 44dp 顶栏、220×220dp 圆角 24dp 封面光晕、液态玻璃控制舱与主控三键；工具行对称收束为 4 项（朗读去 AI 音乐；音乐去歌词并改为「歌单」直达歌单选择页）。
+- **歌词视窗**：播放页中间文字改为舒朗 3 行渐隐视窗；点击音乐中间歌词打开真全屏沉浸式歌词页。
+- **AI 音乐**：面板升级为 v5 极光头卡；`PlaybackConsole` / `AdvancedDeveloperActivity` 四模块分段 Tab、NOMI PRO 黑金琥珀弹层等保持。
+- **声线面板**：`PlaybackSheets.showVoiceSpeed` 提供「全部 / 中文女声 / 中文男声 / 外文声线」四枚分组胶囊；系统 TTS 下仍彻底隐藏声线分组、内置列表与 PRO 自定义，仅保留语速/音高。
+- **音乐页切页**：顶部「信息 / 歌词·曲库」、歌词区「歌曲信息」、播放页「⋯ / 歌词 / 曲库」均经 `requestTab()` / `EXTRA_TAB` 100% 切换；空曲库时信息页展示优雅空态与「去本地曲库」按钮。
+
+### 文档与站点
+- 官网 v5 首页与独立三栏帮助文档（`/docs.html`）版本标识升级为 v2.0.0；官网仅在导航/页脚保留「帮助文档」入口。
+- `README.md` / `CHANGELOG.md` 同步至 v2.0.0；`docs/NOMI-v5-P5-Regression-DoD.md` 与 `P6-Architecture.md` 保留。
+
+---
+
+## v1.9.9（2026-12-30，versionCode 19900 · 本地测试包 · UI 全面美化）
+
+> 本地测试版本，版本号 **1.9.9 / versionCode 19900**（`AndroidManifest.xml`、`BuildInfo.java` 同步）；旧的 `apk/nomi-1.2.0.apk` 保留不动，新包为 `apk/nomi-1.9.9.apk`（仍由 `apk/debug.keystore` 签名，可直接覆盖升级）。
+
+### 参考 `UI指导/NOMI-UI-Mockups-v5-redesign.html` 的 UI 全面美化
+- **v5 双主题设计 token（`Ui.applyTokens`）**：
+  - 日间「暖宣纸」：`BG #F7F4EC / BG2 #EFEAE0 / CARD #FFFDF9 / CARD2 #F4EFE4 / FILL #EAE4D8 / TEXT #181924 / BRAND #4E52E6 / BRAND2 #7666F2 / GOLD #BC8534 / OK #1D9668 / WARN #D67630`；
+  - 夜间「深夜天鹅绒」：`BG #0B0D16 / BG2 #101321 / CARD #141726 / CARD2 #1A1E31 / FILL #20253B / TEXT #F5F1E8 / BRAND #8A8EFF / BRAND2 #AA96FF / GOLD #E6B86E / OK #43CA93 / WARN #F2A45A`；
+  - 页面底色改为 `BG → BG2` 柔和纵向过渡，玻璃层、卡片阴影、描边、阅读高亮、Scrim 全部切换到 v5 token。
+- **组件重绘（`Ui` / `UiKit`）**：主按钮 / 主控播放键改为品牌靛蓝 → 紫罗兰渐变 + 白色文字；次按钮改为 card 底 + 细描边；内容卡片默认圆角 16 / 列表分组圆角 15；底部弹层顶部圆角 26 与 grabber 38；开关、进度条、头像渐变、VIP 黑金卡片、金按钮全部对齐 v5；新增 `Ui.cap`（宽字距眉题）与 `Ui.titleStack`（眉题 + 28sp 大标题）。
+- **首页与导航（`MainActivity`）**：底部玻璃胶囊 Tab 调整为高 56 / 圆角 28 / 选中项 `brand-soft` 药丸；迷你播放器圆角 17 / 高约 51、播放键品牌渐变；资产页头部增加「MY SANCTUARY」眉题，并新增 v5「继续聆听」主卡（封面 52×68 + 眉题/模式 + 书名 + 章节/段/声线/百分比 + 品牌渐变进度条 + 渐变播放圆钮，点击继续播放或进入聆听页）。
+- **发现页**：头部增加「DISCOVER · MOONLIT LIBRARY」眉题，与 v5 卡片/胶囊/按钮样式统一（在线曲库、加载更多四态、固定底部 AI 哄睡对话、高级搜索等既有功能与接口保持不变）。
+- **播放页 / AI 音乐 / 关于页**：主控播放按钮白色文字 + 渐变圆钮；AI 音乐头卡改用 v5 靛蓝 → 深紫 → 琥珀渐变；关于页月亮徽章与启动页背景改用 v5 深夜天鹅绒色系。
+- **v5 严格对齐增强（第二轮）**：
+  - **默认主题改为深夜天鹅绒深色**（与 v5 mockup 默认一致；未设置过外观的用户首次打开即为深色，可在 设置 → 外观 切回日间 / 夜间 / 跟随系统）；
+  - **自绘线性矢量图标 `NomiIcon`**：24×24 光学网格、1.7dp 圆头笔触，替换底部 4 个 Tab（书本 / 罗盘 / 声波 / 人像）、资产页金刚区 4 项（导入书籍 / 导入音频 / 白噪声 / 记忆书签）与搜索按钮；白噪声使用琥珀金强调色；
+  - **编辑部风格封面**：封面渐变切换为 v5 六套靛蓝 / 玫紫 / 青绿 / 暖橙 / 紫 / 雾蓝深色渐变 + 细白内描边 + 阴影 + 衬线书名；
+  - **继续聆听主卡**：使用 v5 `tintCard`（品牌 13% → 琥珀 9% → card 渐变 tint）与品牌→琥珀进度条；播放圆钮 36dp；进度条统一为品牌→琥珀渐变；
+  - **播放页 / 发现页**：播放页背景改为顶部品牌柔光渐变 `heroBg`；发现结果卡片圆角 15 / 更紧凑内边距 / 细描边；「加入资产」按钮改为品牌渐变胶囊（深色主题深墨字，浅色主题白字）；主按钮 / 主控播放键在深色主题使用 v5 深墨字 `#090B14`、浅色主题白字；
+  - **AI 音乐 / 关于页 / 启动页**：AI 头卡三色靛蓝→深紫→琥珀渐变；关于页月亮徽章 / 启动页深色渐变对齐 v5。
+- **功能对齐说明**：完整保留 v1.2.0 以来全部功能与接口（翻译听为「原文 AI 朗读时的小开关」而非独立模式卡；四种朗读模式、11 条离线声线与 PRO 自定义、动态平衡音量 / ducking、实时 AI 小块与缓存、隐私单句、精准高亮、歌词手动编辑与合规说明、最多 3 个 AI 模型 3 合 1 配置、Jamendo 官方 API + 内置 CC0 精选 + Internet Archive 古典公版、发现页分页与返回定位、AI 哄睡对话资产与模式锁定、缓存管理、每日自动更新检测、登录精简分流 / IP 直连 / 稳定设备 ID 与自动释放最早旧设备），未改动接口协议与线上服务配置。
+- **P2–P4 全量 v5 落地（最终本地包）**：
+  - **69 枚双色矢量图标**：由 v5 HTML `#ni-*` 自动提取为 `apk/res/drawable/ic_nomi_*.xml`（保留 `fillAlpha` 内填层）与 `NomiRes` 索引，删除手绘 `NomiIcon`；`Ui.iconKeyFor` 将历史字符 glyph 统一映射为双色图标，旧界面不再直接绘制符号字符。
+  - **公共组件（P3）**：新增 `GlassDrawable`（API≥31 半透明液态玻璃 + 1dp 高光 + 发丝边；API<31 降级为 94% 不透明 card 底，仅用于底栏 Tab / 迷你播放条 / 播放控制舱 / 详情评论栏 / 阅读悬浮条 / AI 输入条）、`BookCoverDrawable`（b1–b6 三段渐变 + 左侧书脊折痕 + 右上暖月光斑 + 衬线书名）、`Ui.seek` 白球滑块；发现页分页改为 36dp 极简四态（加载更多 / 加载中… / — 没有更多了 — / 加载失败，点击重试）。
+  - **七大模块逐屏（P4）**：01 启动页（真实 PNG + 月晕 + 三轨字体 + 徽章，仍无按钮）；02/03 极简邮箱登录与「给自己取个名字吧」昵称页（warn-soft 错误条 + `AuthUi.friendlyShort` 精简提示，零开发文案）；04/05 资产页（头像、继续聆听 eq 卡、金刚区 `audio-in`/`whitenoise`、云盘卡 v5 化、AI 对话资产「哄睡专享」标识、双色弯月书卷空态插画）；35 云盘 NAS 整页 v5 重写；06–10 发现/详情/高级搜索图标与文案精简、AI 哄睡对话全屏页面视觉（金色状态条、额度胶囊、派生气泡、放入枕边朗读、玻璃输入条）；13–28 播放控制舱 6 项工具行、播放设置严格 3 组、模式/声线/混音/定时面板图标化；22–31 音乐信息/歌词/歌单排序/AI 音乐图标化；16/29–30 阅读器五枚实体色块圆环与冗余入口清理；32–41 我的/设置/高级开发者/更新弹层（设置页严格 3 组，缓存副标含译文缓存大小；AI 模型槽位绿/金/灰状态圆点与引擎单选圆环）。
+  - **差异记录**：屏 11/12 按合规条款已移除并跳过，未加假入口；翻译听保持「4 模式 + 琥珀金小开关」；详见 `docs/NOMI-v5-P5-Regression-DoD.md` 与 `docs/NOMI-v5-P6-Architecture.md`。
+  - **收尾补齐**：屏 20 新增 `EnvelopeView` 实时声色包络曲线（音高 / 语速 / 温暖度滑块拖动即形变）；屏 19 系统 TTS 下彻底隐藏内置声线列表与 PRO 自定义入口、仅保留语速与音高，并将「扮演读书」置灰锁定（UI + `switchMode` 双重拦截）。
+  - **官网与帮助文档**：`server/nomi_server.py` 的 `LANDING_HTML` 替换为 `UI指导/NOMI-Official-Website-v5.html`（保留 `#scenes` / `#faq` 锚点，PRO 区补赞助暂停说明），新增 `DOCS_HTML` 与 `/docs`、`/docs/`、`/docs.html`、`/docs/index.html` 路由承载 `UI指导/NOMI-Docs-v5.html` 三栏帮助文档；首页「查看帮助文档 / FAQ」→ `docs.html`，文档页「返回官网」→ `index.html`；同步导出 `server/static/index.html`、`server/static/docs.html`；CSP 对两页内联脚本分别做 sha256 哈希放行，`test_sponsor_copy_and_pages` 适配 v5 文案与互链，服务端 34 项测试全部通过。
+
+---
+
+## v1.2.0（2026-12-30，versionCode 12000 · 本地测试包）
+
+> 版本号 **1.2.0 / versionCode 12000**（`AndroidManifest.xml`、`BuildInfo.java` 同步）；本地测试包 `apk/nomi-1.2.0.apk` 由 `apk/debug.keystore` 签名，可直接覆盖升级。本次未提交、未推送、未打 tag / Release。
+
+### 布局对正修复
+- **资产页云盘卡片间距**：新增 `MainActivity.addCloudDriveCard(content)` 统一设置 `topMargin=18dp / bottomMargin=2dp`（正常态与空态共用），移除 `cloudDriveCard()` 内部自带 `LayoutParams`，避免被 `addView(..., Ui.lpMatchWrap())` 覆盖后又紧贴上方金刚区；卡片内边距调整为 `14,12,12,12`。
+- **修复 `setLayoutParams` 被后续 `addView(..., newLP)` 覆盖导致外边距丢失** 的 7 处：`AdvancedDeveloperActivity.usageBox`（topMargin 10）、`DiscoverTab.toggleRow`（topMargin 8）与 `advBtns`（topMargin 10）、`MusicActivity` 本地曲库标题 `head`（topMargin 16）与曲库行 `row`（bottomMargin 8）、`DiscoverTab` 资源卡底部评分/动作行 `bot`（topMargin 9）、`CloudDriveActivity` 表单卡 `card`（topMargin 12 / bottomMargin 10）。资源卡、曲库列表与云盘表单的顶部/底部留白与页面其他分组对齐。
+
+### 功能与合规
+- **离线 TTS 多声线与 Pro 自定义**：内置 11 条离线声线（8 中文 + 3 英文，中英混读），选择声线面板按实际声线展示；PRO 声线自定义支持人设音高 / 语速 / 温暖度并即时重读当前段。
+- **动态平衡音量**：新增朗读 ducking（音乐在朗读时自动降至 0.42 系数），与系统音量检测联动；可在设置与播放设置中开关。
+- **四种朗读模式**：统一为「通读 / 扮演读书 / 说书 / 哄睡故事」，相关文案与注释同步更新（原「三人解说」更名「说书」）。
+- **实时 AI 与隐私单句**：按约 420 字小块实时改编并写入磁盘缓存；非「通读」模式默认仅展示正在朗读的这一句，不暴露前后文，需在播放设置关闭「朗读时显示原文」后才可进入阅读器。
+- **精准高亮与阅读器**：阅读器跟随朗读高亮当前句，支持字号 / 行距 / 页边距 / 字体 / 五套阅读主题。
+- **歌词功能与版权合规**：音乐页合并为「信息 / 歌词·曲库」，支持手动编辑歌词、导入 / 更换本机 LRC、手动联网匹配（优先 LRCLIB）；第三方兜底歌词来源（网易云音乐等）默认关闭，开启后仅作技术转接、不缓存 / 不托管 / 不上传；新增《歌词匹配与第三方来源说明》，`LegalDocs` 与官网文案同步补充权利人通知渠道（xqinquan@126.com / GitHub Issues）。
+- **AI 多模型**：最多保存 3 个模型位（主模型 + 2 个备用），补充用量与预估花销本机统计、单模型连通性测试、调用前自检与故障自动切换；各入口（实时改编 / 角色识别 / 高级与开发者测试）统一调用 `LlmClient.bind(c)`。
+- **全书整理前模式声明**：高级与开发者「书稿整理与人物识别」在整理全书前先弹出「全书整理 · 选择朗读模式」确认，明确全书整理范围并估算字数与费用，四种模式整理规则与播放时实时改编一致；可清除整理稿恢复原文。
+- **缓存管理**：设置新增缓存管理面板 —— 缓存总览、定期清理（关闭 / 3 / 7 / 14 / 30 天）、单书 AI 缓存上限、立即清理过期缓存、清空全部缓存与云端朗读语音缓存单独清理。
+
+### 设计交付
+- **完整页面 Mockup v3**：`UI指导/NOMI-UI-Mockups-v3-full.html` 基于 `NOMI-UI-Mockups-v2.html` 样式体系，补全至 **35 屏**，覆盖当前 1.2.0 安装包的全部页面与弹层（含登录、资产空态、高级搜索、隐私单句、模式门禁、11 条声线 / 声线自定义、音乐信息 / 歌词·曲库 / 编辑歌词 / 歌词来源说明、歌单与排序、阅读器 / 阅读排版、缓存管理、云盘 · NAS、高级 · 朗读引擎 / AI 模型与用量 / 书稿整理），支持日 / 夜主题与点击放大，供设计继续优化。
+
+### 第二轮增量（2026-12-30 晚，仍为 1.2.0 / versionCode 12000 测试包）
+- **翻译听（原文 AI 朗读时的小开关）**：朗读模式保持四种（通读 / 扮演读书 / 说书 / 哄睡故事），「翻译听」不再占独立模式卡；`Prefs.translateListen` 开关位于「朗读模式与角色」面板 4 张模式卡下方及「播放设置 → 朗读」，未配置 AI 时开启会提示先配置模型。`NarrationGenerator.Stream` 在 `translate` 开关开启且 AI 可用时，按约 420 字预读窗口先调用 `LlmClient.translateChunk` 翻译为中文，再按当前模式处理（通读按句切分，扮演 / 说书 / 哄睡基于译文分轨或改编），缓存签名含 `tl=1` 与未开启翻译的缓存隔离；`PlaybackService` 对内置离线英文声线（8/9/10）自动回退中文声线；旧 `translate` 模式值迁移回通读。
+- **AI 模型 3 合 1 配置**：`AdvancedDeveloperActivity.buildLlmSection` 改为顶部 `模型 1 / 2 / 3` 分段标签 + 单表单 + 槽位配置 / 自检 / 当前使用状态；下方集中放「调用前自检」「API 故障自动切换」与「Token 消耗与预估花销合计」；新增 `refreshLlmUi` / `fieldsOf` / `loadModelToForm`。
+- **发现页分页与返回定位**：`DiscoverTab` 新增 `PAGE_SIZE=8`、`loadedCount`、`loadState`（加载更多 / 加载中... / 已加载全部 / 加载失败，点击重试）与底部按钮；静态保留列表、页码与 `cachedScrollY`，由详情返回时复用缓存并恢复滚动位置，不重新请求、不跳顶。
+- **在线曲库合规重构**：删除 `Community.searchItunes` 与全部 iTunes 试听来源；新增 `OnlineMusic`（内置 CC0 / 公版精选助眠歌单、Jamendo 官方 API v3、Internet Archive 古典公版专题 ≥ 90 秒 MP3 过滤）；`Prefs.jamendoClientId` 与「高级与开发者 → 在线曲库」配置；CC BY-NC 代码层过滤；`Community.recordTrackSource/trackSourceLine` 与音乐信息页「来源 / 许可」行。
+- **朗读选项页精简**：`PlaybackSettingsActivity` 移除「AI 改写本段」「AI 哄睡文稿」入口。
+- **AI 哄睡对话**：新增 `SleepChat` 与发现页底部**固定悬浮**入口条（FrameLayout 固定在底部导航上方 14dp、左右 20dp，不随列表滚动，列表底部预留 96dp 滚动空间）；`Library.importChat/isChatBook/chatBooks`；1 个对话 = 1 个独立资产；非会员最多 1 个（超出引导开通 PRO）；对话资产在 `PlaybackService`、`PlaybackSheets` 多处强制锁定「哄睡故事」模式。
+- **关于页合并入口**：`MeTab.showAbout` 新增「前往官网 / 帮助文档」→ `https://nomi-reader.duckdns.org/#faq`；`SettingsActivity` 关于项副标题同步。
+- **登录与网络修复**：`AuthUi` 初始仅邮箱 + 验证码，验证通过后按 `Profile.created` 分流，新邮箱再弹「设置昵称」；`AccountStore.apiRequest` 增加 `Connection: close`、3 次自动重试与 `transportError` 可定位错误（DNS / 超时 / TLS / 拒绝连接 / 连接重置）。
+- **官网文案与测试**：`server/nomi_server.py` 落地页更新至 v1.2.0 并补翻译听 / AI 哄睡对话 / 在线曲库 / 分页 / 登录分流文案；`test_sponsor_copy_and_pages` 同步断言并移除 iTunes 试听文案。
+- **UI 指导 v3**：`UI指导/NOMI-UI-Mockups-v3-full.html` 更新至 **41 屏**，新增/更新：发现页（场景标签 + 推荐歌单 + 加载更多 + AI 哄睡对话长条）、发现页 · 加载更多四态、AI 哄睡对话弹层、登录页（精简）+ 设置昵称步骤、高级 · AI 模型 3 合 1、高级 · 在线曲库（Jamendo）、关于诺眠（官网 / 帮助文档）、朗读模式与角色 / 全书整理门禁新增「翻译听」、软件更新弹窗（每日自动检测 + 主要更新内容），并同步规格表与页头说明。
+- **修复登录验证码「??????nomi-reader.duckdns.org…」乱码与发不出邮件**：`AccountStore.transportError` 的中文提示此前在补丁中被误写成 `?`，已全部恢复为可读中文；同时为官方账号服务增加 **IP 直连兜底** —— 域名请求失败（DNS 解析失败 / TLS 握手被重置 / 连接中断）后，自动改用最近已知官方 IP（`FALLBACK_HOST_IPS = 34.55.249.222`，DoH 可刷新）连接，携带 `Host: nomi-reader.duckdns.org` 并仍按域名校验证书；`AuthUi` 发送失败新增明确弹窗「验证码发送失败」，发送成功继续弹「验证码已发送」提醒。
+- **修复同一台手机重复登录占满 3 台设备名额 / 登不上**：`AccountStore.deviceId` 改为优先由 `ANDROID_ID + 包名` MD5 稳定派生（同一手机重新登录、覆盖安装或卸载重装保持同一设备 ID；已有安装沿用已存 ID）；登录请求同时在 `X-Device-Id` / `X-Nomi-Device-Id` 头与请求体 `deviceId/deviceName/platform/deviceModel` 上报，避免网关过滤自定义头；请求体 `replaceOldest=true`，参考服务端 `create_session` 在 3 台设备额度已满时自动下线最早活跃的旧设备并放行本次登录（不带该字段的旧请求仍返回 `403 device_limit`，保持兼容）；「我的 → 登录设备」展示设备 ID 短码，说明同一设备不会被重复计数。
+- **每日自动更新检测**：`UpdateUi.autoCheck` 节流改为 24 小时（启动 / 回到前台触发，网络失败 30 分钟后可重试且不占用当天额度）；更新弹窗新增「主要更新内容」小节（解析 Release 正文为最多 6 条要点，兜底路线给出通用要点）；「稍后」不再写入 `updateSkipVersion` 永久跳过，次日仍会提示；`MainActivity` 将自动检测从 `onCreate` 移至 `onResume` 以覆盖长时间后台后的重新进入。
+
+---
+
 ## v1.1.0（2026-12-29，versionCode 11000）
 
 > 版本号 **1.1.0 / versionCode 11000**（`AndroidManifest.xml`、`BuildInfo.java` 同步）；旧版安装包与 `v1.0.0` 标签保持不动，新 APK 由同名签名证书签发，可直接覆盖升级。

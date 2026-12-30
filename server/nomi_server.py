@@ -15,15 +15,18 @@ import base64
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
 import smtplib
+import socket
 import sqlite3
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1632,6 +1635,171 @@ def _allowed_methods_for(path: str) -> tuple[str, ...]:
     return tuple(method for method, p in ROUTES if p == path)
 
 
+
+# ---------------------------------------------------------------------------
+# Cover proxy (GET /api/cover?url=...) — whitelist + SSRF protection + disk cache
+# ---------------------------------------------------------------------------
+
+COVER_ALLOWED_HOSTS = (
+    "covers.openlibrary.org",
+    "openlibrary.org",
+    "gutenberg.org",
+    "archive.org",
+    "wikimedia.org",
+    "mzstatic.com",
+    "openverse.org",
+    "jamendo.com",
+    "musopen.org",
+    "freesound.org",
+)
+COVER_MAX_BYTES = 4 * 1024 * 1024
+COVER_TIMEOUT_SECONDS = 8
+COVER_CACHE_DIR = Path(os.environ.get("NOMI_COVER_CACHE", str(Path(tempfile.gettempdir()) / "nomi_cover_cache")))
+_COVER_CACHE_LOCK = threading.Lock()
+
+
+def _cover_host_allowed(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or ":" in h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return False  # 禁止直接使用 IP 字面量
+    except ValueError:
+        pass
+    for allowed in COVER_ALLOWED_HOSTS:
+        if h == allowed or h.endswith("." + allowed):
+            return True
+    return False
+
+
+def _cover_url_safe(url: str) -> str:
+    if not url or len(url) > 2048:
+        raise ValueError("invalid_cover_url")
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        raise ValueError("invalid_cover_url")
+    if parts.scheme.lower() != "https":
+        raise ValueError("invalid_cover_url")
+    if parts.username or parts.password:
+        raise ValueError("invalid_cover_url")
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not _cover_host_allowed(host):
+        raise ValueError("cover_host_not_allowed")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("invalid_cover_url")
+    if port not in (None, 443):
+        raise ValueError("invalid_cover_url")
+    # 解析 DNS，拒绝内网 / 回环 / 链路本地 / 保留地址（防 DNS Rebinding 与 SSRF）
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ValueError("cover_host_unresolvable")
+    if not infos:
+        raise ValueError("cover_host_unresolvable")
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            raise ValueError("invalid_cover_url")
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            raise ValueError("cover_host_not_allowed")
+    return parts.geturl()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
+_COVER_OPENER = urllib.request.build_opener(
+    _NoRedirectHandler(),
+    urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+)
+
+
+def _cover_cache_paths(url: str) -> tuple[Path, Path]:
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return COVER_CACHE_DIR / (key + ".img"), COVER_CACHE_DIR / (key + ".ct")
+
+
+def _cover_cache_get(url: str) -> tuple[bytes, str] | None:
+    img, ct_file = _cover_cache_paths(url)
+    try:
+        if img.is_file() and 100 < img.stat().st_size <= COVER_MAX_BYTES:
+            data = img.read_bytes()
+            ct = ct_file.read_text(encoding="utf-8").strip() if ct_file.is_file() else "image/jpeg"
+            if not ct.startswith("image/"):
+                ct = "image/jpeg"
+            return data, ct
+    except OSError:
+        return None
+    return None
+
+
+def _cover_cache_put(url: str, data: bytes, content_type: str) -> None:
+    try:
+        with _COVER_CACHE_LOCK:
+            COVER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            img, ct_file = _cover_cache_paths(url)
+            tmp = img.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, img)
+            ct_file.write_text(content_type, encoding="utf-8")
+            # 简单容量控制：超过 600 个文件时清理最旧的一半
+            files = sorted(COVER_CACHE_DIR.glob("*.img"), key=lambda f: f.stat().st_mtime)
+            if len(files) > 600:
+                for old in files[:len(files) - 300]:
+                    try:
+                        old.unlink()
+                        old.with_suffix(".ct").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def _fetch_cover(url: str) -> tuple[bytes, str]:
+    current = url
+    for _hop in range(4):
+        safe = _cover_url_safe(current)
+        req = urllib.request.Request(
+            safe,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; NomiCover/2.0)",
+                "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+            },
+            method="GET",
+        )
+        try:
+            resp = _COVER_OPENER.open(req, timeout=COVER_TIMEOUT_SECONDS)
+            with resp:
+                ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if not ct.startswith("image/"):
+                    raise ValueError("cover_not_image")
+                data = resp.read(COVER_MAX_BYTES + 1)
+                if len(data) <= 100 or len(data) > COVER_MAX_BYTES:
+                    raise ValueError("cover_too_large")
+                return data, ct
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                loc = exc.headers.get("Location") if exc.headers else None
+                if not loc:
+                    raise ValueError("cover_fetch_failed")
+                from urllib.parse import urljoin
+                current = urljoin(safe, loc)
+                continue
+            raise ValueError("cover_fetch_failed")
+        except urllib.error.URLError:
+            raise ValueError("cover_fetch_failed")
+    raise ValueError("cover_fetch_failed")
+
+
 class NomiRequestHandler(BaseHTTPRequestHandler):
     timeout = 15
     """HTTP/1.1 JSON API handler. One connection is used per request."""
@@ -1773,6 +1941,40 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _serve_cover(self, url: str) -> None:
+        url = (url or "").strip()
+        cached = _cover_cache_get(url) if url else None
+        if cached is None:
+            try:
+                if not url:
+                    raise ValueError("invalid_cover_url")
+                data, ct = _fetch_cover(url)
+                _cover_cache_put(url, data, ct)
+                cached = (data, ct)
+            except ValueError as exc:
+                code = str(exc) or "invalid_cover_url"
+                self._send_json(400, {"ok": False, "code": code, "error": "封面地址无效或不被允许"})
+                return
+            except Exception:
+                self._send_json(502, {"ok": False, "code": "cover_fetch_failed", "error": "封面暂时无法获取"})
+                return
+        body, content_type = cached
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_security_headers()
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if getattr(self, "command", None) == "HEAD":
+            return
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
     def _send_icon(self) -> None:
         body = ICON_PNG_BYTES
         self.close_connection = True
@@ -1856,6 +2058,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             return
         if method in ("GET", "HEAD") and path == "/sponsor-qr.jpg":
             self._send_sponsor_qr()
+            return
+        if method in ("GET", "HEAD") and path == "/api/cover":
+            if not self.server.rate_allow(f"cover:{self._client_ip()}", 240, 60.0):
+                self._send_json(429, {"ok": False, "code": "rate_limited", "error": "请求过于频繁，请稍后再试"}, {"Retry-After": "60"})
+                return
+            self._serve_cover((query.get("url") or [""])[0])
             return
         if method in ("GET", "HEAD") and path in ("/", "/index.html"):
             if not self.server.rate_allow(f"landing:{self._client_ip()}", 120, 60.0):

@@ -27,19 +27,28 @@ import java.util.Locale;
  */
 public final class UpdateUi {
 
-    private static final long AUTO_INTERVAL_MS = 12L * 60L * 60L * 1000L;
+    /** v1.2.0+: 每天自动检测一次更新（24 小时节流，按上次成功检测时间计算）。 */
+    private static final long AUTO_INTERVAL_MS = 24L * 60L * 60L * 1000L;
+    /** 网络失败后的内存级重试间隔：避免离线时每次 onResume 都请求，又不占用「每天一次」的额度。 */
+    private static final long AUTO_RETRY_MS = 30L * 60L * 1000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static android.app.Dialog current;
     private static UpdateChecker.Info pendingAllowInfo;
+    private static UpdateChecker.Info pendingAutoInfo;
     private static boolean downloading = false;
+    private static boolean autoChecking = false;
+    private static long lastFailedAttempt = 0L;
 
     private UpdateUi() {
     }
 
-    /** Silently checks at most once every 12 hours; shows the update sheet only when a newer release exists. */
+    /**
+     * 每天自动检测一次更新：启动与每次回到前台时检查，距上次成功检测满 24 小时才发起请求。
+     * 发现新版本时弹出可更新提示与「主要更新内容」；点「稍后」只关闭本次弹窗，下次每日检测仍会再次提示。
+     */
     public static void autoCheck(final Activity a) {
-        if (a == null || a.isFinishing()) {
+        if (a == null || a.isFinishing() || downloading || autoChecking) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -47,17 +56,26 @@ public final class UpdateUi {
         if (last > 0 && now - last < AUTO_INTERVAL_MS && now >= last) {
             return;
         }
-        Prefs.setUpdateLastCheck(a, now);
+        if (lastFailedAttempt > 0 && now - lastFailedAttempt < AUTO_RETRY_MS && now >= lastFailedAttempt) {
+            return;
+        }
+        autoChecking = true;
         UpdateChecker.checkAsync(a, new UpdateChecker.Callback() {
             @Override
             public void onResult(UpdateChecker.Info info, String error) {
-                if (info == null || !info.hasUpdate) {
+                autoChecking = false;
+                if (info == null) {
+                    lastFailedAttempt = System.currentTimeMillis();
+                    return;
+                }
+                lastFailedAttempt = 0L;
+                // 仅在拿到有效结果后记录每日检测时间（网络失败不会吃掉当天额度）
+                Prefs.setUpdateLastCheck(a, System.currentTimeMillis());
+                if (!info.hasUpdate) {
                     return;
                 }
                 if (a.isFinishing() || a.isDestroyed() || downloading) {
-                    return;
-                }
-                if (info.latestVersion.equals(Prefs.updateSkipVersion(a))) {
+                    pendingAutoInfo = info;
                     return;
                 }
                 showUpdateSheet(a, info, true);
@@ -67,7 +85,17 @@ public final class UpdateUi {
 
     /** Called from Activity.onResume: continues an update after the user returns from "allow install" settings. */
     public static void onResume(Activity a) {
-        if (a == null || pendingAllowInfo == null) {
+        if (a == null) {
+            return;
+        }
+        if (pendingAutoInfo != null && !downloading && !a.isFinishing() && !a.isDestroyed()) {
+            UpdateChecker.Info pi = pendingAutoInfo;
+            pendingAutoInfo = null;
+            if (pi.hasUpdate) {
+                showUpdateSheet(a, pi, true);
+            }
+        }
+        if (pendingAllowInfo == null) {
             return;
         }
         UpdateChecker.Info info = pendingAllowInfo;
@@ -119,15 +147,49 @@ public final class UpdateUi {
         return true;
     }
 
+    /**
+     * 把 GitHub Release 正文整理成「主要更新内容」要点列表：
+     * 去掉 Markdown 标题 / 列表符 / 链接与强调符号，最多保留 6 条，每条不超过 90 字。
+     * 页面兜底路线（无 Release 正文）时给出通用更新要点，保证弹窗始终有主要更新内容提示。
+     */
     private static String notesText(UpdateChecker.Info info) {
-        String n = info.notes == null ? "" : info.notes.trim();
-        if (n.length() == 0) {
-            return "新版本已发布，点击「立即更新」即可在诺眠内下载并安装。";
+        String n = info == null || info.notes == null ? "" : info.notes.trim();
+        if (n.length() > 0) {
+            StringBuilder sb = new StringBuilder();
+            String[] lines = n.split("\\r?\\n");
+            int count = 0;
+            for (String raw : lines) {
+                String t = raw == null ? "" : raw.trim();
+                if (t.length() == 0) {
+                    continue;
+                }
+                if (t.startsWith("```")) {
+                    continue;
+                }
+                // markdown 链接 [文字](url) → 文字；再清理标题 / 列表 / 引用符号与强调标记
+                t = t.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+                t = t.replaceAll("^#{1,6}\\s*", "");
+                t = t.replaceAll("^[-*+•]\\s*", "");
+                t = t.replaceAll("^>\\s*", "");
+                t = t.replace("**", "").replace("__", "").replace("`", "");
+                t = t.replaceAll("\\s+", " ").trim();
+                if (t.length() == 0) {
+                    continue;
+                }
+                if (t.length() > 90) {
+                    t = t.substring(0, 90) + "…";
+                }
+                sb.append("• ").append(t).append("\n");
+                count++;
+                if (count >= 6) {
+                    break;
+                }
+            }
+            if (sb.length() > 0) {
+                return sb.toString().trim();
+            }
         }
-        if (n.length() > 700) {
-            n = n.substring(0, 700) + "…";
-        }
-        return n;
+        return "• 修复已知问题，提升稳定性与流畅度\n• 优化听书、播放与界面体验\n• 建议更新到最新版本";
     }
 
     private static String mb(long bytes) {
@@ -157,26 +219,27 @@ public final class UpdateUi {
         if (info.size > 0) {
             meta += "  ·  安装包 " + mb(info.size);
         }
-        meta += "\n来源：GitHub Releases（公开版本信息，不上传个人数据）";
+        meta += "\n来源：GitHub Releases（每天自动检测一次；仅获取公开版本信息，不上传个人数据）";
         TextView mt = Ui.tv(a, meta, 12, Ui.MUTED, false);
         mt.setLineSpacing(Ui.dp(a, 2), 1.25f);
         box.addView(mt, Ui.lpMatchWrap());
 
+        // v1.2.0+: 明确的「主要更新内容」提示
+        TextView notesTitle = Ui.tv(a, "主要更新内容", 12.5f, Ui.TEXT, true);
+        notesTitle.setPadding(0, Ui.dp(a, 12), 0, Ui.dp(a, 6));
+        box.addView(notesTitle, Ui.lpMatchWrap());
+
         TextView notes = Ui.tv(a, notesText(info), 13, Ui.TEXT_SOFT, false);
-        notes.setLineSpacing(Ui.dp(a, 3), 1.35f);
+        notes.setLineSpacing(Ui.dp(a, 3), 1.45f);
         notes.setBackground(Ui.bgStroke(Ui.SURFACE2, 16, Ui.STROKE, 1, a));
         notes.setPadding(Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12));
-        LinearLayout.LayoutParams nlp = Ui.lpMatchWrap();
-        nlp.topMargin = Ui.dp(a, 10);
-        box.addView(notes, nlp);
+        box.addView(notes, Ui.lpMatchWrap());
 
         TextView later = Ui.ghostBtn(a, "稍后");
         later.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (auto) {
-                    Prefs.setUpdateSkipVersion(a, info.latestVersion);
-                }
+                // 不再永久跳过该版本：每天自动检测到新版本仍会再次提示（可在设置/关于里手动检查更新）
                 dismissCurrent();
             }
         });
@@ -196,7 +259,7 @@ public final class UpdateUi {
         blp.topMargin = Ui.dp(a, 14);
         box.addView(Ui.sheetActions(a, later, go), blp);
 
-        TextView browser = Ui.tv(a, "下载遇到问题？改用浏览器下载 ›", 12, Ui.ACCENT2, false);
+        TextView browser = Ui.tv(a, "下载遇到问题？改用浏览器下载", 12, Ui.ACCENT2, false);
         browser.setGravity(Gravity.CENTER);
         browser.setPadding(0, Ui.dp(a, 12), 0, Ui.dp(a, 2));
         browser.setClickable(true);
@@ -209,7 +272,7 @@ public final class UpdateUi {
         });
         box.addView(browser, Ui.lpMatchWrap());
 
-        TextView tip = Ui.tv(a, "下载在诺眠内完成（GitHub 直连失败会自动尝试镜像），完成后打开系统安装界面确认即可覆盖升级；书架、进度、账号与设置保留。", 11, Ui.FAINT, false);
+        TextView tip = Ui.tv(a, "每天自动检测一次更新；下载在诺眠内完成（GitHub 直连失败会自动尝试镜像），完成后打开系统安装界面确认即可覆盖升级；书架、进度、账号与设置保留。", 11, Ui.FAINT, false);
         tip.setLineSpacing(Ui.dp(a, 2), 1.25f);
         tip.setPadding(0, Ui.dp(a, 8), 0, 0);
         box.addView(tip, Ui.lpMatchWrap());
@@ -256,7 +319,7 @@ public final class UpdateUi {
         blp.topMargin = Ui.dp(a, 14);
         box.addView(Ui.sheetActions(a, later, go), blp);
 
-        TextView browser = Ui.tv(a, "或者直接用浏览器下载安装 ›", 12, Ui.ACCENT2, false);
+        TextView browser = Ui.tv(a, "或者直接用浏览器下载安装", 12, Ui.ACCENT2, false);
         browser.setGravity(Gravity.CENTER);
         browser.setPadding(0, Ui.dp(a, 12), 0, Ui.dp(a, 2));
         browser.setClickable(true);

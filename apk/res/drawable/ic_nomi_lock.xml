@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from UI指导/NOMI-UI-Mockups-v5-redesign.html #ni-lock (duotone, fillAlpha preserved) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7.5,11 H16.5 A2.5,2.5 0 0 1 19,13.5 V17.5 A2.5,2.5 0 0 1 16.5,20 H7.5 A2.5,2.5 0 0 1 5,17.5 V13.5 A2.5,2.5 0 0 1 7.5,11 Z"
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.16"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

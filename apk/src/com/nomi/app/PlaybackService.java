@@ -316,6 +316,9 @@ public final class PlaybackService extends Service {
     private String mode = ScriptBuilder.MODE_READ;
     private int chapter = 0;
     private ScriptBuilder.ChapterScript script;
+    /** v1.2: realtime chunked adaptation stream for the loaded chapter. */
+    private NarrationGenerator.Stream stream;
+    private boolean waitingStream = false;
     private int segIndex = 0;
     private boolean paused = false;
     private boolean remoteBroken = false;
@@ -772,6 +775,8 @@ public final class PlaybackService extends Service {
         cancelDelayedStop();
         token++;
         final int myToken = token;
+        // v1.3: 「AI 哄睡对话」资产严格锁定为「哄睡故事」模式，无论从哪个入口播放都不允许切换为其他模式。
+        final String mdEff = Library.isChatBook(Library.get(this, bookId)) ? ScriptBuilder.MODE_BEDTIME : md;
         stopAudio();
         paused = false;
         remoteBroken = false;
@@ -786,15 +791,19 @@ public final class PlaybackService extends Service {
         fallbackNoticed = false;
         currentIsLocal = false;
         script = null;
+        // v1.2: a mode / book / voice switch restarts the realtime adaptation stream and re-prefetches cache.
+        stream = null;
+        waitingStream = false;
         book = null;
         content = null;
-        this.mode = md;
+        this.mode = mdEff;
+        CacheManager.maybeAutoClean(this);
         this.chapter = chapterIdx;
         this.segIndex = Math.max(0, startSeg);
         stateBookId = bookId;
         stateBookTitle = "";
         stateChapterTitle = "";
-        stateMode = md;
+        stateMode = mdEff;
         stateChapter = chapterIdx;
         stateSeg = Math.max(0, startSeg);
         stateSegCount = 0;
@@ -804,13 +813,13 @@ public final class PlaybackService extends Service {
         updatePlaybackLocks();
         statePaused = false;
         status = "正在准备…";
-        Prefs.setLastPlay(this, bookId, chapterIdx, Math.max(0, startSeg), md);
-        Prefs.setLastMode(this, md);
+        Prefs.setLastPlay(this, bookId, chapterIdx, Math.max(0, startSeg), mdEff);
+        Prefs.setLastMode(this, mdEff);
         updateNotification();
         bg.execute(new Runnable() {
             @Override
             public void run() {
-                loadInitial(bookId, chapterIdx, md, startSeg, myToken);
+                loadInitial(bookId, chapterIdx, mdEff, startSeg, myToken);
             }
         });
     }
@@ -879,12 +888,35 @@ public final class PlaybackService extends Service {
             if (isStale(myToken)) {
                 return;
             }
-            boolean aiMode = ScriptBuilder.MODE_THREE.equals(md) || ScriptBuilder.MODE_BEDTIME.equals(md);
+            LlmClient.bind(this);
+            boolean aiMode = NarrationGenerator.aiAvailable(this);
             if (aiMode) {
-                String st = ScriptBuilder.MODE_THREE.equals(md) ? "正在以第三者视角重新讲述（AI）…" : "正在改编哄睡故事（AI）…";
+                String st = ScriptBuilder.MODE_TRANSLATE.equals(md) ? "正在把当前段翻译为中文…"
+                        : ScriptBuilder.MODE_THREE.equals(md) ? "正在把当前段改编为说书文…"
+                        : ScriptBuilder.MODE_BEDTIME.equals(md) ? "正在把当前段改编为哄睡故事…"
+                        : ScriptBuilder.MODE_ROLE.equals(md) ? "正在整理文稿并区分旁白与人物…"
+                        : "正在整理当前段文稿…";
                 postStatus(myToken, st);
             }
-            final ScriptBuilder.ChapterScript sc = NarrationGenerator.generate(this, bFinal, chapterIdx, md, csFinal, Prefs.llm(this));
+            // v1.2: realtime chunked adaptation — only the first small units are prepared before playback;
+            // the rest are generated on demand and prefetched as playback advances.
+            final NarrationGenerator.Stream st = NarrationGenerator.open(this, bFinal, bcFinal, chapterIdx, md, csFinal);
+            if (isStale(myToken)) {
+                return;
+            }
+            if (st.hasMore()) {
+                st.generateNext(Math.min(2, st.totalUnits()));
+                while (st.script.segs.isEmpty() && st.hasMore()) {
+                    st.generateNext(1);
+                }
+            }
+            final ScriptBuilder.ChapterScript sc = st.script;
+            if (sc.note == null || sc.note.length() == 0) {
+                String ln = st.lastNote();
+                if (ln != null && ln.length() > 0) {
+                    sc.note = ln;
+                }
+            }
             if (sc.segs.isEmpty()) {
                 throw new IOException("本章没有可朗读的内容");
             }
@@ -900,6 +932,8 @@ public final class PlaybackService extends Service {
                     chapter = chapterIdx;
                     mode = md;
                     script = sc;
+                    stream = st;
+                    waitingStream = false;
                     stateBookId = bookId;
                     stateBookTitle = bFinal.title == null ? "" : bFinal.title;
                     stateChapterTitle = chapterTitle == null ? "" : chapterTitle;
@@ -938,6 +972,8 @@ public final class PlaybackService extends Service {
                 paused = true;
                 statePaused = true;
                 script = null;
+                stream = null;
+                waitingStream = false;
                 stateScript = null;
                 stateSegCount = 0;
                 statePreparing = false;
@@ -985,12 +1021,21 @@ public final class PlaybackService extends Service {
             return;
         }
         if (idx >= script.segs.size()) {
+            if (stream != null && stream.hasMore()) {
+                // Realtime adaptation: generate the next small unit(s) on demand, then resume here.
+                requestMoreSegments(idx);
+                return;
+            }
+            if (stream != null && waitingStream) {
+                return; // already generating the next unit
+            }
             chapterFinished();
             return;
         }
         if (idx < 0) {
             idx = 0;
         }
+        waitingStream = false;
         cancelDelayedStop();
         paused = false;
         segToken++;
@@ -1020,9 +1065,18 @@ public final class PlaybackService extends Service {
             }
         });
         updateNotification();
-        final TtsProviders.Provider p = Prefs.activeProvider(this);
+        final TtsProviders.Provider p0 = Prefs.activeProvider(this);
+        TtsProviders.Provider picked = p0;
+        // v1.2: 扮演读书不支持系统 TTS（无法区分角色声线），遇到系统引擎时强制改用内置离线多声线。
+        if (ScriptBuilder.MODE_ROLE.equals(mode) && picked != null && "system".equals(picked.type)) {
+            picked = TtsProviders.builtinProvider();
+            setNotice("「扮演读书」不支持系统 TTS，已自动改用内置离线多声线");
+        }
+        final TtsProviders.Provider p = picked;
         currentSeg = seg;
         currentSegToken = mySegToken;
+        // v1.2: realtime AI modes prefetch the next small unit into cache while this segment plays.
+        prefetchStreamAhead();
         if (p != null && "builtin".equals(p.type)) {
             speakLocal(seg, mySegToken, p, false);
             // Warm up the next segment on the synthesis thread while the current one plays.
@@ -1083,6 +1137,121 @@ public final class PlaybackService extends Service {
         }
     }
 
+    /**
+     * Realtime adaptation gate: when playback reaches the end of the already-generated segments,
+     * generate the next small unit on a background thread (cache-first), then jump to {@code idx}.
+     */
+    private void requestMoreSegments(final int idx) {
+        final NarrationGenerator.Stream st = stream;
+        if (st == null || script == null) {
+            chapterFinished();
+            return;
+        }
+        if (waitingStream) {
+            return;
+        }
+        if (!st.hasMore()) {
+            chapterFinished();
+            return;
+        }
+        waitingStream = true;
+        segIndex = Math.max(0, idx);
+        stateSeg = segIndex;
+        statePreparing = true;
+        status = ScriptBuilder.MODE_TRANSLATE.equals(mode) ? "正在实时翻译下一段外文…"
+                : ScriptBuilder.MODE_THREE.equals(mode) ? "正在实时改编下一段说书文…"
+                : ScriptBuilder.MODE_BEDTIME.equals(mode) ? "正在实时改编下一段哄睡故事…"
+                : ScriptBuilder.MODE_ROLE.equals(mode) ? "正在整理下一段旁白与人物…"
+                : "正在整理下一段文稿…";
+        updateNotification();
+        final int myToken = token;
+        final int mySegToken = segToken;
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                int added = 0;
+                Throwable err = null;
+                try {
+                    added = st.generateNext(2);
+                } catch (Throwable t) {
+                    err = t;
+                }
+                final int fAdded = added;
+                final Throwable fErr = err;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (myToken != token || script != st.script) {
+                            return;
+                        }
+                        waitingStream = false;
+                        stateSegCount = script.segs.size();
+                        String note = st.lastNote();
+                        if (note != null && note.length() > 0) {
+                            setNotice(note);
+                        }
+                        if (fErr != null && fAdded == 0) {
+                            statePreparing = false;
+                            status = "实时改编失败：" + shortMsg(fErr);
+                            setNotice(status);
+                            markPlaying(false);
+                            paused = true;
+                            statePaused = true;
+                            updateNotification();
+                            return;
+                        }
+                        if (idx < script.segs.size()) {
+                            statePreparing = false;
+                            if (statePlaying && !paused) {
+                                startAt(idx);
+                            }
+                        } else if (st.hasMore()) {
+                            requestMoreSegments(idx);
+                        } else {
+                            statePreparing = false;
+                            chapterFinished();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /** Warm the AI cache for upcoming units in the background while the current segment plays. */
+    private void prefetchStreamAhead() {
+        final NarrationGenerator.Stream st = stream;
+        if (st == null || !st.hasMore()) {
+            return;
+        }
+        final int myToken = token;
+        try {
+            bg.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (myToken != token || stream != st) {
+                            return;
+                        }
+                        // cache-first: only fetch one small unit ahead (keeps token usage low)
+                        if (st.hasMore()) {
+                            st.generateNext(1);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (myToken == token && script == st.script) {
+                                stateSegCount = script.segs.size();
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static class VoiceParams {
         float pitch = 1.0f;
         float rate = 1.0f;
@@ -1115,34 +1284,38 @@ public final class PlaybackService extends Service {
                 rate = 1.0;
             }
         } else if (ScriptBuilder.MODE_THREE.equals(md)) {
+            // 说书：单一说书人声线，靠节奏与语气起伏表现抑扬顿挫
             if (sp == Characters.ANALYST) {
-                pitch = 1.06;
+                pitch = 1.02;
                 rate = 1.02;
             } else if (sp == Characters.COMPANION) {
-                pitch = 1.12;
-                rate = 1.0;
-            } else if (sp == Characters.NARRATOR) {
-                pitch = 0.96;
-                rate = 0.95;
+                pitch = 1.06;
+                rate = 0.98;
             } else {
-                pitch = 1.0;
-                rate = 1.0;
+                pitch = 0.95;
+                rate = 0.98;
             }
         } else if (ScriptBuilder.MODE_BEDTIME.equals(md)) {
             pitch = 0.92;
             rate = 0.82;
-        } else if (ScriptBuilder.MODE_READ.equals(md) && sp > 0) {
-            Characters.CharacterInfo ci = Characters.byId(sp, chars);
-            if (ci != null && ci.pitch > 0 && ci.rate > 0) {
-                pitch = ci.pitch;
-                rate = ci.rate;
-            } else {
-                pitch = 0.96;
-                rate = 0.92;
-            }
-        } else {
+        } else if (ScriptBuilder.MODE_TRANSLATE.equals(md)) {
+            // 翻译听：译文为中文，使用自然中文叙事节奏
             pitch = 0.96;
-            rate = 0.92;
+            rate = 0.94;
+        } else {
+            // 通读：默认使用选定的单一声线连贯朗读（不按角色切声线）
+            pitch = 0.96;
+            rate = 0.94;
+        }
+        // 按题材（悬疑 / 恐怖 / 爱情 / 史诗 / 史料等）微调推进声线的音高与语速。
+        String genre = stream != null ? stream.genre : "";
+        if (genre == null || genre.length() == 0) {
+            genre = NarrationGenerator.cachedGenre(this, stateBookId);
+        }
+        if (genre != null && genre.length() > 0 && !ScriptBuilder.MODE_ROLE.equals(md)) {
+            double[] mood = LlmClient.genreVoiceMood(genre);
+            pitch *= mood[0] / 0.96;
+            rate *= mood[1] / 0.94;
         }
         String em = seg.emotion == null ? "neutral" : seg.emotion;
         if ("angry".equals(em)) {
@@ -1171,6 +1344,12 @@ public final class PlaybackService extends Service {
         // v0.5.0: user-adjustable global speed & voice tone (applied on top of mode / character / emotion).
         pitch *= Prefs.voicePitch(this);
         rate *= Prefs.playbackSpeed(this);
+        // v1.2 Pro 声线自定义：在选定基础声线之上叠加音高 / 语速 / 温暖度（为后续 VIP 人声模拟预留）。
+        if (MeTab.isProActive(this) && Prefs.voiceCustomEnabled(this)) {
+            pitch *= Prefs.voiceCustomPitch(this);
+            rate *= Prefs.voiceCustomRate(this);
+            vol *= 1.0 + 0.12 * Prefs.voiceCustomWarmth(this);
+        }
         // Wide tone range (0.30..3.00, ~3.3 octaves) and speed range (0.25×..4.00×) so
         // male / female / young / old can be clearly distinguished, especially with the built-in
         // Kokoro v1.1-zh voices (LocalTts applies independent speed + pitch with a WSOLA fallback).
@@ -1190,21 +1369,12 @@ public final class PlaybackService extends Service {
         if (p != null) {
             String v = p.voice == null ? "" : p.voice.trim();
             boolean builtin = "builtin".equals(p.type);
-            if (ScriptBuilder.MODE_THREE.equals(md)) {
-                if (sp == Characters.ANALYST) {
-                    if (p.voiceAnalyst != null && p.voiceAnalyst.trim().length() > 0) {
-                        v = p.voiceAnalyst.trim();
-                    } else if (builtin && v.length() == 0) {
-                        v = "4";
-                    }
-                } else if (sp == Characters.COMPANION) {
-                    if (p.voiceCompanion != null && p.voiceCompanion.trim().length() > 0) {
-                        v = p.voiceCompanion.trim();
-                    } else if (builtin && v.length() == 0) {
-                        v = "2";
-                    }
-                }
-            } else if ((ScriptBuilder.MODE_ROLE.equals(md) || ScriptBuilder.MODE_READ.equals(md)) && sp > 0) {
+            boolean system = "system".equals(p.type);
+            // v1.2: 「声线选择」仅对内置离线 TTS / Pro TTS 开放；系统 TTS 禁用内置声线，只保留语速/音高，
+            // 云端自定义引擎仍按自己的 voice 参数工作。
+            if (system) {
+                v = "";
+            } else if (ScriptBuilder.MODE_ROLE.equals(md) && sp > 0) {
                 Characters.CharacterInfo ci = Characters.byId(sp, chars);
                 String cv = ci != null && ci.voice != null ? ci.voice.trim() : "";
                 if (cv.length() > 0) {
@@ -1215,15 +1385,29 @@ public final class PlaybackService extends Service {
             }
             vp.voice = v;
         }
-        // v2: the narrator voice picked in the 音色与语速 panel (internal code 0..7) overrides the narrator.
-        // Role-mode segments without an identified speaker also fall back to the narrator voice.
+        // 各模式选定的声线（通读/说书/哄睡）或全局默认旁白声线；仅对内置离线 / Pro / 云端生效。
         boolean narratorLike = sp == Characters.NARRATOR
                 || ((ScriptBuilder.MODE_ROLE.equals(md) || ScriptBuilder.MODE_READ.equals(md)) && sp == Characters.UNKNOWN);
-        if (narratorLike) {
-            if (Prefs.hasNarratorVoice(this)) {
+        if (narratorLike && p != null && !"system".equals(p.type)) {
+            String mv = Prefs.modeVoice(this, md);
+            if (mv != null && mv.trim().length() > 0) {
+                vp.voice = mv.trim();
+            } else if (Prefs.hasNarratorVoice(this)) {
                 vp.voice = Prefs.narratorVoice(this);
-            } else if (p != null && "builtin".equals(p.type)
+            } else if ("builtin".equals(p.type)
                     && (vp.voice == null || vp.voice.trim().length() == 0)) {
+                // 说书默认使用更沉稳的男声，通读/哄睡/翻译听默认知夏
+                vp.voice = ScriptBuilder.MODE_THREE.equals(md) ? "4" : "0";
+            }
+        }
+        // 翻译听小开关（或旧内部翻译模式）：译文是中文，自动匹配中文 TTS 声线；
+        // 若当前选中的是英文离线声线（8/9/10）则回退为中文声线。
+        boolean translateOn = ScriptBuilder.MODE_TRANSLATE.equals(md)
+                || (ScriptBuilder.MODE_READ.equals(md) && Prefs.translateListen(this) && NarrationGenerator.aiAvailable(this));
+        if (translateOn && p != null && "builtin".equals(p.type)) {
+            String tv = vp.voice == null ? "" : vp.voice.trim();
+            int sid = parseSid(tv);
+            if (tv.length() == 0 || sid >= 8) {
                 vp.voice = "0";
             }
         }
@@ -1513,7 +1697,7 @@ public final class PlaybackService extends Service {
                 if (expectToken != segToken || !statePlaying || paused || script == null) {
                     return;
                 }
-                if (script == null || next >= script.segs.size()) {
+                if (script == null || (next >= script.segs.size() && (stream == null || !stream.hasMore()))) {
                     chapterFinished();
                 } else {
                     startAt(next);
@@ -1543,6 +1727,8 @@ public final class PlaybackService extends Service {
         stopAudio();
         paused = false;
         script = null;
+        stream = null;
+        waitingStream = false;
         segIndex = 0;
         stateChapter = nextCh;
         stateSeg = 0;
@@ -1574,6 +1760,8 @@ public final class PlaybackService extends Service {
         paused = true;
         statePaused = true;
         script = null;
+        stream = null;
+        waitingStream = false;
         stateScript = null;
         stateSegCount = 0;
         markPlaying(false);
@@ -1598,6 +1786,11 @@ public final class PlaybackService extends Service {
         } else {
             flushListenTime();
             statePlaying = false;
+        }
+        // v1.2 动态平衡音量：朗读时压低背景音乐，暂停/结束后平滑恢复。
+        try {
+            Ambience.setNarrationDucked(on && Prefs.balanceVolume(this));
+        } catch (Throwable ignored) {
         }
         updatePlaybackLocks();
     }
@@ -1649,7 +1842,7 @@ public final class PlaybackService extends Service {
         if (script == null || script.segs.isEmpty()) {
             return;
         }
-        if (segIndex + 1 >= script.segs.size()) {
+        if (segIndex + 1 >= script.segs.size() && (stream == null || !stream.hasMore())) {
             chapterFinished();
         } else {
             startAt(segIndex + 1);
@@ -1670,6 +1863,8 @@ public final class PlaybackService extends Service {
         paused = true;
         statePaused = true;
         script = null;
+        stream = null;
+        waitingStream = false;
         stateScript = null;
         stateSegCount = 0;
         markPlaying(false);
@@ -1701,6 +1896,8 @@ public final class PlaybackService extends Service {
         paused = true;
         statePaused = true;
         script = null;
+        stream = null;
+        waitingStream = false;
         stateScript = null;
         stateSegCount = 0;
         markPlaying(false);
@@ -1755,6 +1952,8 @@ public final class PlaybackService extends Service {
         paused = true;
         statePaused = true;
         script = null;
+        stream = null;
+        waitingStream = false;
         stateScript = null;
         stateSegCount = 0;
         markPlaying(false);

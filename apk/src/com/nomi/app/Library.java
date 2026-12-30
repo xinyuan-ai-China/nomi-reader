@@ -236,10 +236,10 @@ public final class Library {
             format = "txt";
         } else if (mime != null && mime.contains("epub")) {
             format = "epub";
-        } else if (mime != null && mime.startsWith("text/")) {
+        } else if ("text/plain".equalsIgnoreCase(mime) && !lower.contains(".")) {
             format = "txt";
         } else {
-            throw new IOException("目前只支持导入 EPUB 和 TXT（收到：" + name + "）");
+            throw new IOException("仅支持导入 EPUB / TXT 电子书文件（收到：" + name + "）");
         }
         String id = "b" + System.currentTimeMillis();
         File dir = bookDir(c, id);
@@ -332,6 +332,64 @@ public final class Library {
         b.addedAt = System.currentTimeMillis();
         b.title = title == null || title.trim().length() == 0 ? "未命名" : title.trim();
         b.author = author == null ? "" : author.trim();
+        b.totalChapters = content.chapters.size();
+        long chars = 0;
+        for (BookParser.Chapter ch : content.chapters) {
+            chars += ch.text.length();
+        }
+        b.chars = chars;
+        List<Book> books = list(c);
+        books.add(0, b);
+        saveAll(c, books);
+        return b;
+    }
+
+    /** v1.3: 资产库里由「发现 → AI 哄睡对话」创建的对话资产（1 个对话 = 1 个独立资产）。 */
+    public static boolean isChatBook(Book b) {
+        return b != null && ((b.id != null && b.id.startsWith("chat-")) || "AI 哄睡对话".equals(b.author));
+    }
+
+    public static List<Book> chatBooks(Context c) {
+        List<Book> out = new ArrayList<>();
+        for (Book b : list(c)) {
+            if (isChatBook(b)) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 把一段 AI 哄睡对话保存为独立资产（txt 书稿，可直接阅读 / 按「哄睡故事」模式朗读）。
+     * 资产 id 以 chat- 开头，朗读时会被强制锁定为「哄睡故事」模式。
+     */
+    public static Book importChat(Context c, String title, String text) throws Exception {
+        String id = "chat-" + System.currentTimeMillis();
+        File dir = bookDir(c, id);
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("无法创建对话资产目录");
+        }
+        String body = text == null || text.trim().length() == 0 ? "（空对话）" : text.trim();
+        File out = new File(dir, "source.txt");
+        OutputStream os = new FileOutputStream(out);
+        try {
+            os.write(body.getBytes("UTF-8"));
+        } finally {
+            os.close();
+        }
+        BookParser.BookContent content;
+        try {
+            content = BookParser.parse(out, "txt");
+        } catch (Throwable t) {
+            deleteDir(dir);
+            throw new IOException("解析失败：" + t.getMessage());
+        }
+        Book b = new Book();
+        b.id = id;
+        b.format = "txt";
+        b.addedAt = System.currentTimeMillis();
+        b.title = title == null || title.trim().length() == 0 ? "AI 哄睡对话" : title.trim();
+        b.author = "AI 哄睡对话";
         b.totalChapters = content.chapters.size();
         long chars = 0;
         for (BookParser.Chapter ch : content.chapters) {
@@ -437,8 +495,23 @@ public final class Library {
         return out.toArray(new File[0]);
     }
 
+    private static boolean isAudioFile(String name, String mime) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".flac")
+                || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".aac")
+                || lower.endsWith(".opus") || lower.endsWith(".wma") || lower.endsWith(".amr")) {
+            return true;
+        }
+        return mime != null && mime.toLowerCase(Locale.ROOT).startsWith("audio/");
+    }
+
     public static File importMusic(Context c, Uri uri) throws Exception {
-        String name = displayName(c, uri).replaceAll("[\\\\/:*?\"<>|]", "_");
+        String rawName = displayName(c, uri);
+        String mime = c.getContentResolver().getType(uri);
+        if (!isAudioFile(rawName, mime)) {
+            throw new IOException("仅支持导入音频文件（mp3 / m4a / flac / wav / ogg / aac），收到：" + rawName);
+        }
+        String name = rawName.replaceAll("[\\\\/:*?\"<>|]", "_");
         File out = new File(musicDir(c), name);
         int i = 1;
         while (out.exists()) {

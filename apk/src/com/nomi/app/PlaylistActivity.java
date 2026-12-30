@@ -67,7 +67,7 @@ public final class PlaylistActivity extends Activity {
 
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
+        TextView back = Ui.iconCircle(this, "back");
         back.setTextSize(22);
         back.setContentDescription("返回");
         back.setOnClickListener(new View.OnClickListener() {
@@ -77,7 +77,7 @@ public final class PlaylistActivity extends Activity {
             }
         });
         top.addView(back);
-        TextView title = Ui.tv(this, "歌单与排序", 15, Ui.TEXT, true);
+        TextView title = Ui.tv(this, "歌单选择", 15, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(top, Ui.lpMatchWrap());
@@ -85,7 +85,7 @@ public final class PlaylistActivity extends Activity {
         LinearLayout body = Ui.col(this);
         body.setPadding(dp(20), dp(4), dp(20), dp(20));
 
-        titleSub = Ui.tv(this, "选择歌单后，可新建歌单、添加歌曲；按住每首歌右侧的 ≡ 上下拖动调整顺序。", 11.5f, Ui.TEXT3, false);
+        titleSub = Ui.tv(this, "切换播放歌单，或按住右侧句柄拖拽调整顺序。", 11.5f, Ui.TEXT3, false);
         titleSub.setLineSpacing(dp(2), 1.4f);
         body.addView(titleSub, Ui.lpMatchWrap());
 
@@ -103,7 +103,7 @@ public final class PlaylistActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actionRename = pill("重命名");
         actionDelete = pill("删除歌单");
-        actionAdd = pill("＋ 添加歌曲");
+        actionAdd = pill("添加歌曲");
         actions.addView(actionRename, Ui.lpWrap());
         LinearLayout.LayoutParams gap1 = Ui.lpWrap();
         gap1.leftMargin = dp(8);
@@ -171,7 +171,7 @@ public final class PlaylistActivity extends Activity {
             });
             chipRow.addView(chip, lp);
         }
-        TextView addPl = Ui.tv(this, "＋ 新建歌单", 12, Ui.BRAND, true);
+        TextView addPl = Ui.tv(this, "新建歌单", 12, Ui.BRAND, true);
         addPl.setPadding(dp(12), dp(7), dp(8), dp(7));
         addPl.setClickable(true);
         addPl.setFocusable(true);
@@ -207,12 +207,12 @@ public final class PlaylistActivity extends Activity {
         });
         hint.setText(builtin
                 ? "「全部音乐」包含本地音频目录中的所有歌曲，拖动可自定义全局顺序；新导入的歌曲自动排在末尾。"
-                : "当前歌单「" + MusicStore.playlistName(this, activeId) + "」：按住 ≡ 拖动排序，点 ✕ 仅从歌单移除（不删除本地文件）。");
+                : "当前歌单「" + MusicStore.playlistName(this, activeId) + "」：按住右侧手柄拖动排序，点移除仅从歌单移出（不删除本地文件）。");
 
         listBox.removeAllViews();
         final List<String> names = MusicStore.tracks(this, activeId);
         if (names.isEmpty()) {
-            TextView empty = Ui.tv(this, builtin ? "还没有本地音频，请先到资产页导入音乐。" : "这个歌单还没有歌曲，点「＋ 添加歌曲」从本地曲库选择。", 12.5f, Ui.TEXT3, false);
+            TextView empty = Ui.tv(this, builtin ? "还没有本地音频，请先到资产页导入音乐。" : "这个歌单还没有歌曲，点「添加歌曲」从本地曲库选择。", 12.5f, Ui.TEXT3, false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(8), dp(28), dp(8), dp(28));
             listBox.addView(empty, Ui.lpMatchWrap());
@@ -253,11 +253,16 @@ public final class PlaylistActivity extends Activity {
 
         if (!builtin) {
             TextView rm = new TextView(this);
-            rm.setText("✕");
-            rm.setTextSize(10);
             rm.setTextColor(Ui.TEXT3);
             rm.setGravity(Gravity.CENTER);
             rm.setBackground(Ui.bg(Ui.FILL, 999, this));
+            android.graphics.drawable.Drawable rmd = getDrawable(NomiRes.id("close"));
+            if (rmd != null) {
+                rmd = rmd.mutate();
+                rmd.setTint(Ui.TEXT3);
+                rmd.setBounds(0, 0, dp(13), dp(13));
+                rm.setCompoundDrawables(rmd, null, null, null);
+            }
             rm.setContentDescription("从歌单移除 " + nm);
             rm.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
             rm.setClickable(true);
@@ -275,8 +280,15 @@ public final class PlaylistActivity extends Activity {
             row.addView(rm);
         }
 
-        TextView handle = Ui.tv(this, "≡", 20, Ui.TEXT2, true);
+        TextView handle = new TextView(this);
         handle.setGravity(Gravity.CENTER);
+        android.graphics.drawable.Drawable hd = getDrawable(NomiRes.id("drag"));
+        if (hd != null) {
+            hd = hd.mutate();
+            hd.setTint(Ui.TEXT2);
+            hd.setBounds(0, 0, dp(20), dp(20));
+            handle.setCompoundDrawables(hd, null, null, null);
+        }
         handle.setContentDescription("按住拖动排序 " + nm);
         handle.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(40)));
         attachDrag(handle, row, names);

@@ -46,20 +46,23 @@ public final class LocalTts {
 
     private static final String TAG = "NomiLocalTts";
     public static final String ASSET_DIR = "tts";
-    /** Logical built-in voices 0..7 (4 female + 4 male). */
-    public static final int SPEAKER_COUNT = 8;
+    /** Logical built-in voices: 4 Chinese female + 4 Chinese male + 2 English female + 1 English male. */
+    public static final int SPEAKER_COUNT = 11;
     public static final String[] VOICE_LABELS = {
-            "知夏 · 女声（默认，自然）",
-            "温言 · 女声（低沉温婉）",
-            "书瑶 · 女声（柔和）",
-            "清歌 · 女声（清亮）",
-            "云深 · 男声（浑厚）",
-            "景行 · 男声（沉稳）",
-            "清风 · 男声（清朗）",
-            "墨言 · 男声（儒雅）"
+            "知夏 · 中文女声（默认，自然）",
+            "温言 · 中文女声（低沉温婉）",
+            "书瑶 · 中文女声（柔和）",
+            "清歌 · 中文女声（清亮）",
+            "云深 · 中文男声（浑厚）",
+            "景行 · 中文男声（沉稳）",
+            "清风 · 中文男声（清朗）",
+            "墨言 · 中文男声（儒雅）",
+            "Elena · 英文女声（标准美式）",
+            "Mia · 英文女声（清亮）",
+            "Owen · 英文男声（沉稳）"
     };
-    /** logical voice id -> Kokoro speaker id in kokoro-int8-multi-lang-v1_1 (zf_* / zm_* voices). */
-    private static final int[] VOICE_TO_SID = {3, 10, 30, 40, 58, 59, 65, 102};
+    /** logical voice id -> Kokoro speaker id in kokoro-int8-multi-lang-v1_1. */
+    private static final int[] VOICE_TO_SID = {3, 10, 30, 40, 55, 58, 65, 80, 100, 101, 102};
 
     private static final int CACHE_MAX_ENTRIES = 24;
     /** Soft budget on cached source text length (roughly 30–60 MB of float PCM at most). */
@@ -397,6 +400,7 @@ public final class LocalTts {
         if (sr <= 0) {
             sr = 24000;
         }
+        samples = trimAndSmoothPcm(samples, sr);
         Pcm pcm = new Pcm(samples, sr);
         synchronized (cacheLock) {
             if (!cache.containsKey(key)) {
@@ -414,6 +418,46 @@ public final class LocalTts {
             }
         }
         return pcm;
+    }
+
+    /**
+     * 段落过渡流畅度算法优化：
+     * 1）修剪 Kokoro 模型首尾多余死静音（仅保留 25ms 自然吸气前导 + 42ms 自然气口尾韵），消除段间 500ms+ 卡顿感；
+     * 2）首尾施加 6ms 半余弦平滑淡入/淡出，避免句间与切换角色声线时产生爆音/咔哒声。
+     */
+    private static float[] trimAndSmoothPcm(float[] in, int sr) {
+        if (in == null || in.length < sr / 10) {
+            return in;
+        }
+        final float thresh = 0.006f;
+        int first = 0;
+        while (first < in.length && Math.abs(in[first]) < thresh) {
+            first++;
+        }
+        if (first >= in.length) {
+            return in;
+        }
+        int last = in.length - 1;
+        while (last > first && Math.abs(in[last]) < thresh) {
+            last--;
+        }
+        int leadKeep = Math.max(0, Math.round(sr * 0.025f));
+        int tailKeep = Math.max(0, Math.round(sr * 0.042f));
+        int start = Math.max(0, first - leadKeep);
+        int end = Math.min(in.length, last + 1 + tailKeep);
+        int len = end - start;
+        if (len <= 0 || len >= in.length) {
+            return in;
+        }
+        float[] out = new float[len];
+        System.arraycopy(in, start, out, 0, len);
+        int fade = Math.min(len / 4, Math.max(1, Math.round(sr * 0.006f)));
+        for (int i = 0; i < fade; i++) {
+            float w = 0.5f * (1f - (float) Math.cos(Math.PI * i / fade));
+            out[i] *= w;
+            out[len - 1 - i] *= w;
+        }
+        return out;
     }
 
     private void initEngine() throws Exception {
@@ -488,7 +532,7 @@ public final class LocalTts {
         }
         final int SOFT = 12;
         final int HARD = 26;
-        final String enders = "。！？!?；;…\n";
+        final String enders = "。！？!?.;；…\n";
         final String softs = "，,、：: ";
         final String closers = "”’」』）)】》\"'";
         int start = 0;
@@ -506,6 +550,17 @@ public final class LocalTts {
             }
             if (cut) {
                 int end = i + 1;
+                // English / mixed text: never cut in the middle of a Latin word or number.
+                if (cur >= HARD && end < n && isWordChar(s.charAt(end)) && isWordChar(ch)) {
+                    int back = i;
+                    for (int k = i; k > start && k > i - 12; k--) {
+                        if (s.charAt(k) == ' ') {
+                            back = k;
+                            break;
+                        }
+                    }
+                    end = back > start ? back + 1 : end;
+                }
                 while (end < n && closers.indexOf(s.charAt(end)) >= 0) {
                     end++;
                 }
@@ -668,6 +723,7 @@ public final class LocalTts {
             final int block = 2048;
             short[] pcm = new short[block];
             long totalFrames = 0L;
+            AudioDynamics agc = Prefs.balanceVolume(app) ? new AudioDynamics() : null;
             for (int ci = 0; ci < chunks.size(); ci++) {
                 if (myGen != gen || released) {
                     return;
@@ -684,6 +740,12 @@ public final class LocalTts {
                         Log.w(TAG, "software pitch shift failed, playing original pitch: " + msgOf(e));
                         samples = cur.samples;
                     }
+                }
+                // v1.2 稳定音量：对每段语音做响度归一化 + 平滑压缩限幅（类似 YouTube 稳定音量），
+                // 避免不同段落 / 声线之间忽大忽小，也不让峰值削波。
+                if (agc != null) {
+                    samples = java.util.Arrays.copyOf(samples, samples.length);
+                    samples = agc.process(samples, sr);
                 }
                 final int total = samples.length;
                 totalFrames += total;
@@ -959,6 +1021,10 @@ public final class LocalTts {
         }
         String m = e.getMessage();
         return m == null ? "" : m.trim();
+    }
+
+    private static boolean isWordChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'';
     }
 
     private static float clamp(float v, float lo, float hi) {

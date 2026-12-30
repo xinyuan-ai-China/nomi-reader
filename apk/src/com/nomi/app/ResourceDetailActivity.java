@@ -19,6 +19,8 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -53,7 +55,8 @@ public final class ResourceDetailActivity extends Activity {
     private TextView commentCount;
     private EditText input;
     private TextView replyHint;
-    private TextView favBtn;
+    private FrameLayout favBtn;
+    private ImageView favIcon;
     private TextView listenBtn;
     private TextView previewBtn;
 
@@ -161,22 +164,36 @@ public final class ResourceDetailActivity extends Activity {
         // ---- 1. 顶部栏：返回 36 + 标题 + 收藏 36
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
-        TextView title = Ui.tv(this, "资源详情", 15, Ui.TEXT, true);
-        title.setPadding(dp(10), 0, 0, 0);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        TextView title = Ui.tv(this, "资源详情", 15.5f, Ui.TEXT, true);
+        title.setPadding(dp(10), 0, dp(10), 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        favBtn = Ui.iconCircle(this, "☆");
-        favBtn.setTextSize(17);
+        favBtn = new FrameLayout(this);
+        favBtn.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        favBtn.setElevation(dp(2));
         favBtn.setContentDescription("收藏");
+        favBtn.setClickable(true);
+        favBtn.setFocusable(true);
+        favIcon = Ui.icon(this, "star", Ui.TEXT2, 17);
+        FrameLayout.LayoutParams fvic = new FrameLayout.LayoutParams(dp(17), dp(17));
+        fvic.gravity = Gravity.CENTER;
+        favBtn.addView(favIcon, fvic);
+        top.addView(favBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
         favBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -192,7 +209,6 @@ public final class ResourceDetailActivity extends Activity {
                 Ui.toast(ResourceDetailActivity.this, now ? "已收藏，可在「我的 → 我的收藏」查看" : "已取消收藏");
             }
         });
-        top.addView(favBtn);
         root.addView(top, Ui.lpMatchWrap());
 
         // ---- scroll body
@@ -205,15 +221,19 @@ public final class ResourceDetailActivity extends Activity {
         sv.addView(content, FrameLayoutParams());
         root.addView(sv);
 
-        // ---- 2. 头部区
+        // ---- 2. v5 氛围渐变头卡（dt-hero）：76×102 书脊封面 + 衬线书名 + 作者/来源 + 授权徽章 + 评分
+        LinearLayout hero = Ui.col(this);
+        hero.setBackground(Ui.tintCard(this, 18));
+        hero.setElevation(dp(2));
+        hero.setPadding(dp(14), dp(14), dp(14), dp(14));
         LinearLayout head = Ui.row(this);
         head.setGravity(Gravity.TOP);
-        head.addView(RemoteCover.cover(this, r.title, r.author, 86, 115, 12, "音频".equals(r.type), Community.coverCandidates(r)));
+        head.addView(RemoteCover.cover(this, r.title, r.author, 76, 102, 12, "音频".equals(r.type), Community.coverCandidates(r)));
         LinearLayout hcol = Ui.col(this);
         LinearLayout.LayoutParams hclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         hclp.leftMargin = dp(14);
         hcol.setLayoutParams(hclp);
-        TextView t = Ui.tv(this, r.title.length() == 0 ? "未命名资源" : r.title, 17, Ui.TEXT, true);
+        TextView t = Ui.serif(this, r.title.length() == 0 ? "未命名资源" : r.title, 18, Ui.TEXT, true);
         t.setMaxLines(2);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setLineSpacing(dp(1), 1.25f);
@@ -226,23 +246,47 @@ public final class ResourceDetailActivity extends Activity {
         mt.setMaxLines(2);
         mt.setEllipsize(TextUtils.TruncateAt.END);
         hcol.addView(mt);
-        ratingSummary = Ui.tv(this, "", 11.5f, Ui.TEXT2, false);
+        // 授权 / 支持翻译听徽章
+        boolean openLicHero = Community.isOpenLicense(r);
+        LinearLayout tagsRow = Ui.row(this);
+        tagsRow.setPadding(0, dp(7), 0, 0);
+        LinearLayout licBadge = Ui.row(this);
+        licBadge.setGravity(Gravity.CENTER_VERTICAL);
+        licBadge.setBackground(Ui.bg(openLicHero ? Ui.OK_SOFT : Ui.WARN_SOFT, 999, this));
+        licBadge.setPadding(dp(8), dp(3), dp(9), dp(3));
+        licBadge.addView(Ui.icon(this, "shield", openLicHero ? Ui.OK : Ui.WARN, 10));
+        TextView licT = Ui.tv(this, openLicHero ? "开放授权" : "授权待核实", 10, openLicHero ? Ui.OK : Ui.WARN, true);
+        licT.setPadding(dp(4), 0, 0, 0);
+        licBadge.addView(licT);
+        tagsRow.addView(licBadge);
+        if ("公版书".equals(r.type)) {
+            LinearLayout trBadge = Ui.row(this);
+            trBadge.setGravity(Gravity.CENTER_VERTICAL);
+            trBadge.setBackground(Ui.bg(Ui.GOLD_SOFT, 999, this));
+            trBadge.setPadding(dp(8), dp(3), dp(9), dp(3));
+            trBadge.addView(Ui.icon(this, "translate", Ui.GOLD, 10));
+            TextView trT = Ui.tv(this, "支持翻译听", 10, Ui.GOLD, true);
+            trT.setPadding(dp(4), 0, 0, 0);
+            trBadge.addView(trT);
+            LinearLayout.LayoutParams trlp = Ui.lpWrap();
+            trlp.leftMargin = dp(5);
+            tagsRow.addView(trBadge, trlp);
+        }
+        hcol.addView(tagsRow);
+        ratingSummary = Ui.tv(this, "", 11, Ui.TEXT2, false);
         ratingSummary.setPadding(0, dp(7), 0, 0);
         hcol.addView(ratingSummary);
-        // 互动评分星行
+        // 互动评分星行（star 双色图标，可点 1–5 星）
         LinearLayout stars = Ui.row(this);
         stars.setPadding(0, dp(4), 0, 0);
         final int mine = Community.myRating(this, r.id);
         for (int i = 1; i <= 5; i++) {
             final int star = i;
-            TextView st = new TextView(this);
-            st.setText("★");
-            st.setTextSize(16);
-            st.setTextColor(mine >= i ? Ui.GOLD : Ui.TEXT3);
-            st.setPadding(0, dp(2), dp(6), dp(2));
+            ImageView st = Ui.icon(this, "star", mine >= i ? Ui.GOLD : Ui.TEXT3, 18);
+            st.setContentDescription("评 " + i + " 星");
             st.setClickable(true);
             st.setFocusable(true);
-            st.setContentDescription("评 " + i + " 星");
+            st.setPadding(dp(1), dp(2), dp(5), dp(2));
             st.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -254,7 +298,10 @@ public final class ResourceDetailActivity extends Activity {
         }
         hcol.addView(stars);
         head.addView(hcol);
-        content.addView(head, Ui.lpMatchWrap());
+        hero.addView(head, Ui.lpMatchWrap());
+        LinearLayout.LayoutParams herlp = Ui.lpMatchWrap();
+        herlp.bottomMargin = dp(4);
+        content.addView(hero, herlp);
 
         // ---- 3. 动作行：加入资产并朗读（brand 实心高 44）+ 试听（card 高 44）
         LinearLayout actions = Ui.row(this);
@@ -322,21 +369,21 @@ public final class ResourceDetailActivity extends Activity {
 
         // ---- 4.5 v1.1.0: AI 推荐理由 + 授权状态提示
         if (r.aiNote != null && r.aiNote.trim().length() > 0) {
-            String aiTxt = (r.aiRecommended ? "✦ AI 推荐：" : "✦ ") + r.aiNote.trim();
+            String aiTxt = (r.aiRecommended ? "AI 推荐：" : "") + r.aiNote.trim();
             TextView aiTv = Ui.tv(this, aiTxt, 11.5f, r.aiRecommended ? Ui.BRAND : Ui.TEXT3, r.aiRecommended);
             aiTv.setLineSpacing(dp(2), 1.4f);
             aiTv.setPadding(0, dp(8), 0, 0);
             content.addView(aiTv, Ui.lpMatchWrap());
         }
         boolean openLic = Community.isOpenLicense(r);
-        TextView licTv = Ui.tv(this, openLic
-                        ? "✓ 授权标注：" + (r.license.length() == 0 ? "开放授权" : r.license) + "。仍请核对署名、非商业等许可条件。"
-                        : "⚠ 授权待核实：该资源未标注明确开放授权（" + (r.license.length() == 0 ? "未标注" : r.license)
-                        + "），可能受著作权保护。请仅在你有权使用或属于法律允许的合理使用范围时加入；责任由你自行承担。",
-                11, openLic ? Ui.TEXT3 : Ui.WARN, false);
-        licTv.setLineSpacing(dp(2), 1.45f);
-        licTv.setPadding(0, dp(8), 0, 0);
-        content.addView(licTv, Ui.lpMatchWrap());
+        if (!openLic) {
+            TextView licTv = Ui.tv(this, "授权待核实：该资源未标注明确开放授权（" + (r.license.length() == 0 ? "未标注" : r.license)
+                            + "），可能受著作权保护，请确认你有权使用后再加入。",
+                    11, Ui.WARN, false);
+            licTv.setLineSpacing(dp(2), 1.45f);
+            licTv.setPadding(0, dp(8), 0, 0);
+            content.addView(licTv, Ui.lpMatchWrap());
+        }
 
         // ---- 5. 评论头部
         LinearLayout chead = Ui.row(this);
@@ -412,17 +459,16 @@ public final class ResourceDetailActivity extends Activity {
         });
         bar.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        TextView send = new TextView(this);
-        send.setText("➤");
-        send.setTextSize(15);
-        send.setTypeface(Ui.SANS_BOLD);
-        send.setTextColor(Ui.BRAND_INK);
-        send.setGravity(Gravity.CENTER);
-        send.setBackground(Ui.bg(Ui.BRAND, 999, this));
-        send.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        FrameLayout send = new FrameLayout(this);
+        send.setBackground(Ui.brandGrad(this, 999));
+        send.setElevation(dp(2));
+        send.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
         send.setContentDescription("发表评论");
         send.setClickable(true);
         send.setFocusable(true);
+        FrameLayout.LayoutParams sendIc = new FrameLayout.LayoutParams(dp(15), dp(15));
+        sendIc.gravity = Gravity.CENTER;
+        send.addView(Ui.icon(this, "send", Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF, 15), sendIc);
         send.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -449,9 +495,10 @@ public final class ResourceDetailActivity extends Activity {
             return;
         }
         boolean on = isFav();
-        favBtn.setText(on ? "★" : "☆");
-        favBtn.setTextColor(on ? Ui.GOLD : Ui.TEXT2);
-        favBtn.setBackground(Ui.bg(on ? Ui.bgSoft(Ui.GOLD) : Ui.FILL, 999, this));
+        if (favIcon != null) {
+            Ui.tintIcon(favIcon, on ? Ui.GOLD : Ui.TEXT2);
+        }
+        favBtn.setBackground(Ui.bgStroke(on ? Ui.GOLD_SOFT : Ui.CARD, 999, on ? Ui.alpha(Ui.GOLD, 0.4f) : Ui.LINE, 0.7f, this));
         favBtn.setContentDescription(on ? "取消收藏" : "收藏");
     }
 
@@ -462,7 +509,7 @@ public final class ResourceDetailActivity extends Activity {
             avg = r.rating;
         }
         int count = Math.max(r.ratingsCount, cs.size());
-        String txt = avg > 0 ? String.format(Locale.US, "★ %.1f", avg) : "★ 暂无评分";
+        String txt = avg > 0 ? String.format(Locale.US, "%.1f 分", avg) : "暂无评分";
         ratingSummary.setText(txt + " · " + count + " 人评价");
         paintFav();
     }
@@ -531,12 +578,16 @@ public final class ResourceDetailActivity extends Activity {
             name = name + "（我）";
         }
         tcol.addView(Ui.tv(this, name, 12.5f, Ui.TEXT, true));
-        StringBuilder sb = new StringBuilder();
+        LinearLayout sr = Ui.row(this);
+        sr.setPadding(0, dp(2), 0, 0);
         for (int i = 0; i < 5; i++) {
-            sb.append(i < cm.rating ? "★" : "☆");
+            ImageView star = Ui.icon(this, "star", i < cm.rating ? Ui.GOLD : Ui.TEXT3, 10);
+            LinearLayout.LayoutParams slp = Ui.lpWrap();
+            if (i > 0) {
+                slp.leftMargin = dp(1.5f);
+            }
+            sr.addView(star, slp);
         }
-        TextView sr = Ui.tv(this, sb.toString(), 10, Ui.GOLD, false);
-        sr.setPadding(0, dp(1), 0, 0);
         tcol.addView(sr);
         top.addView(tcol);
         top.addView(Ui.tv(this, fmtTime(cm.time), 10, Ui.TEXT3, false));
@@ -554,8 +605,13 @@ public final class ResourceDetailActivity extends Activity {
             }
         }
         LinearLayout foot = Ui.row(this);
-        final TextView likeBtn = Ui.tv(this, (cm.liked ? "♥ " : "♡ ") + cm.likes, 10.5f, cm.liked ? Ui.BRAND : Ui.TEXT3, false);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout likeBtn = Ui.row(this);
+        likeBtn.setGravity(Gravity.CENTER_VERTICAL);
         likeBtn.setPadding(0, dp(4), dp(16), dp(4));
+        likeBtn.addView(Ui.icon(this, "heart", cm.liked ? Ui.BRAND : Ui.TEXT3, 12));
+        TextView likeT = Ui.tv(this, " " + cm.likes, 10.5f, cm.liked ? Ui.BRAND : Ui.TEXT3, false);
+        likeBtn.addView(likeT);
         likeBtn.setClickable(true);
         likeBtn.setFocusable(true);
         likeBtn.setContentDescription("点赞评论");
@@ -567,8 +623,12 @@ public final class ResourceDetailActivity extends Activity {
             }
         });
         foot.addView(likeBtn);
-        TextView replyBtn = Ui.tv(this, "↩ 回复" + (replies > 0 ? " " + replies : ""), 10.5f, Ui.TEXT3, false);
+        LinearLayout replyBtn = Ui.row(this);
+        replyBtn.setGravity(Gravity.CENTER_VERTICAL);
         replyBtn.setPadding(0, dp(4), dp(12), dp(4));
+        replyBtn.addView(Ui.icon(this, "comment", Ui.TEXT3, 12));
+        TextView replyT = Ui.tv(this, " 回复" + (replies > 0 ? " " + replies : ""), 10.5f, Ui.TEXT3, false);
+        replyBtn.addView(replyT);
         replyBtn.setClickable(true);
         replyBtn.setFocusable(true);
         replyBtn.setOnClickListener(new View.OnClickListener() {

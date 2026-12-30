@@ -16,9 +16,11 @@ public final class ScriptBuilder {
     public static final String MODE_ROLE = "role";
     public static final String MODE_THREE = "three";
     public static final String MODE_BEDTIME = "bedtime";
+    /** 旧版内部值（兼容历史缓存）；「翻译听」现为原文 AI 朗读时的独立小开关（Prefs.translateListen），不再作为朗读模式卡片。 */
+    public static final String MODE_TRANSLATE = "translate";
 
     public static final String[] MODES = {MODE_READ, MODE_ROLE, MODE_THREE, MODE_BEDTIME};
-    public static final String[] MODE_LABELS = {"通读", "扮演读书", "三人解说", "哄睡故事"};
+    public static final String[] MODE_LABELS = {"通读", "扮演读书", "说书", "哄睡故事"};
 
     public static class Seg {
         public int speaker = Characters.NARRATOR;
@@ -63,7 +65,8 @@ public final class ScriptBuilder {
         public String mode = MODE_READ;
         public String title = "";
         public String note = "";
-        public List<Seg> segs = new ArrayList<>();
+        /** CopyOnWriteArrayList: v1.2 实时改编会在后台线程继续追加后续段落。 */
+        public List<Seg> segs = new java.util.concurrent.CopyOnWriteArrayList<>();
     }
 
     private ScriptBuilder() {
@@ -80,15 +83,33 @@ public final class ScriptBuilder {
 
     public static String modeHint(String mode) {
         if (MODE_ROLE.equals(mode)) {
-            return "旁白 + 每个角色独立声线，按情绪读对白";
+            return "AI 高精度区分旁白与人物，按性格/成长/阶段推断声线；系统 TTS 不可用";
         }
         if (MODE_THREE.equals(mode)) {
-            return "三位讲述者站在第三者（旁观者）的角度重新讲述这一章，不照读原文";
+            return "AI 实时改编为说书文，节奏鲜明、抑扬顿挫，适配说书声线";
         }
         if (MODE_BEDTIME.equals(mode)) {
-            return "柔声慢读，弱化刺激情节，适合睡前";
+            return "AI 基于原文温柔改编，融入磨耳朵与睡前心理引导";
         }
-        return "单一朗读声线，自然通读全文";
+        if (MODE_TRANSLATE.equals(mode)) {
+            return "原文朗读时的小开关：按预读窗口把外文实时翻译为自然中文，并自动匹配中文声线";
+        }
+        return "单一选定声线有节奏、有感情地连贯朗读，支持所有引擎";
+    }
+
+    /** 说书模式（原「三人解说」）兼容旧缓存/角色 id 的映射。 */
+    public static String normalizeMode(String mode) {
+        if (mode == null || mode.length() == 0) {
+            return MODE_READ;
+        }
+        if ("shuoke".equals(mode) || "story".equals(mode)) {
+            return MODE_THREE;
+        }
+        if ("translation".equals(mode) || "translate_listen".equals(mode) || MODE_TRANSLATE.equals(mode)) {
+            // 旧版把翻译听当作独立模式保存过：迁移回「通读」，翻译由开关 Prefs.translateListen 控制
+            return MODE_READ;
+        }
+        return mode;
     }
 
     // ------------------------------------------------------------------ standard (read / role)
@@ -989,9 +1010,9 @@ public final class ScriptBuilder {
         cs.note = "未配置 AI 时使用离线第三人称重述；配置大模型后可获得更完整自然的三人视角重述故事";
         List<Seg> out = new ArrayList<>();
         if (cs.title.length() > 0) {
-            out.add(new Seg(Characters.NARRATOR, 0, "这一章不照原文念，我们换一个旁观者的位置，把《" + cs.title + "》里发生的事重新讲一遍。", "warm", true));
+            out.add(new Seg(Characters.NARRATOR, 0, "话说《" + cs.title + "》这一段故事，且听我慢慢道来。", "neutral", true));
         } else {
-            out.add(new Seg(Characters.NARRATOR, 0, "这一章不照原文念，我们换一个旁观者的位置，把发生的事重新讲一遍。", "warm", true));
+            out.add(new Seg(Characters.NARRATOR, 0, "话说这一段故事，且听我慢慢道来。", "neutral", true));
         }
         String[] paras = chapter.text.split("\n+");
         List<String> group = new ArrayList<>();
@@ -1084,19 +1105,12 @@ public final class ScriptBuilder {
         } else {
             who = names.get(0) + "和" + names.get(1) + (names.size() > 2 ? "等人" : "");
         }
-        String analyst;
-        String companion;
-        if (groupNo % 2 == 1) {
-            analyst = "站在旁观者的位置看，" + who + "在这一幕里的处境和选择，正悄悄把故事往前推。";
-            companion = "听到这里，难免让人替" + who + "轻轻捏一把汗，也忍不住想知道接下来会发生什么。";
-        } else {
-            analyst = "再往深处看，" + who + "的一举一动，都藏着各自的顾虑与心意，这也是故事最耐人寻味的地方。";
-            companion = "故事讲到这儿，情绪一点点漫开来，先缓一口气，再听旁观者慢慢往下讲。";
-        }
-        out.add(new Seg(Characters.ANALYST, groupNo, analyst, "neutral", true));
-        out.add(new Seg(Characters.COMPANION, groupNo, companion, "warm", true));
+        String beat = groupNo % 2 == 1
+                ? "这正是：山重水复疑无路，且看" + who + "下一步如何应对。"
+                : "欲知后事如何，且听下回分解；先说" + who + "这一段，已是暗流涌动。";
+        out.add(new Seg(Characters.NARRATOR, groupNo, beat, "warm", true));
         if (added == 0) {
-            out.add(new Seg(Characters.NARRATOR, groupNo, "这一幕很安静，却仍有许多没说出口的话在空气里流动。", "neutral", true));
+            out.add(new Seg(Characters.NARRATOR, groupNo, "这一幕看似安静，实则暗藏机锋。", "neutral", true));
         }
     }
 

@@ -123,29 +123,42 @@ public final class PlaybackSettingsActivity extends Activity {
         // ---------------- 顶部栏：返回 36 + 标题 15/600 + 新建 36
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
-        TextView title = Ui.tv(this, "播放设置", 15, Ui.TEXT, true);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        TextView title = Ui.tv(this, "播放设置", 15.5f, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView add = Ui.iconCircle(this, "＋");
-        add.setTextSize(19);
+        FrameLayout add = new FrameLayout(this);
+        add.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        add.setElevation(dp(2));
         add.setContentDescription("音乐");
+        add.setClickable(true);
+        add.setFocusable(true);
+        FrameLayout.LayoutParams adpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        adpic.gravity = Gravity.CENTER;
+        add.addView(Ui.icon(this, "music", Ui.TEXT2, 18), adpic);
         add.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(PlaybackSettingsActivity.this, MusicActivity.class));
             }
         });
-        top.addView(add);
+        top.addView(add, new LinearLayout.LayoutParams(dp(36), dp(36)));
         root.addView(top, Ui.lpMatchWrap());
 
         ScrollView sv = new ScrollView(this);
@@ -182,7 +195,7 @@ public final class PlaybackSettingsActivity extends Activity {
         // ---------------- 分组「朗读」
         page.addView(Ui.sectionTitle(this, "朗读"));
         LinearLayout gRead = Ui.listGroup(this);
-        valMode = rowItem(gRead, "☰", "朗读模式", "通读 / 扮演读书 / 三人解说 / 哄睡故事", "", new View.OnClickListener() {
+        valMode = rowItem(gRead, "☰", "朗读模式", "通读 / 扮演读书 / 说书 / 哄睡故事 / 翻译听", "", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 PlaybackSheets.showModes(PlaybackSettingsActivity.this, changed);
@@ -209,22 +222,27 @@ public final class PlaybackSettingsActivity extends Activity {
                 startActivity(new Intent(PlaybackSettingsActivity.this, AdvancedDeveloperActivity.class));
             }
         });
+        // 「翻译听」小开关：不是独立朗读模式，而是对原文 AI 朗读时生效的开关
         Ui.listDivider(this, gRead, 56);
-        rowItem(gRead, "✦", "AI 改写本段", "PRO · 让 AI 把当前段落改写成更适合入睡的版本", "PRO", new View.OnClickListener() {
+        gRead.addView(Ui.toggleRow(this, "翻译听（外文 → 中文）", "原文 AI 朗读时的小开关：开启后按预读窗口把外文实时翻译为中文，并自动匹配中文声线（需已配置 AI 模型）", Prefs.translateListen(this), new Ui.OnToggle() {
             @Override
-            public void onClick(View v) {
-                PlaybackSheets.showAiRewrite(PlaybackSettingsActivity.this);
-            }
-        });
-        Ui.listDivider(this, gRead, 56);
-        rowItem(gRead, "✦", "AI 哄睡文稿", "生成本章的哄睡故事文稿，可复制或一键用哄睡故事朗读", "本章", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
+            public void onChange(boolean checked) {
+                if (checked && !NarrationGenerator.aiAvailable(PlaybackSettingsActivity.this)) {
+                    Prefs.setTranslateListen(PlaybackSettingsActivity.this, false);
+                    Ui.toast(PlaybackSettingsActivity.this, "翻译听需要先配置 AI：请到「设置 → 高级与开发者 → AI 模型」配置可用模型");
+                    recreate();
+                    return;
+                }
+                Prefs.setTranslateListen(PlaybackSettingsActivity.this, checked);
+                Ui.toast(PlaybackSettingsActivity.this, checked ? "已开启翻译听：外文原文将实时翻译为中文朗读" : "已关闭翻译听：按原文语言朗读");
                 String bid = PlaybackSheets.currentBookId(PlaybackSettingsActivity.this);
-                int ch = PlaybackSheets.currentChapter(PlaybackSettingsActivity.this, bid);
-                PlaybackSheets.showBedtimeScript(PlaybackSettingsActivity.this, bid, ch, changed);
+                if (bid.length() > 0 && PlaybackSheets.sameAsLoaded(PlaybackSettingsActivity.this, bid)) {
+                    PlaybackService.play(PlaybackSettingsActivity.this, bid, PlaybackService.stateChapter, PlaybackService.stateMode, PlaybackService.stateSeg);
+                }
+                refreshInfo();
             }
-        });
+        }), Ui.lpMatchWrap());
+        // v1.3 精简：移除「AI 改写本段」与「AI 哄睡文稿」两个重复入口（能力已归属「哄睡故事」朗读模式）。
         page.addView(gRead, Ui.lpMatchWrap());
 
         // ---------------- 分组「本篇」
@@ -289,7 +307,7 @@ public final class PlaybackSettingsActivity extends Activity {
             }
         });
         Ui.listDivider(this, gSleep, 56);
-        gSleep.addView(Ui.toggleRow(this, "入睡自动渐弱", "定时到点前 8 秒把朗读、音乐与白噪声音量淡出至静音", Prefs.sleepFade(this), new Ui.OnToggle() {
+        gSleep.addView(Ui.toggleRow(this, "入睡渐弱", "定时到点前 8 秒把朗读、音乐与白噪声音量淡出至静音", Prefs.sleepFade(this), new Ui.OnToggle() {
             @Override
             public void onChange(boolean checked) {
                 Prefs.setSleepFade(PlaybackSettingsActivity.this, checked);
@@ -302,24 +320,17 @@ public final class PlaybackSettingsActivity extends Activity {
                 Prefs.setTimerExit(PlaybackSettingsActivity.this, checked);
             }
         }), Ui.lpMatchWrap());
-        page.addView(gSleep, Ui.lpMatchWrap());
-
-        // ---------------- 分组「后台保活」
-        page.addView(Ui.sectionTitle(this, "后台保活"));
-        LinearLayout gKeep = Ui.listGroup(this);
-        valKeep = rowItem(gKeep, "⛨", "忽略电池优化", "允许本应用在息屏与深度休眠时继续朗读 / 播放音乐（系统设置 → 电池优化）", "", new View.OnClickListener() {
+        // v5：后台保活不再单列分组，合并进「睡前」组，保持本页严格 3 组
+        Ui.listDivider(this, gSleep, 56);
+        valKeep = rowItem(gSleep, "shield", "忽略电池优化", "息屏与深休眠时继续朗读 / 播放音乐", "", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 requestBackgroundExemption();
             }
         });
-        page.addView(gKeep, Ui.lpMatchWrap());
-        TextView keepNote = Ui.tv(this, "息屏后播放中断通常由系统省电策略清理后台造成。开启「忽略电池优化」并在最近任务中锁定本应用可显著减少卡顿；不同品牌手机还可在系统管家中允许自启动与后台运行。", 11, Ui.TEXT3, false);
-        keepNote.setLineSpacing(dp(2), 1.4f);
-        keepNote.setPadding(dp(2), dp(10), dp(2), 0);
-        page.addView(keepNote, Ui.lpMatchWrap());
+        page.addView(gSleep, Ui.lpMatchWrap());
 
-        TextView note = Ui.tv(this, "以上设置只作用于当前播放，不会改写全局默认；全部播放相关选项都集中在这里。", 11, Ui.TEXT3, false);
+        TextView note = Ui.tv(this, "播放相关设置已收进播放页；以上选项仅作用于当前播放。", 11, Ui.TEXT3, false);
         note.setLineSpacing(dp(2), 1.4f);
         note.setPadding(dp(2), dp(14), dp(2), 0);
         page.addView(note, Ui.lpMatchWrap());
@@ -370,13 +381,35 @@ public final class PlaybackSettingsActivity extends Activity {
         row.setFocusable(true);
         row.setContentDescription(title);
         row.setOnClickListener(click);
-        TextView ic = new TextView(this);
-        ic.setText(glyph);
-        ic.setTextSize(15);
-        ic.setTextColor(Ui.BRAND);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        // 旧字符 glyph 作为内部映射键，实际绘制统一使用 ic_nomi_* 双色图标
+        String iconName;
+        if ("☰".equals(glyph)) {
+            iconName = "chapters";
+        } else if ("◉".equals(glyph)) {
+            iconName = "roles";
+        } else if ("≋".equals(glyph)) {
+            iconName = "voice";
+        } else if ("⌁".equals(glyph)) {
+            iconName = "cpu";
+        } else if ("▤".equals(glyph)) {
+            iconName = "reader";
+        } else if ("⇩".equals(glyph)) {
+            iconName = "download";
+        } else if ("❖".equals(glyph)) {
+            iconName = "sparkle";
+        } else if ("◷".equals(glyph)) {
+            iconName = "timer";
+        } else if ("◔".equals(glyph)) {
+            iconName = "shield";
+        } else {
+            iconName = "more";
+        }
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(15), dp(15));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, iconName, Ui.BRAND, 15), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(30), dp(30)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(12);
@@ -391,9 +424,9 @@ public final class PlaybackSettingsActivity extends Activity {
         TextView vt = Ui.tnum(this, initialValue == null ? "" : initialValue, 12.5f, Ui.TEXT3, false);
         vt.setPadding(dp(8), 0, 0, 0);
         row.addView(vt);
-        TextView ch = Ui.tv(this, "›", 18, Ui.TEXT3, false);
-        ch.setPadding(dp(6), 0, 0, 0);
-        row.addView(ch);
+        LinearLayout.LayoutParams chlp = Ui.lpWrap();
+        chlp.leftMargin = dp(6);
+        row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15), chlp);
         group.addView(row, Ui.lpMatchWrap());
         return vt;
     }

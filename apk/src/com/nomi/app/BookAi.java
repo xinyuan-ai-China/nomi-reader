@@ -203,6 +203,7 @@ public final class BookAi {
         if (c == null || b == null) {
             throw new Exception("书籍不存在");
         }
+        LlmClient.bind(c);
         Context app = c.getApplicationContext();
         BookParser.BookContent src = loadSource(app, b);
         String hash = sourceHash(src);
@@ -537,6 +538,7 @@ public final class BookAi {
 
     /** Re-run only character recognition (uses the cleaned manuscript when present, else the source). */
     public static CleanResult recognizeOnly(Context c, Library.Book b, LlmClient.LlmConfig cfg) throws Exception {
+        LlmClient.bind(c);
         Context app = c.getApplicationContext();
         BookParser.BookContent bc = Library.parseBook(app, b);
         String sample = sampleForCharacters(bc.chapters, 60000);

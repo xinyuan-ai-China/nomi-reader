@@ -19,7 +19,7 @@ import android.view.View;
  */
 public final class ScoreView extends View {
 
-    private static final int BARS_PER_ROW = 4;
+    private static final int BARS_PER_ROW = 2;
     private static final String[] FLAT_ORDER = {"b", "e", "a", "d", "g", "c", "f"};
     private static final int[] SHARP_STEPS = {8, 5, 9, 6, 3, 7, 4}; // F C G D A E B on treble staff (E4 bottom line = 0)
     private static final int[] FLAT_STEPS = {4, 7, 3, 6, 2, 5, 1};  // B E A D G C F
@@ -45,6 +45,7 @@ public final class ScoreView extends View {
     private final float totalHeight;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
+    private boolean printMode = false;
 
     public ScoreView(Context c, int[] midis, int[] startMs) {
         this(c, midis, startMs, null, 96, 4, 0, false, "C 调（1 = C）");
@@ -53,9 +54,31 @@ public final class ScoreView extends View {
     public ScoreView(Context c, int[] midis, int[] startMs, int[] durationsMs, int bpm, int beatsPerBar,
                      int tonicPc, boolean minor, String keyLabel) {
         super(c);
-        this.midis = midis == null ? new int[0] : midis;
-        this.startMs = startMs == null ? new int[0] : startMs;
-        this.durationsMs = durationsMs == null ? new int[0] : durationsMs;
+        // 清理 <110ms 的泛音毛刺并合并紧邻同音微碎音，避免乐谱密密麻麻无法辨认
+        int rawN = (midis == null || startMs == null) ? 0 : Math.min(midis.length, startMs.length);
+        int[] cm = new int[rawN];
+        int[] cs = new int[rawN];
+        int[] cd = new int[rawN];
+        int cn = 0;
+        for (int i = 0; i < rawN; i++) {
+            int m = midis[i];
+            int s = startMs[i];
+            int d = (durationsMs != null && i < durationsMs.length && durationsMs[i] > 0) ? durationsMs[i] : 250;
+            if (d < 110 && rawN > 24) {
+                continue;
+            }
+            if (cn > 0 && cm[cn - 1] == m && (s - (cs[cn - 1] + cd[cn - 1])) < 70) {
+                cd[cn - 1] = Math.max(cd[cn - 1], (s + d) - cs[cn - 1]);
+            } else {
+                cm[cn] = m;
+                cs[cn] = s;
+                cd[cn] = d;
+                cn++;
+            }
+        }
+        this.midis = java.util.Arrays.copyOf(cm, cn);
+        this.startMs = java.util.Arrays.copyOf(cs, cn);
+        this.durationsMs = java.util.Arrays.copyOf(cd, cn);
         this.bpm = bpm > 0 ? Math.max(40, Math.min(220, bpm)) : 96;
         this.beatsPerBar = (beatsPerBar == 3 || beatsPerBar == 2) ? beatsPerBar : 4;
         this.timeSigNum = this.beatsPerBar;
@@ -79,9 +102,147 @@ public final class ScoreView extends View {
                 }
             }
         }
-        rowCount = Math.max(1, Math.min(40, maxRow + 1));
+        rowCount = Math.max(1, Math.min(48, maxRow + 1));
         // Must match the layout constants used in onDraw.
-        totalHeight = dp(42) + rowCount * dp(46) + dp(18) + dp(24) + rowCount * dp(92) + dp(12);
+        totalHeight = dp(46) + rowCount * dp(54) + dp(22) + dp(26) + rowCount * dp(96) + dp(18);
+    }
+
+    public void setPrintMode(boolean print) {
+        this.printMode = print;
+    }
+
+    /** 导出白底黑字 A4 多页 PDF 乐谱，返回保存路径（保存于应用外部导出目录/Downloads）。 */
+    public java.io.File exportPdf(Context c, String rawTitle) throws Exception {
+        String safe = (rawTitle == null || rawTitle.trim().length() == 0 ? "诺眠识谱" : rawTitle.trim())
+                .replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (safe.length() > 36) {
+            safe = safe.substring(0, 36);
+        }
+        // 先以白底高清宽度（1080px）渲染完整乐谱位图，再按 A4 比例清晰分页写入 PdfDocument
+        int renderW = 1080;
+        boolean oldPrint = this.printMode;
+        this.printMode = true;
+        measure(MeasureSpec.makeMeasureSpec(renderW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((int) Math.ceil(totalHeight), MeasureSpec.EXACTLY));
+        int renderH = Math.max(400, getMeasuredHeight());
+        layout(0, 0, renderW, renderH);
+        android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(renderW, renderH, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas bmpCanvas = new Canvas(full);
+        bmpCanvas.drawColor(0xFFFFFFFF);
+        draw(bmpCanvas);
+        this.printMode = oldPrint;
+
+        // A4 尺寸（72dpi 标准点：595 x 842）
+        int pageW = 595;
+        int pageH = 842;
+        int marginX = 32;
+        int headerH = 56;
+        int footerH = 26;
+        int bodyW = pageW - marginX * 2;
+        int bodyH = pageH - headerH - footerH;
+        float scale = bodyW / (float) renderW;
+        int sliceSrcH = Math.max(200, (int) Math.floor(bodyH / scale));
+        int totalPages = Math.max(1, (int) Math.ceil(renderH / (float) sliceSrcH));
+
+        android.graphics.pdf.PdfDocument doc = new android.graphics.pdf.PdfDocument();
+        Paint hp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        for (int p = 0; p < totalPages; p++) {
+            android.graphics.pdf.PdfDocument.PageInfo info = new android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, p + 1).create();
+            android.graphics.pdf.PdfDocument.Page page = doc.startPage(info);
+            Canvas pc = page.getCanvas();
+            pc.drawColor(0xFFFFFFFF);
+            // 页眉
+            hp.setColor(0xFF14161F);
+            hp.setTypeface(Typeface.create("serif", Typeface.BOLD));
+            hp.setTextSize(15f);
+            hp.setTextAlign(Paint.Align.LEFT);
+            pc.drawText("《" + safe + "》 · 诺眠 AI 乐谱", marginX, 28f, hp);
+            hp.setColor(0xFF666B7A);
+            hp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            hp.setTextSize(9.5f);
+            pc.drawText(keyLabel + "  ·  " + timeSigNum + "/" + timeSigDen + "  ·  约 " + bpm + " BPM", marginX, 44f, hp);
+            hp.setColor(0xFFE0E3EC);
+            pc.drawLine(marginX, 50f, pageW - marginX, 50f, hp);
+
+            int srcTop = p * sliceSrcH;
+            int srcBot = Math.min(renderH, srcTop + sliceSrcH);
+            int dstH = Math.round((srcBot - srcTop) * scale);
+            android.graphics.Rect srcRect = new android.graphics.Rect(0, srcTop, renderW, srcBot);
+            android.graphics.Rect dstRect = new android.graphics.Rect(marginX, headerH, marginX + bodyW, headerH + dstH);
+            pc.drawBitmap(full, srcRect, dstRect, null);
+
+            // 页脚页码
+            hp.setColor(0xFF888D9C);
+            hp.setTextSize(9f);
+            hp.setTextAlign(Paint.Align.CENTER);
+            pc.drawText("第 " + (p + 1) + " / " + totalPages + " 页 · 诺眠 NOMI", pageW / 2f, pageH - 10f, hp);
+            doc.finishPage(page);
+        }
+        full.recycle();
+
+        java.io.File outDir = new java.io.File(c.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS), "scores");
+        if (!outDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            outDir.mkdirs();
+        }
+        java.io.File outFile = new java.io.File(outDir, "NOMI-乐谱-" + safe + ".pdf");
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile);
+        try {
+            doc.writeTo(fos);
+        } finally {
+            fos.close();
+            doc.close();
+        }
+        return outFile;
+    }
+
+    /** 导出白底黑字高清乐谱长图 PNG。 */
+    public java.io.File exportPng(Context c, String rawTitle) throws Exception {
+        String safe = (rawTitle == null || rawTitle.trim().length() == 0 ? "诺眠识谱" : rawTitle.trim())
+                .replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (safe.length() > 36) {
+            safe = safe.substring(0, 36);
+        }
+        int renderW = 1080;
+        boolean oldPrint = this.printMode;
+        this.printMode = true;
+        measure(MeasureSpec.makeMeasureSpec(renderW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((int) Math.ceil(totalHeight), MeasureSpec.EXACTLY));
+        int renderH = Math.max(400, getMeasuredHeight());
+        layout(0, 0, renderW, renderH);
+        int headH = 110;
+        android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(renderW, renderH + headH, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas bc = new Canvas(full);
+        bc.drawColor(0xFFFFFFFF);
+        Paint hp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        hp.setColor(0xFF14161F);
+        hp.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        hp.setTextSize(34f);
+        bc.drawText("《" + safe + "》 · 诺眠 AI 乐谱", 36f, 52f, hp);
+        hp.setColor(0xFF666B7A);
+        hp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        hp.setTextSize(22f);
+        bc.drawText(keyLabel + "  ·  " + timeSigNum + "/" + timeSigDen + "  ·  约 " + bpm + " BPM", 36f, 88f, hp);
+        bc.save();
+        bc.translate(0f, headH);
+        draw(bc);
+        bc.restore();
+        this.printMode = oldPrint;
+
+        java.io.File outDir = new java.io.File(c.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "scores");
+        if (!outDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            outDir.mkdirs();
+        }
+        java.io.File outFile = new java.io.File(outDir, "NOMI-乐谱-" + safe + ".png");
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile);
+        try {
+            full.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos);
+        } finally {
+            fos.close();
+            full.recycle();
+        }
+        return outFile;
     }
 
     private float dp(float v) {
@@ -138,12 +299,15 @@ public final class ScoreView extends View {
         if (w <= 0) {
             return;
         }
-        float pad = dp(2);
+        float pad = dp(4);
         float contentW = w - pad * 2f;
-        int textColor = Ui.TEXT;
-        int subColor = Ui.TEXT3;
-        int lineColor = Ui.LINE;
-        int brand = Ui.BRAND;
+        int textColor = printMode ? 0xFF14161F : Ui.TEXT;
+        int subColor = printMode ? 0xFF5A6070 : Ui.TEXT3;
+        int lineColor = printMode ? 0xFFC8CDD8 : Ui.LINE;
+        int brand = printMode ? 0xFF2E3A9E : Ui.BRAND;
+        if (printMode) {
+            canvas.drawColor(0xFFFFFFFF);
+        }
         double beatMs = 60000.0 / bpm;
         double rowBeats = (double) BARS_PER_ROW * beatsPerBar;
 
@@ -160,26 +324,36 @@ public final class ScoreView extends View {
         paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         paint.setTextSize(dp(9.5f));
         paint.setColor(subColor);
-        canvas.drawText("数字 = 音级 · 上/下圆点 = 高/低八度 · # = 升半音 · 下划线 = 八分/十六分 · 右侧圆点 = 附点 · 短横线 = 延长", pad, y, paint);
+        canvas.drawText("每行 2 小节 · 数字 = 音级 · 上/下圆点 = 高/低八度 · # = 升半音 · 下划线 = 八分/十六分 · 短横线 = 延长", pad, y, paint);
 
-        float jpTop = dp(42);
-        float jpRowH = dp(46);
-        float textLeft = pad + dp(8);
-        float innerW = contentW - dp(16);
+        float jpTop = dp(46);
+        float jpRowH = dp(54);
+        float textLeft = pad + dp(22);
+        float innerW = Math.max(dp(120), contentW - dp(30));
+        float minJpGap = dp(20);
         int jpRows = rowCount;
         for (int row = 0; row < jpRows; row++) {
             float rowTop = jpTop + row * jpRowH;
-            float digitBase = rowTop + dp(27);
+            float digitBase = rowTop + dp(30);
+            // 小节号
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTypeface(Typeface.create("monospace", Typeface.NORMAL));
+            paint.setTextSize(dp(9f));
+            paint.setColor(subColor);
+            paint.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(String.valueOf(row * BARS_PER_ROW + 1), textLeft - dp(6), digitBase - dp(2), paint);
             // barlines
             paint.setStrokeWidth(dp(1));
             paint.setColor(lineColor);
             paint.setStyle(Paint.Style.STROKE);
             for (int b = 0; b <= BARS_PER_ROW; b++) {
                 float bx = textLeft + (float) (b * beatsPerBar / rowBeats) * innerW;
-                canvas.drawLine(bx, rowTop + dp(6), bx, rowTop + dp(38), paint);
+                canvas.drawLine(bx, rowTop + dp(8), bx, rowTop + dp(42), paint);
             }
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
+            float lastCx = -1000f;
+            float maxCx = textLeft + innerW - dp(10);
             for (int i = 0; i < n && i < startMs.length; i++) {
                 double sb = (startMs[i] - startMs[0]) / beatMs;
                 int r = (int) Math.floor(Math.max(0.0, sb) / rowBeats);
@@ -190,7 +364,14 @@ public final class ScoreView extends View {
                 if (beatInRow > rowBeats - 0.25) {
                     beatInRow = rowBeats - 0.25;
                 }
-                float cx = textLeft + (float) (beatInRow / rowBeats) * innerW;
+                float cx = textLeft + dp(10) + (float) (beatInRow / rowBeats) * (innerW - dp(18));
+                if (cx < lastCx + minJpGap) {
+                    cx = lastCx + minJpGap;
+                }
+                if (cx > maxCx) {
+                    continue;
+                }
+                lastCx = cx;
                 String token = MusicAi.notationOfKey(midis[i], tonicPc, minor);
                 boolean sharp = token.startsWith("#");
                 int dots = 0;
@@ -262,14 +443,15 @@ public final class ScoreView extends View {
         paint.setColor(subColor);
         canvas.drawText("实心符头 = 四分及更短 · 空心 = 二分/全音符 · 符尾 = 八分/十六分 · 圆点 = 附点 · 调号与临时升降号", pad, stLegendY, paint);
 
-        float stTop = stTitleY + dp(24);
-        float stRowH = dp(92);
+        float stTop = stTitleY + dp(26);
+        float stRowH = dp(96);
         float gap = dp(7);
         float halfGap = gap / 2f;
         int stRows = rowCount;
-        float sigW = Math.abs(fifths) * dp(6.5f) + dp(8);
-        float left = pad + dp(8) + sigW;
-        float usable = Math.max(dp(60), w - pad - dp(4) - left);
+        float sigW = Math.abs(fifths) * dp(6.5f) + dp(12);
+        float left = pad + dp(12) + sigW;
+        float usable = Math.max(dp(60), w - pad - dp(6) - left);
+        float minStGap = dp(18);
 
         for (int row = 0; row < stRows; row++) {
             float rowTop = stTop + row * stRowH;
@@ -311,6 +493,8 @@ public final class ScoreView extends View {
                 float bx = left + (float) (b * (double) beatsPerBar / rowBeats) * usable;
                 canvas.drawLine(bx, staffTop, bx, staffBottom, paint);
             }
+            float lastStCx = -1000f;
+            float maxStCx = left + usable - dp(8);
             for (int i = 0; i < n && i < startMs.length; i++) {
                 double sb = (startMs[i] - startMs[0]) / beatMs;
                 int r = (int) Math.floor(Math.max(0.0, sb) / rowBeats);
@@ -321,7 +505,14 @@ public final class ScoreView extends View {
                 if (beatInRow > rowBeats - 0.25) {
                     beatInRow = rowBeats - 0.25;
                 }
-                float cx = left + (float) (beatInRow / rowBeats) * usable;
+                float cx = left + dp(10) + (float) (beatInRow / rowBeats) * (usable - dp(18));
+                if (cx < lastStCx + minStGap) {
+                    cx = lastStCx + minStGap;
+                }
+                if (cx > maxStCx) {
+                    continue;
+                }
+                lastStCx = cx;
                 int midi = midis[i];
                 int pc = ((midi % 12) + 12) % 12;
                 int oct = midi / 12 - 1;

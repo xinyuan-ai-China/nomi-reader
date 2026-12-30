@@ -12,6 +12,9 @@
 - 成功响应包含 `"ok": true`；错误统一为 `{"ok":false,"code":"...","error":"中文提示"}` + 对应 HTTP 状态码。
 - 请求体上限：普通接口 64 KiB，`PUT /sync` 2 MiB，超出返回 `413 payload_too_large`。
 - 错误码示例：`invalid_json`、`invalid_email`、`invalid_code`、`invalid_purpose`、`unauthorized`、`device_limit`、`account_disabled`、`rate_limited`、`not_found`、`method_not_allowed`。
+- **客户端网络与登录流程（v1.2.0 增量）**：客户端 `AccountStore.apiRequest` 固定携带 `Connection: close`，对传输异常（连接被重置 / TLS 握手失败 / 超时 / DNS 失败）最多自动重试 3 次（350ms / 900ms 退避，每次全新连接）：第 1 次走域名 `nomi-reader.duckdns.org`，若域名解析失败或 HTTPS 握手被重置，后续重试自动改用官方服务器静态 IP（`FALLBACK_HOST_IPS`，当前 `34.55.249.222`，可同时由公共 DoH 解析刷新）直连，并携带 `Host: nomi-reader.duckdns.org` 与按域名校验证书（服务端 Nginx 单站点默认证书即该域名证书）。底层异常分类为 `dns` / `timeout` / `tls` / `connect` / `reset` / `network` 给出可定位中文提示（已修正此前中文被写成 `?` 的编码问题）；服务端业务错误（4xx/5xx JSON 的 `code` / `error`）原样透出。验证码发送成功会弹出「验证码已发送」提醒；发送失败会弹出「验证码发送失败」弹窗并说明原因与已自动重试 / 直连。
+- **设备 ID 与 3 台设备上限（v1.2.0+）**：客户端设备 ID 优先由 `ANDROID_ID + 包名` 经 MD5 派生（`a` + 23 位十六进制），同一台手机同一签名下重新安装 / 清除应用数据后仍保持不变；已有安装继续沿用本机已保存的 ID。`POST /api/v1/auth/login-code` 同时通过 `X-Device-Id`（及别名 `X-Nomi-Device-Id`）请求头与请求体 `deviceId / deviceName / platform / deviceModel` 上报设备信息，避免代理或网关过滤自定义头导致服务端无法识别同一台设备。请求体带 `"replaceOldest": true` 时，服务端在 3 台设备额度已满时**自动下线最早活跃的旧设备**并允许本次登录（不再把用户永久锁在门外）；不带该字段的旧请求仍返回 `403 device_limit`。`GET /api/v1/account/devices` 返回设备 ID 供「我的 → 登录设备」展示与手动移除。**登录弹窗**初始只提交邮箱与 6 位验证码（不提交昵称）；`POST /api/v1/auth/login-code` 的响应 `created` 字段用于客户端分流：`created=false` 已有账户直接进入应用；`created=true` 新账户会再弹出「设置昵称」步骤（`POST /api/v1/account` 修改昵称，可跳过用邮箱前缀），完成首次注册资料。
+- **官网 / 帮助文档入口**：客户端「设置 → 关于诺眠 → 前往官网 / 帮助文档」统一跳转 `https://nomi-reader.duckdns.org/#faq`（官网承载完整帮助文档与 FAQ）。
 
 ## 用户对象
 

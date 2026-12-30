@@ -468,7 +468,7 @@ public final class PlaybackConsole {
         // ---- shared chrome
         private View statusDot;
         private TextView statusTv;
-        private TextView moreTop;
+        private View moreTop;
         private SwipePager pager;
         private TextView pageTabBook;
         private TextView pageTabMusic;
@@ -511,7 +511,7 @@ public final class PlaybackConsole {
         // ---- music page
         private FrameLayout musicCoverBox;
         private ImageView musicCoverIv;
-        private TextView musicCoverGlyph;
+        private ImageView musicCoverGlyph;
         private TextView musicCoverLabel;
         private TextView musicTitleTv;
         private TextView musicSubTv;
@@ -541,6 +541,16 @@ public final class PlaybackConsole {
         private boolean musicDragging = false;
         private boolean musicFilling = false;
         private int lastMusicProg = -1;
+        private float lastAppliedLyricSp = -1f;
+        private int lastSweepLit = -1;
+
+        private boolean wordSweepEnabled() {
+            try {
+                return a.getSharedPreferences(Ui.PREFS, Context.MODE_PRIVATE).getBoolean("lyric_word_sweep", true);
+            } catch (Throwable ignored) {
+                return true;
+            }
+        }
 
         private final Runnable tick = new Runnable() {
             @Override
@@ -556,7 +566,7 @@ public final class PlaybackConsole {
                 } catch (Throwable t) {
                     CrashLog.note(a, "PlaybackConsole.tick", t);
                 }
-                handler.postDelayed(this, 400L);
+                handler.postDelayed(this, Ambience.musicPlaying() ? 80L : 400L);
             }
         };
 
@@ -565,8 +575,8 @@ public final class PlaybackConsole {
             this.a = a;
             this.host = host;
             setOrientation(VERTICAL);
-            setBackground(Ui.pageBg(a));
-            setPadding(Ui.dp(a, 20), Ui.dp(a, 10), Ui.dp(a, 20), Ui.dp(a, 8));
+            setBackground(Ui.heroBg(a));
+            setPadding(Ui.dp(a, 20), Ui.dp(a, 18), Ui.dp(a, 20), Ui.dp(a, 12));
             setClipChildren(false);
             setClipToPadding(false);
             build();
@@ -670,6 +680,50 @@ public final class PlaybackConsole {
             t.setTypeface(sel ? Ui.SANS_BOLD : Ui.SANS);
             t.setBackground(sel ? Ui.bg(Ui.BRAND_SOFT, 999, a) : Ui.bg(0x00000000, 999, a));
             t.setSelected(sel);
+            Object tag = t.getTag();
+            if (tag instanceof String) {
+                applyCompoundIcon(t, (String) tag, 14);
+            }
+        }
+
+        /** 给 TextView 左侧装配 ic_nomi_* 双色图标（按当前文字色 tint）。 */
+        private void applyCompoundIcon(TextView t, String iconName, int iconDp) {
+            android.graphics.drawable.Drawable d = a.getDrawable(NomiRes.id(iconName));
+            if (d != null) {
+                d = d.mutate();
+                d.setTint(t.getCurrentTextColor());
+                int px = dp(iconDp);
+                d.setBounds(0, 0, px, px);
+            }
+            t.setCompoundDrawables(d, null, null, null);
+            t.setCompoundDrawablePadding(dp(4));
+        }
+
+        /** 把旧字符 glyph（▶ / Ⅱ / ⏮ / ⏭）映射为双色矢量图标并居中绘制。 */
+        private void setCtlGlyph(TextView t, String glyph, int iconDp) {
+            String name = "more";
+            if ("▶".equals(glyph)) {
+                name = "play";
+            } else if ("Ⅱ".equals(glyph)) {
+                name = "pause";
+            } else if ("⏮".equals(glyph)) {
+                name = "prev";
+            } else if ("⏭".equals(glyph)) {
+                name = "next";
+            }
+            t.setTag(name);
+            t.setText("");
+            android.graphics.drawable.Drawable d = a.getDrawable(NomiRes.id(name));
+            if (d != null) {
+                d = d.mutate();
+                d.setTint(t.getCurrentTextColor());
+                int px = dp(iconDp);
+                d.setBounds(0, 0, px, px);
+                int btnW = t.getLayoutParams() != null && t.getLayoutParams().width > 0 ? t.getLayoutParams().width : dp(iconDp >= 22 ? 58 : 44);
+                int pad = Math.max(0, (btnW - px) / 2);
+                t.setPadding(pad, 0, pad, 0);
+            }
+            t.setCompoundDrawables(d, null, null, null);
         }
 
         private void updatePageTabs(int page) {
@@ -680,12 +734,17 @@ public final class PlaybackConsole {
             stylePageTab(pageTabMusic, page == 1);
         }
 
-        private TextView pageTab(String label, String cd, final int page) {
+        private TextView pageTab(String label, String iconName, String cd, final int page) {
             TextView t = new TextView(a);
             t.setText(label);
+            t.setTag(iconName);
             t.setTextSize(12.5f);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(16), dp(5), dp(16), dp(5));
+            t.setSingleLine(true);
+            t.setMinWidth(dp(76));
+            t.setPadding(dp(14), 0, dp(14), 0);
+            t.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+            applyCompoundIcon(t, iconName, 14);
             t.setClickable(true);
             t.setFocusable(true);
             t.setContentDescription(cd);
@@ -703,38 +762,47 @@ public final class PlaybackConsole {
         // ------------------------------------------------------------ build
 
         private void build() {
-            // ---- 1. 顶部栏：收起 + 状态 + 更多（朗读页进播放设置页，音乐页进音乐页）
+            // ---- 1. 顶栏（固定 44dp）：左侧收起 + 中间「朗读 / 音乐」页签 + 右侧三点，两页完全一致
             LinearLayout top = Ui.row(a);
-            TextView collapse = Ui.iconCircle(a, "⌄");
-            collapse.setTextSize(19);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout collapse = new FrameLayout(a);
+            collapse.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, a));
+            collapse.setElevation(dp(2));
             collapse.setContentDescription("收起播放页");
+            collapse.setClickable(true);
+            collapse.setFocusable(true);
+            FrameLayout.LayoutParams clpic = new FrameLayout.LayoutParams(dp(20), dp(20));
+            clpic.gravity = Gravity.CENTER;
+            collapse.addView(Ui.icon(a, "down", Ui.TEXT2, 20), clpic);
             collapse.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     host.goToShelf();
                 }
             });
-            top.addView(collapse);
-            LinearLayout statusWrap = Ui.row(a);
-            statusWrap.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams swlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            swlp.leftMargin = dp(8);
-            swlp.rightMargin = dp(8);
-            statusWrap.setLayoutParams(swlp);
-            statusDot = new View(a);
-            statusDot.setBackground(Ui.bg(Ui.TEXT3, 999, a));
-            statusWrap.addView(statusDot, new LinearLayout.LayoutParams(dp(6), dp(6)));
-            statusTv = Ui.tv(a, "", 12, Ui.TEXT3, false);
-            statusTv.setSingleLine(true);
-            statusTv.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            stlp.leftMargin = dp(6);
-            statusWrap.addView(statusTv, stlp);
-            top.addView(statusWrap);
-            moreTop = Ui.iconCircle(a, "⋯");
-            moreTop.setTextSize(19);
-            moreTop.setContentDescription("更多播放设置");
-            moreTop.setOnClickListener(new View.OnClickListener() {
+            top.addView(collapse, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+            LinearLayout tabs = Ui.row(a);
+            tabs.setGravity(Gravity.CENTER);
+            pageTabBook = pageTab("朗读", "chapters", "切换到书籍朗读页", 0);
+            pageTabMusic = pageTab("音乐", "music", "切换到音乐播放页", 1);
+            tabs.addView(pageTabBook);
+            LinearLayout.LayoutParams t2lp = Ui.lpWrap();
+            t2lp.leftMargin = dp(6);
+            tabs.addView(pageTabMusic, t2lp);
+            top.addView(tabs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+            FrameLayout moreBtn = new FrameLayout(a);
+            moreBtn.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, a));
+            moreBtn.setElevation(dp(2));
+            moreBtn.setContentDescription("更多播放设置");
+            moreBtn.setClickable(true);
+            moreBtn.setFocusable(true);
+            FrameLayout.LayoutParams mopic = new FrameLayout.LayoutParams(dp(20), dp(20));
+            mopic.gravity = Gravity.CENTER;
+            moreBtn.addView(Ui.icon(a, "more", Ui.TEXT2, 20), mopic);
+            moreTop = moreBtn;
+            moreBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     if (pager != null && pager.getPage() == 1) {
@@ -744,20 +812,8 @@ public final class PlaybackConsole {
                     }
                 }
             });
-            top.addView(moreTop);
-            addView(top, Ui.lpMatchWrap());
-
-            // ---- 2. 页切换指示：朗读 / 音乐（可点按；也可左右滑动页面）
-            LinearLayout tabs = Ui.row(a);
-            tabs.setGravity(Gravity.CENTER);
-            tabs.setPadding(0, dp(2), 0, dp(2));
-            pageTabBook = pageTab("☰ 朗读", "切换到书籍朗读页", 0);
-            pageTabMusic = pageTab("♪ 音乐", "切换到音乐播放页", 1);
-            tabs.addView(pageTabBook);
-            LinearLayout.LayoutParams t2lp = Ui.lpWrap();
-            t2lp.leftMargin = dp(6);
-            tabs.addView(pageTabMusic, t2lp);
-            addView(tabs, Ui.lpMatchWrap());
+            top.addView(moreBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
 
             // ---- 3. 两页：左 朗读 / 右 音乐
             pager = new SwipePager(a);
@@ -779,35 +835,9 @@ public final class PlaybackConsole {
         private View buildBookPage() {
             LinearLayout page = Ui.col(a);
 
-            // 固定上半部分：封面 / 书名 / 章节；页面本身不滚动
-            LinearLayout mid = Ui.col(a);
-            mid.setGravity(Gravity.CENTER_HORIZONTAL);
-            mid.setPadding(0, dp(4), 0, 0);
+            page.addView(buildHeroBlock(false), Ui.lpMatchWrap());
 
-            coverBox = new FrameLayout(a);
-            coverBox.setClipChildren(false);
-            coverBox.setClipToPadding(false);
-            LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(dp(190), dp(190));
-            cblp.topMargin = dp(4);
-            cblp.bottomMargin = dp(8);
-            mid.addView(coverBox, cblp);
-
-            titleTv = Ui.tv(a, "", 19, Ui.TEXT, true);
-            titleTv.setGravity(Gravity.CENTER);
-            titleTv.setSingleLine(true);
-            titleTv.setEllipsize(TextUtils.TruncateAt.END);
-            titleTv.setLineSpacing(dp(1), 1.2f);
-            mid.addView(titleTv, Ui.lpMatchWrap());
-
-            subTv = Ui.tv(a, "", 12, Ui.TEXT2, false);
-            subTv.setGravity(Gravity.CENTER);
-            subTv.setSingleLine(true);
-            subTv.setEllipsize(TextUtils.TruncateAt.END);
-            subTv.setPadding(0, dp(4), 0, 0);
-            mid.addView(subTv, Ui.lpMatchWrap());
-            page.addView(mid, Ui.lpMatchWrap());
-
-            // 唯一可滚动区域：当前正在朗读的整章文字；点击进入全屏阅读（看书朗读）
+            // v5 舒朗 3 行歌词视窗（居中留白，避免 10+ 行密密麻麻堆砌；点击进入全屏阅读）
             FrameLayout textHost = new FrameLayout(a);
             LinearLayout.LayoutParams thlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
             thlp.topMargin = dp(8);
@@ -815,14 +845,14 @@ public final class PlaybackConsole {
             bookTextScroll = new ScrollView(a);
             bookTextScroll.setVerticalScrollBarEnabled(false);
             bookTextScroll.setVerticalFadingEdgeEnabled(true);
-            bookTextScroll.setFadingEdgeLength(dp(18));
+            bookTextScroll.setFadingEdgeLength(dp(30));
             bookTextScroll.setFillViewport(false);
             bookTextScroll.setClipChildren(false);
             bookTextScroll.setClipToPadding(false);
             bookTextView = Ui.tv(a, "", 14.5f, Ui.TEXT3, false);
-            bookTextView.setLineSpacing(dp(4), 1.5f);
+            bookTextView.setLineSpacing(dp(6), 1.65f);
             bookTextView.setGravity(Gravity.CENTER_HORIZONTAL);
-            bookTextView.setPadding(dp(8), dp(4), dp(8), dp(4));
+            bookTextView.setPadding(dp(16), dp(22), dp(16), dp(22));
             bookTextView.setClickable(true);
             bookTextView.setContentDescription("章节文字，上下滑动查看，点击进入看书朗读");
             bookTextView.setOnClickListener(new View.OnClickListener() {
@@ -850,7 +880,9 @@ public final class PlaybackConsole {
                     openBookReader();
                 }
             });
-            textHost.addView(bookTextScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            FrameLayout.LayoutParams bslp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(156));
+            bslp.gravity = Gravity.CENTER_VERTICAL;
+            textHost.addView(bookTextScroll, bslp);
 
             bookEmptyBox = Ui.col(a);
             bookEmptyBox.setGravity(Gravity.CENTER);
@@ -874,135 +906,34 @@ public final class PlaybackConsole {
             });
             page.addView(bookTextHint, Ui.lpMatchWrap());
 
-            // ---- 底部玻璃控制面板
-            panel = Ui.col(a);
-            panel.setBackground(Ui.glass(a, 26));
-            panel.setElevation(dp(14));
-            panel.setPadding(dp(14), dp(12), dp(14), dp(12));
-            panel.setClipChildren(false);
-            panel.setClipToPadding(false);
-
-            segBar = Ui.seek(a, 100, 0);
-            segBar.setContentDescription("朗读进度，按段跳转");
-            segBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override
-                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                    if (fromUser && !filling) {
-                        PlaybackService.seekToSeg(a, progress);
-                    }
-                }
-
-                @Override
-                public void onStartTrackingTouch(SeekBar seekBar) {
-                    dragging = true;
-                }
-
-                @Override
-                public void onStopTrackingTouch(SeekBar seekBar) {
-                    dragging = false;
-                    if (PlaybackService.stateScript != null) {
-                        PlaybackService.seekToSeg(a, seekBar.getProgress());
-                    }
-                }
-            });
-            panel.addView(segBar, Ui.lpMatchWrap());
-
-            LinearLayout times = Ui.row(a);
-            times.setPadding(dp(2), 0, dp(2), dp(4));
-            timeLeft = Ui.tnum(a, "-- / --", 10, Ui.TEXT3, false);
-            times.addView(timeLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            timeRight = Ui.tnum(a, "未开始", 10, Ui.TEXT3, false);
-            timeRight.setGravity(Gravity.END);
-            times.addView(timeRight);
-            panel.addView(times, Ui.lpMatchWrap());
-
-            // 朗读方式：通读 / 扮演读书 / 三人解说 / 哄睡故事（点一下立刻切换并持久化）
-            LinearLayout modes = Ui.row(a);
-            modes.setGravity(Gravity.CENTER);
-            modes.setPadding(0, dp(2), 0, dp(6));
-            for (int i = 0; i < ScriptBuilder.MODES.length; i++) {
-                final String md = ScriptBuilder.MODES[i];
-                TextView chip = Ui.chip(a, ScriptBuilder.MODE_LABELS[i], false);
-                chip.setTextSize(11.5f);
-                chip.setPadding(dp(9), dp(6), dp(9), dp(6));
-                chip.setContentDescription("朗读方式：" + ScriptBuilder.MODE_LABELS[i]);
-                chip.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        switchMode(md);
-                    }
-                });
-                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                if (i > 0) {
-                    mlp.leftMargin = dp(6);
-                }
-                modes.addView(chip, mlp);
-                modeChips[i] = chip;
-            }
-            panel.addView(modes, Ui.lpMatchWrap());
-
-            // 主控行：上一段 40 / 播放 62 brand 实心 / 下一段 40
-            LinearLayout ctrl = Ui.row(a);
-            ctrl.setGravity(Gravity.CENTER);
-            ctrl.setPadding(0, dp(4), 0, dp(4));
-            btnPrev = ctlCircle("⏮", 40, 15, false);
-            btnPrev.setContentDescription("上一段");
-            btnPrev.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onPrev();
-                }
-            });
-            ctrl.addView(btnPrev, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-            btnPlay = ctlCircle("▶", 62, 22, true);
-            btnPlay.setContentDescription("播放或暂停");
-            btnPlay.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onPlay();
-                }
-            });
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(62), dp(62));
-            plp.leftMargin = dp(26);
-            plp.rightMargin = dp(26);
-            ctrl.addView(btnPlay, plp);
-
-            btnNext = ctlCircle("⏭", 40, 15, false);
-            btnNext.setContentDescription("下一段");
-            btnNext.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onNext();
-                }
-            });
-            ctrl.addView(btnNext, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            panel.addView(ctrl, Ui.lpMatchWrap());
-
-            // 工具行 4 项：目录 / 声线 / 混音 / 定时（音乐信息 / 曲库 / 歌词 / 定时 / AI 音乐都在音乐播放页）
-            LinearLayout tools = Ui.row(a);
-            LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
-            tlp.topMargin = dp(6);
-            tools.setLayoutParams(tlp);
+            // ---- 底部液态玻璃控制舱（与音乐页共用同一外壳/进度/主控三键）
+            panel = buildDock(false);
             final PlaybackSheets.Changed cb = new PlaybackSheets.Changed() {
                 @Override
                 public void onChanged() {
                     forceRefresh();
                 }
             };
-            tools.addView(toolBtn("☰", "目录", Ui.BRAND, new View.OnClickListener() {
+            LinearLayout tools = buildToolsRow();
+            tools.addView(toolBtn("chapters", "目录", Ui.BRAND, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     PlaybackSheets.showToc(a, cb, false);
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tools.addView(toolBtn("◉", "声线", Ui.BRAND, new View.OnClickListener() {
+            tools.addView(toolBtn("roles", "模式", Ui.BRAND, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    PlaybackSheets.showModes(a, cb);
+                }
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            tools.addView(toolBtn("voice", "声线", Ui.BRAND, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     PlaybackSheets.showVoiceSpeed(a, cb);
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tools.addView(toolBtn("≋", "混音", Ui.BRAND, new View.OnClickListener() {
+            tools.addView(toolBtn("mixer", "混音", Ui.BRAND, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     PlaybackSheets.showMix(a, new PlaybackSheets.MixHost() {
@@ -1018,31 +949,318 @@ public final class PlaybackConsole {
                     });
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tools.addView(toolBtn("◷", "定时", Ui.BRAND, new View.OnClickListener() {
+            tools.addView(toolBtn("timer", "定时", Ui.BRAND, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     PlaybackSheets.showTimer(a, cb);
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            panel.addView(tools);
+            panel.addView(tools, Ui.lpMatchWrap());
             page.addView(panel, Ui.lpMatchWrap());
             return page;
         }
 
+        private static final int COVER_SIZE_DP = 206;
+
+        /** v5 统一中央封面区：1:1 封面 + 圆角 22dp（含实体专辑图圆角裁剪）+ 底部扩散光晕，朗读/音乐同一套尺寸与字阶。 */
+        private LinearLayout buildHeroBlock(boolean music) {
+            LinearLayout mid = Ui.col(a);
+            mid.setGravity(Gravity.CENTER_HORIZONTAL);
+            mid.setPadding(0, dp(16), 0, dp(4));
+
+            FrameLayout stage = new FrameLayout(a);
+            stage.setClipChildren(false);
+            stage.setClipToPadding(false);
+
+            FrameLayout glow = new FrameLayout(a);
+            GradientDrawable glowBg = new GradientDrawable();
+            glowBg.setShape(GradientDrawable.OVAL);
+            glowBg.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+            glowBg.setColors(new int[]{Ui.alpha(Ui.BRAND, 0.34f), Ui.alpha(Ui.GOLD, 0.15f), 0x00000000});
+            glowBg.setGradientRadius(dp(126));
+            glow.setBackground(glowBg);
+            glow.setTranslationY(dp(14));
+            FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(COVER_SIZE_DP + 64), dp(COVER_SIZE_DP + 64));
+            glp.gravity = Gravity.CENTER;
+            stage.addView(glow, glp);
+
+            FrameLayout box = new FrameLayout(a);
+            box.setClipChildren(false);
+            box.setClipToPadding(false);
+            if (music) {
+                musicCoverBox = box;
+                musicCoverIv = new ImageView(a);
+                musicCoverIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                musicCoverIv.setContentDescription("专辑封面");
+                musicCoverIv.setVisibility(View.GONE);
+                musicCoverBox.addView(musicCoverIv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                musicCoverGlyph = Ui.icon(a, "music", 0xFFFFFFFF, 68);
+                musicCoverGlyph.setContentDescription("音乐占位图标");
+                FrameLayout.LayoutParams mcgLp = new FrameLayout.LayoutParams(dp(68), dp(68));
+                mcgLp.gravity = Gravity.CENTER;
+                musicCoverBox.addView(musicCoverGlyph, mcgLp);
+                musicCoverLabel = Ui.tv(a, "", 14, 0xFFFFFFFF, true);
+                musicCoverLabel.setMaxLines(2);
+                musicCoverLabel.setEllipsize(TextUtils.TruncateAt.END);
+                musicCoverLabel.setLineSpacing(dp(1), 1.15f);
+                musicCoverLabel.setPadding(dp(14), dp(10), dp(14), dp(12));
+                musicCoverBox.addView(musicCoverLabel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
+            } else {
+                coverBox = box;
+            }
+            box.setElevation(dp(8));
+            box.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(22));
+                }
+            });
+            box.setClipToOutline(true);
+            FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(dp(COVER_SIZE_DP), dp(COVER_SIZE_DP));
+            boxLp.gravity = Gravity.CENTER;
+            stage.addView(box, boxLp);
+
+            mid.addView(stage, new LinearLayout.LayoutParams(dp(COVER_SIZE_DP), dp(COVER_SIZE_DP)));
+
+            TextView title = Ui.serif(a, "", 19, Ui.TEXT, true);
+            title.setGravity(Gravity.CENTER);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setLineSpacing(dp(1), 1.2f);
+            LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
+            tlp.topMargin = dp(14);
+            mid.addView(title, tlp);
+
+            TextView sub = Ui.tv(a, "", 12, Ui.TEXT2, false);
+            sub.setGravity(Gravity.CENTER);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setPadding(0, dp(5), 0, 0);
+            mid.addView(sub, Ui.lpMatchWrap());
+            if (music) {
+                musicTitleTv = title;
+                musicSubTv = sub;
+            } else {
+                titleTv = title;
+                subTv = sub;
+                sub.setClickable(true);
+                sub.setFocusable(true);
+                sub.setPadding(dp(12), dp(5), dp(12), dp(5));
+                sub.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        PlaybackSheets.showModes(a, new PlaybackSheets.Changed() {
+                            @Override
+                            public void onChanged() {
+                                forceRefresh();
+                            }
+                        });
+                    }
+                });
+            }
+            return mid;
+        }
+
+        /** v5 统一底部液态玻璃控制舱：同一容器高度/内边距/进度条/等宽时间/主控三键比例与间距。 */
+        private LinearLayout buildDock(final boolean music) {
+            LinearLayout dock = Ui.col(a);
+            dock.setBackground(Ui.glass(a, 26));
+            dock.setElevation(dp(14));
+            dock.setPadding(dp(14), dp(12), dp(14), dp(10));
+            dock.setClipChildren(false);
+            dock.setClipToPadding(false);
+
+            SeekBar bar;
+            if (music) {
+                musicPosBar = Ui.seek(a, 1000, 0);
+                musicPosBar.setContentDescription("音乐播放进度");
+                musicPosBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override
+                    public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                        if (fromUser && !musicFilling && musicPosLabel != null) {
+                            int dur = musicDur();
+                            if (dur > 0) {
+                                musicPosLabel.setText(MusicMeta.formatDuration((int) (dur * (progress / 1000f))));
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onStartTrackingTouch(SeekBar seekBar) {
+                        musicDragging = true;
+                    }
+
+                    @Override
+                    public void onStopTrackingTouch(SeekBar seekBar) {
+                        musicDragging = false;
+                        if (shownTrack().length() == 0) {
+                            return;
+                        }
+                        int dur = musicDur();
+                        if (dur > 0) {
+                            int target = (int) (dur * (seekBar.getProgress() / 1000f));
+                            Ambience.seekMusic(target);
+                            MusicService.send(a, MusicService.ACTION_SYNC);
+                        }
+                        forceRefresh();
+                    }
+                });
+                bar = musicPosBar;
+            } else {
+                segBar = Ui.seek(a, 100, 0);
+                segBar.setContentDescription("朗读进度，按段跳转");
+                segBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override
+                    public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                        if (fromUser && !filling) {
+                            PlaybackService.seekToSeg(a, progress);
+                        }
+                    }
+
+                    @Override
+                    public void onStartTrackingTouch(SeekBar seekBar) {
+                        dragging = true;
+                    }
+
+                    @Override
+                    public void onStopTrackingTouch(SeekBar seekBar) {
+                        dragging = false;
+                        if (PlaybackService.stateScript != null) {
+                            PlaybackService.seekToSeg(a, seekBar.getProgress());
+                        }
+                    }
+                });
+                bar = segBar;
+            }
+            dock.addView(bar, Ui.lpMatchWrap());
+
+            LinearLayout times = Ui.row(a);
+            times.setPadding(dp(2), 0, dp(2), dp(4));
+            TextView left = Ui.tnum(a, music ? "0:00" : "-- / --", 10, Ui.TEXT3, false);
+            times.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView right = Ui.tnum(a, music ? "0:00" : "未开始", 10, Ui.TEXT3, false);
+            right.setGravity(Gravity.END);
+            times.addView(right);
+            dock.addView(times, Ui.lpMatchWrap());
+            if (music) {
+                musicPosLabel = left;
+                musicDurLabel = right;
+            } else {
+                timeLeft = left;
+                timeRight = right;
+            }
+
+            LinearLayout ctrl = Ui.row(a);
+            ctrl.setGravity(Gravity.CENTER);
+            ctrl.setPadding(0, dp(6), 0, dp(6));
+            TextView prev = ctlCircle("⏮", 40, 15, false);
+            TextView play = ctlCircle("▶", 62, 22, true);
+            TextView next = ctlCircle("⏭", 40, 15, false);
+            if (music) {
+                musicPrev = prev;
+                musicPlay = play;
+                musicNext = next;
+                prev.setContentDescription("上一首");
+                play.setContentDescription("播放或暂停音乐");
+                next.setContentDescription("下一首");
+                prev.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (Ambience.musicNames(a).isEmpty()) {
+                            Ui.toast(a, "先在曲库导入音乐");
+                            return;
+                        }
+                        Ambience.prevMusic(a);
+                        MusicService.send(a, MusicService.ACTION_SYNC);
+                        forceRefresh();
+                    }
+                });
+                play.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (shownTrack().length() == 0) {
+                            Ui.toast(a, "曲库还没有音乐，先导入一首吧");
+                            openMusicPage(1);
+                            return;
+                        }
+                        Ambience.toggleMusic(a);
+                        MusicService.send(a, MusicService.ACTION_SYNC);
+                        forceRefresh();
+                    }
+                });
+                next.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (Ambience.musicNames(a).isEmpty()) {
+                            Ui.toast(a, "先在曲库导入音乐");
+                            return;
+                        }
+                        Ambience.nextMusic(a);
+                        MusicService.send(a, MusicService.ACTION_SYNC);
+                        forceRefresh();
+                    }
+                });
+            } else {
+                btnPrev = prev;
+                btnPlay = play;
+                btnNext = next;
+                prev.setContentDescription("上一段");
+                play.setContentDescription("播放或暂停");
+                next.setContentDescription("下一段");
+                prev.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        onPrev();
+                    }
+                });
+                play.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        onPlay();
+                    }
+                });
+                next.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        onNext();
+                    }
+                });
+            }
+            ctrl.addView(prev, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(62), dp(62));
+            plp.leftMargin = dp(26);
+            plp.rightMargin = dp(26);
+            ctrl.addView(play, plp);
+            ctrl.addView(next, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            dock.addView(ctrl, Ui.lpMatchWrap());
+            return dock;
+        }
+
+        /** 朗读/音乐共用的工具行容器：同一高度、间距与单行 6 槽位。 */
+        private LinearLayout buildToolsRow() {
+            LinearLayout tools = Ui.row(a);
+            tools.setGravity(Gravity.CENTER);
+            tools.setMinimumHeight(dp(48));
+            LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
+            lp.topMargin = dp(2);
+            tools.setLayoutParams(lp);
+            return tools;
+        }
+
         private TextView ctlCircle(String glyph, int sizeDp, float textSp, boolean primary) {
             TextView t = new TextView(a);
-            t.setText(glyph);
             t.setTextSize(textSp);
             t.setGravity(Gravity.CENTER);
             if (primary) {
                 t.setTypeface(Ui.SANS_BOLD);
-                t.setTextColor(Ui.BRAND_INK);
+                t.setTextColor(Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF);
                 t.setBackground(Ui.creamGrad(a, 999));
-                t.setElevation(dp(5));
+                t.setElevation(dp(6));
             } else {
                 t.setTextColor(Ui.TEXT);
                 t.setBackground(Ui.bg(Ui.FILL, 999, a));
             }
+            setCtlGlyph(t, glyph, sizeDp >= 60 ? 26 : 18);
             t.setClickable(true);
             t.setFocusable(true);
             return t;
@@ -1053,48 +1271,7 @@ public final class PlaybackConsole {
         private View buildMusicPage() {
             LinearLayout page = Ui.col(a);
 
-            // 固定上半部分：封面 / 歌名 / 歌手；页面本身不滚动
-            LinearLayout mid = Ui.col(a);
-            mid.setGravity(Gravity.CENTER_HORIZONTAL);
-            mid.setPadding(0, dp(4), 0, 0);
-
-            musicCoverBox = new FrameLayout(a);
-            musicCoverBox.setClipChildren(false);
-            musicCoverBox.setClipToPadding(false);
-            musicCoverIv = new ImageView(a);
-            musicCoverIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            musicCoverIv.setContentDescription("专辑封面");
-            musicCoverIv.setVisibility(View.GONE);
-            musicCoverBox.addView(musicCoverIv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            musicCoverGlyph = Ui.tv(a, "♪", 54, 0xFFFFFFFF, true);
-            musicCoverGlyph.setGravity(Gravity.CENTER);
-            musicCoverBox.addView(musicCoverGlyph, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            musicCoverLabel = Ui.tv(a, "", 14, 0xFFFFFFFF, true);
-            musicCoverLabel.setMaxLines(2);
-            musicCoverLabel.setEllipsize(TextUtils.TruncateAt.END);
-            musicCoverLabel.setLineSpacing(dp(1), 1.15f);
-            musicCoverLabel.setPadding(dp(14), dp(10), dp(14), dp(12));
-            musicCoverBox.addView(musicCoverLabel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
-            LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(dp(190), dp(190));
-            cblp.topMargin = dp(4);
-            cblp.bottomMargin = dp(8);
-            mid.addView(musicCoverBox, cblp);
-
-            musicTitleTv = Ui.tv(a, "", 19, Ui.TEXT, true);
-            musicTitleTv.setGravity(Gravity.CENTER);
-            musicTitleTv.setSingleLine(true);
-            musicTitleTv.setTextSize(19f);
-            musicTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-            musicTitleTv.setLineSpacing(dp(1), 1.2f);
-            mid.addView(musicTitleTv, Ui.lpMatchWrap());
-
-            musicSubTv = Ui.tv(a, "", 12, Ui.TEXT2, false);
-            musicSubTv.setGravity(Gravity.CENTER);
-            musicSubTv.setSingleLine(true);
-            musicSubTv.setEllipsize(TextUtils.TruncateAt.END);
-            musicSubTv.setPadding(0, dp(4), 0, 0);
-            mid.addView(musicSubTv, Ui.lpMatchWrap());
-            page.addView(mid, Ui.lpMatchWrap());
+            page.addView(buildHeroBlock(true), Ui.lpMatchWrap());
 
             // 唯一可滚动区域：歌词（当前播放行高亮并自动滚动）；点击进入全屏歌词页
             FrameLayout textHost = new FrameLayout(a);
@@ -1104,20 +1281,22 @@ public final class PlaybackConsole {
             musicTextScroll = new ScrollView(a);
             musicTextScroll.setVerticalScrollBarEnabled(false);
             musicTextScroll.setVerticalFadingEdgeEnabled(true);
-            musicTextScroll.setFadingEdgeLength(dp(18));
+            // 音乐 5 行歌词视窗（上下各 2 行 + 中间当前唱句居中高亮）
+            musicTextScroll.setFadingEdgeLength(dp(36));
             musicTextScroll.setFillViewport(false);
             musicTextScroll.setClipChildren(false);
             musicTextScroll.setClipToPadding(false);
-            musicLyricTv = Ui.tv(a, "", 14.5f, Ui.TEXT3, false);
-            musicLyricTv.setLineSpacing(dp(4), 1.5f);
+            musicLyricTv = Ui.tv(a, "", Math.max(12f, lyricFontSp() - 2f), Ui.TEXT3, false);
+            musicLyricTv.setLineSpacing(dp(3), 1.32f);
+            musicLyricTv.setLetterSpacing(0.02f);
             musicLyricTv.setGravity(Gravity.CENTER_HORIZONTAL);
-            musicLyricTv.setPadding(dp(8), dp(4), dp(8), dp(4));
+            musicLyricTv.setPadding(dp(16), dp(54), dp(16), dp(54));
             musicLyricTv.setClickable(true);
-            musicLyricTv.setContentDescription("音乐歌词，上下滑动查看，点击进入全屏歌词");
+            musicLyricTv.setContentDescription("音乐歌词，轻点打开全屏歌词");
             final View.OnClickListener openLyrics = new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    openMusicPage(1);
+                    openFullscreenLyrics();
                 }
             };
             musicLyricTv.setOnClickListener(openLyrics);
@@ -1135,7 +1314,9 @@ public final class PlaybackConsole {
             musicTextScroll.setClickable(true);
             musicTextScroll.setFocusable(true);
             musicTextScroll.setOnClickListener(openLyrics);
-            textHost.addView(musicTextScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            FrameLayout.LayoutParams mslp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170));
+            mslp.gravity = Gravity.CENTER_VERTICAL;
+            textHost.addView(musicTextScroll, mslp);
             page.addView(textHost, thlp);
 
             musicTextHint = Ui.tv(a, "", 10.5f, Ui.TEXT3, false);
@@ -1149,145 +1330,289 @@ public final class PlaybackConsole {
             musicTextHint.setOnClickListener(openLyrics);
             page.addView(musicTextHint, Ui.lpMatchWrap());
 
-            // ---- 底部玻璃控制面板（音乐）
-            musicPanel = Ui.col(a);
-            musicPanel.setBackground(Ui.glass(a, 26));
-            musicPanel.setElevation(dp(14));
-            musicPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
-            musicPanel.setClipChildren(false);
-            musicPanel.setClipToPadding(false);
-
-            musicPosBar = Ui.seek(a, 1000, 0);
-            musicPosBar.setContentDescription("音乐播放进度");
-            musicPosBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override
-                public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                    if (fromUser && !musicFilling && musicPosLabel != null) {
-                        int dur = musicDur();
-                        if (dur > 0) {
-                            musicPosLabel.setText(MusicMeta.formatDuration((int) (dur * (progress / 1000f))));
-                        }
-                    }
-                }
-
-                @Override
-                public void onStartTrackingTouch(SeekBar seekBar) {
-                    musicDragging = true;
-                }
-
-                @Override
-                public void onStopTrackingTouch(SeekBar seekBar) {
-                    musicDragging = false;
-                    if (shownTrack().length() == 0) {
-                        return;
-                    }
-                    int dur = musicDur();
-                    if (dur > 0) {
-                        int target = (int) (dur * (seekBar.getProgress() / 1000f));
-                        Ambience.seekMusic(target);
-                        MusicService.send(a, MusicService.ACTION_SYNC);
-                    }
-                    forceRefresh();
-                }
-            });
-            musicPanel.addView(musicPosBar, Ui.lpMatchWrap());
-
-            LinearLayout times = Ui.row(a);
-            times.setPadding(dp(2), 0, dp(2), dp(4));
-            musicPosLabel = Ui.tnum(a, "0:00", 10, Ui.TEXT3, false);
-            times.addView(musicPosLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            musicDurLabel = Ui.tnum(a, "0:00", 10, Ui.TEXT3, false);
-            musicDurLabel.setGravity(Gravity.END);
-            times.addView(musicDurLabel);
-            musicPanel.addView(times, Ui.lpMatchWrap());
-
-            // 播放方式（列表循环 / 单曲循环 / 顺序播放 / 随机播放）合并为工具行里的一个轮换按钮
-
-            // 主控行：上一首 40 / 播放 62 / 下一首 40
-            LinearLayout ctrl = Ui.row(a);
-            ctrl.setGravity(Gravity.CENTER);
-            ctrl.setPadding(0, dp(4), 0, dp(4));
-            musicPrev = ctlCircle("⏮", 40, 15, false);
-            musicPrev.setContentDescription("上一首");
-            musicPrev.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (Ambience.musicNames(a).isEmpty()) {
-                        Ui.toast(a, "先在曲库导入音乐");
-                        return;
-                    }
-                    Ambience.prevMusic(a);
-                    MusicService.send(a, MusicService.ACTION_SYNC);
-                    forceRefresh();
-                }
-            });
-            ctrl.addView(musicPrev, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-            musicPlay = ctlCircle("▶", 62, 22, true);
-            musicPlay.setContentDescription("播放或暂停音乐");
-            musicPlay.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (shownTrack().length() == 0) {
-                        Ui.toast(a, "曲库还没有音乐，先导入一首吧");
-                        openMusicPage(1);
-                        return;
-                    }
-                    Ambience.toggleMusic(a);
-                    MusicService.send(a, MusicService.ACTION_SYNC);
-                    forceRefresh();
-                }
-            });
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(62), dp(62));
-            plp.leftMargin = dp(26);
-            plp.rightMargin = dp(26);
-            ctrl.addView(musicPlay, plp);
-
-            musicNext = ctlCircle("⏭", 40, 15, false);
-            musicNext.setContentDescription("下一首");
-            musicNext.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (Ambience.musicNames(a).isEmpty()) {
-                        Ui.toast(a, "先在曲库导入音乐");
-                        return;
-                    }
-                    Ambience.nextMusic(a);
-                    MusicService.send(a, MusicService.ACTION_SYNC);
-                    forceRefresh();
-                }
-            });
-            ctrl.addView(musicNext, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            musicPanel.addView(ctrl, Ui.lpMatchWrap());
-
-            // 工具行：播放方式（点击轮换）/ 定时 / AI 音乐（金色只用于 AI 音乐入口）
-            // 音乐信息 / 歌词·曲库不再放重复入口，统一从右上角「⋯」进入独立音乐页。
-            LinearLayout tools = Ui.row(a);
-            LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
-            tlp.topMargin = dp(6);
-            tools.setLayoutParams(tlp);
+            // ---- 底部液态玻璃控制舱（与朗读页对称 4 项工具：列表循环 / 定时 / 歌单 / AI 音乐）
+            musicPanel = buildDock(true);
             final PlaybackSheets.Changed cb = new PlaybackSheets.Changed() {
                 @Override
                 public void onChanged() {
                     forceRefresh();
                 }
             };
+            LinearLayout tools = buildToolsRow();
             tools.addView(modeSwitchBtn(), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tools.addView(toolBtn("◷", "定时", Ui.BRAND, new View.OnClickListener() {
+            tools.addView(toolBtn("timer", "定时", Ui.BRAND, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     PlaybackSheets.showTimer(a, cb);
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tools.addView(toolBtn("✦", "AI 音乐", Ui.GOLD, new View.OnClickListener() {
+            tools.addView(toolBtn("playlist", "歌单", Ui.BRAND, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        a.startActivity(new Intent(a, PlaylistActivity.class));
+                    } catch (Throwable t) {
+                        Ui.toast(a, "歌单选择暂时无法打开");
+                    }
+                }
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            tools.addView(toolBtn("sparkle", "AI 音乐", Ui.GOLD, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     AiMusicSheet.showMenu(a, cb);
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            musicPanel.addView(tools);
+            musicPanel.addView(tools, Ui.lpMatchWrap());
             page.addView(musicPanel, Ui.lpMatchWrap());
             return page;
+        }
+
+        private float lyricFontSp() {
+            try {
+                float v = a.getSharedPreferences(Ui.PREFS, Context.MODE_PRIVATE).getFloat("lyric_font_sp", 16f);
+                return Math.max(13f, Math.min(22f, v));
+            } catch (Throwable ignored) {
+                return 16f;
+            }
+        }
+
+        private void setLyricFontSp(float sp) {
+            float clamped = Math.max(13f, Math.min(22f, sp));
+            try {
+                a.getSharedPreferences(Ui.PREFS, Context.MODE_PRIVATE).edit().putFloat("lyric_font_sp", clamped).apply();
+            } catch (Throwable ignored) {
+            }
+            if (musicLyricTv != null) {
+                musicLyricTv.setTextSize(Math.max(12f, clamped - 2f));
+            }
+        }
+
+        /** 沉浸式全屏歌词视图（点击播放页中间歌词打开；支持自动居中滚动、字号调节与时间偏移校准）。 */
+        private void openFullscreenLyrics() {
+            final android.app.Dialog d = new android.app.Dialog(a, android.R.style.Theme_DeviceDefault_NoActionBar);
+            LinearLayout root = Ui.col(a);
+            root.setBackground(Ui.pageBg(a));
+            root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            LinearLayout top = Ui.row(a);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            top.setPadding(dp(16), dp(18), dp(16), dp(10));
+            FrameLayout back = new FrameLayout(a);
+            back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, a));
+            back.setClickable(true);
+            back.setFocusable(true);
+            back.setContentDescription("关闭全屏歌词");
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(18), dp(18));
+            blp.gravity = Gravity.CENTER;
+            back.addView(Ui.icon(a, "down", Ui.TEXT2, 18), blp);
+            back.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        d.dismiss();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+            LinearLayout titleCol = Ui.col(a);
+            titleCol.setGravity(Gravity.CENTER_HORIZONTAL);
+            String curTitle = musicTitleTv != null && musicTitleTv.getText() != null ? musicTitleTv.getText().toString() : "全屏歌词";
+            TextView tt = Ui.serif(a, curTitle, 16, Ui.TEXT, true);
+            tt.setSingleLine(true);
+            tt.setEllipsize(TextUtils.TruncateAt.END);
+            titleCol.addView(tt);
+            String curSub = musicSubTv != null && musicSubTv.getText() != null ? musicSubTv.getText().toString() : "";
+            if (curSub.length() > 0) {
+                TextView st = Ui.tv(a, curSub, 11, Ui.TEXT3, false);
+                st.setSingleLine(true);
+                st.setEllipsize(TextUtils.TruncateAt.END);
+                titleCol.addView(st);
+            }
+            LinearLayout.LayoutParams tclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tclp.leftMargin = dp(8);
+            tclp.rightMargin = dp(8);
+            top.addView(titleCol, tclp);
+
+            TextView manage = Ui.tv(a, "编辑/匹配", 12, Ui.BRAND, true);
+            manage.setPadding(dp(8), dp(6), dp(4), dp(6));
+            manage.setClickable(true);
+            manage.setFocusable(true);
+            manage.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        d.dismiss();
+                    } catch (Throwable ignored) {
+                    }
+                    openMusicPage(1);
+                }
+            });
+            top.addView(manage);
+            root.addView(top, Ui.lpMatchWrap());
+
+            final ScrollView fsScroll = new ScrollView(a);
+            fsScroll.setVerticalScrollBarEnabled(false);
+            fsScroll.setVerticalFadingEdgeEnabled(true);
+            fsScroll.setFadingEdgeLength(dp(44));
+            final TextView fsTv = Ui.tv(a, "", lyricFontSp(), Ui.TEXT2, false);
+            fsTv.setLineSpacing(dp(6), 1.48f);
+            fsTv.setLetterSpacing(0.025f);
+            fsTv.setGravity(Gravity.CENTER_HORIZONTAL);
+            fsTv.setPadding(dp(24), dp(80), dp(24), dp(96));
+            fsScroll.addView(fsTv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            final long[] fsHoldUntil = new long[]{0L};
+            fsScroll.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    int act = event.getActionMasked();
+                    if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                        fsHoldUntil[0] = SystemClock.uptimeMillis() + 4000L;
+                    }
+                    return false;
+                }
+            });
+            root.addView(fsScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            // 底部控制条：字号调节（A- / A+）+ 歌词时间准度校准（-0.5s / +0.5s）
+            LinearLayout ctrlBar = Ui.row(a);
+            ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
+            ctrlBar.setBackground(Ui.glass(a, 18));
+            ctrlBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+            final TextView fontLbl = Ui.tnum(a, Math.round(lyricFontSp()) + "sp", 11.5f, Ui.TEXT2, true);
+            fontLbl.setPadding(dp(6), 0, dp(6), 0);
+            TextView fontMinus = Ui.tv(a, "A-", 12, Ui.TEXT, true);
+            fontMinus.setBackground(Ui.bg(Ui.FILL, 999, a));
+            fontMinus.setPadding(dp(10), dp(5), dp(10), dp(5));
+            fontMinus.setClickable(true);
+            fontMinus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    float nv = Math.max(13f, lyricFontSp() - 1f);
+                    setLyricFontSp(nv);
+                    fsTv.setTextSize(nv);
+                    fontLbl.setText(Math.round(nv) + "sp");
+                }
+            });
+            TextView fontPlus = Ui.tv(a, "A+", 12, Ui.TEXT, true);
+            fontPlus.setBackground(Ui.bg(Ui.FILL, 999, a));
+            fontPlus.setPadding(dp(10), dp(5), dp(10), dp(5));
+            fontPlus.setClickable(true);
+            fontPlus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    float nv = Math.min(22f, lyricFontSp() + 1f);
+                    setLyricFontSp(nv);
+                    fsTv.setTextSize(nv);
+                    fontLbl.setText(Math.round(nv) + "sp");
+                }
+            });
+            ctrlBar.addView(fontMinus);
+            ctrlBar.addView(fontLbl);
+            ctrlBar.addView(fontPlus);
+
+            View spGap = new View(a);
+            ctrlBar.addView(spGap, new LinearLayout.LayoutParams(0, 1, 1f));
+
+            final String trackNm = shownTrack();
+            final TextView offLbl = Ui.tnum(a, "", 11, Ui.TEXT2, true);
+            offLbl.setPadding(dp(6), 0, dp(6), 0);
+            final Runnable paintOff = new Runnable() {
+                @Override
+                public void run() {
+                    float o = trackNm.length() == 0 ? 0f : Prefs.lrcOffsetSec(a, trackNm);
+                    offLbl.setText((o > 0.01f ? "+" : "") + String.format(Locale.US, "%.1fs", o));
+                }
+            };
+            paintOff.run();
+            TextView offMinus = Ui.tv(a, "-0.5s", 11.5f, Ui.TEXT, true);
+            offMinus.setBackground(Ui.bg(Ui.FILL, 999, a));
+            offMinus.setPadding(dp(9), dp(5), dp(9), dp(5));
+            offMinus.setClickable(true);
+            offMinus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (trackNm.length() == 0) {
+                        return;
+                    }
+                    float nv = Math.max(-15f, Prefs.lrcOffsetSec(a, trackNm) - 0.5f);
+                    Prefs.setLrcOffsetSec(a, trackNm, nv);
+                    musicKey = "";
+                    paintOff.run();
+                    forceRefresh();
+                }
+            });
+            TextView offPlus = Ui.tv(a, "+0.5s", 11.5f, Ui.TEXT, true);
+            offPlus.setBackground(Ui.bg(Ui.FILL, 999, a));
+            offPlus.setPadding(dp(9), dp(5), dp(9), dp(5));
+            offPlus.setClickable(true);
+            offPlus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (trackNm.length() == 0) {
+                        return;
+                    }
+                    float nv = Math.min(15f, Prefs.lrcOffsetSec(a, trackNm) + 0.5f);
+                    Prefs.setLrcOffsetSec(a, trackNm, nv);
+                    musicKey = "";
+                    paintOff.run();
+                    forceRefresh();
+                }
+            });
+            ctrlBar.addView(offMinus);
+            ctrlBar.addView(offLbl);
+            ctrlBar.addView(offPlus);
+            LinearLayout.LayoutParams cblp = Ui.lpMatchWrap();
+            cblp.setMargins(dp(16), dp(6), dp(16), dp(18));
+            root.addView(ctrlBar, cblp);
+
+            final int[] lastFsLine = new int[]{-2};
+            final Runnable syncFs = new Runnable() {
+                @Override
+                public void run() {
+                    if (!d.isShowing()) {
+                        return;
+                    }
+                    if (musicLyricTv != null && musicLyricTv.getText() != null && musicLyricTv.getText().length() > 0) {
+                        fsTv.setText(musicLyricTv.getText());
+                        if (musicActiveLine != lastFsLine[0] && musicActiveLine >= 0
+                                && musicLineStarts != null && musicActiveLine < musicLineStarts.length
+                                && SystemClock.uptimeMillis() >= fsHoldUntil[0]) {
+                            lastFsLine[0] = musicActiveLine;
+                            final int off = musicLineStarts[musicActiveLine];
+                            fsScroll.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (fsTv.getLayout() == null) {
+                                        return;
+                                    }
+                                    int o = Math.max(0, Math.min(off, fsTv.length()));
+                                    int line = fsTv.getLayout().getLineForOffset(o);
+                                    int lineCenter = fsTv.getPaddingTop()
+                                            + (fsTv.getLayout().getLineTop(line) + fsTv.getLayout().getLineBottom(line)) / 2;
+                                    fsScroll.smoothScrollTo(0, Math.max(0, lineCenter - fsScroll.getHeight() / 2));
+                                }
+                            });
+                        }
+                    } else {
+                        fsTv.setText("暂无歌词\n\n点击右上角「编辑/匹配」导入或联网匹配 .lrc 歌词");
+                    }
+                    handler.postDelayed(this, 180L);
+                }
+            };
+            d.setContentView(root);
+            if (d.getWindow() != null) {
+                d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            }
+            d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(android.content.DialogInterface dialog) {
+                    handler.removeCallbacks(syncFs);
+                }
+            });
+            d.show();
+            syncFs.run();
         }
 
         private LinearLayout toolBtn(String glyph, String label, int tint, View.OnClickListener l) {
@@ -1297,9 +1622,28 @@ public final class PlaybackConsole {
             col.setClickable(true);
             col.setFocusable(true);
             col.setContentDescription(label);
-            TextView ic = Ui.tv(a, glyph, 17, tint, true);
-            ic.setGravity(Gravity.CENTER);
-            col.addView(ic);
+            // v5：按工具语义使用 69 枚双色矢量图标（ic_nomi_*），不再使用字符 glyph
+            String iconName = "more";
+            if ("目录".equals(label)) {
+                iconName = "chapters";
+            } else if ("模式".equals(label)) {
+                iconName = "roles";
+            } else if ("声线".equals(label)) {
+                iconName = "voice";
+            } else if ("混音".equals(label)) {
+                iconName = "mixer";
+            } else if ("定时".equals(label)) {
+                iconName = "timer";
+            } else if (label != null && label.startsWith("AI 音乐")) {
+                iconName = "sparkle";
+            } else if ("歌单".equals(label)) {
+                iconName = "playlist";
+            } else if ("曲库".equals(label)) {
+                iconName = "music";
+            } else if ("歌词".equals(label)) {
+                iconName = "lyrics";
+            }
+            col.addView(Ui.icon(a, iconName, tint, 20));
             TextView lb = Ui.tv(a, label, 10.5f, tint == Ui.GOLD ? Ui.GOLD : Ui.TEXT2, false);
             lb.setGravity(Gravity.CENTER);
             lb.setSingleLine(true);
@@ -1321,9 +1665,7 @@ public final class PlaybackConsole {
             col.setClickable(true);
             col.setFocusable(true);
             col.setContentDescription("切换播放方式");
-            TextView ic = Ui.tv(a, "⟳", 17, Ui.BRAND, true);
-            ic.setGravity(Gravity.CENTER);
-            col.addView(ic);
+            col.addView(Ui.icon(a, "playlist", Ui.BRAND, 18));
             musicModeLabel = Ui.tv(a, Ambience.musicPlayModeLabel(a), 10.5f, Ui.TEXT2, false);
             musicModeLabel.setGravity(Gravity.CENTER);
             musicModeLabel.setSingleLine(true);
@@ -1363,6 +1705,9 @@ public final class PlaybackConsole {
             try {
                 Intent i = new Intent(a, MusicActivity.class);
                 i.putExtra(MusicActivity.EXTRA_TAB, tab);
+                // 通过 `...` 进入时复用已有的音乐页并显式切到目标分段（歌曲信息 / 歌词），
+                // 修复「歌词页无法过渡到歌曲信息页」的问题。
+                i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 a.startActivity(i);
             } catch (Throwable t) {
                 Ui.toast(a, "音乐页暂时无法打开");
@@ -1373,6 +1718,10 @@ public final class PlaybackConsole {
             if (host == null) {
                 return;
             }
+            if (isLoaded() && !ScriptBuilder.MODE_READ.equals(ScriptBuilder.normalizeMode(PlaybackService.stateMode))) {
+                Ui.toast(a, "当前模式仅显示正在朗读的这一句，整理后的文稿保存在本机缓存中");
+                return;
+            }
             String bid = isLoaded() ? PlaybackService.stateBookId : candidateId();
             if (bid == null || Library.get(a, bid) == null) {
                 return;
@@ -1381,23 +1730,28 @@ public final class PlaybackConsole {
         }
 
         /** Switch the narration mode from the chips in the control panel (works even without an active service). */
-        private void switchMode(String md) {
-            String bid = isLoaded() ? PlaybackService.stateBookId : candidateId();
+        private void switchMode(final String md) {
+            final String bid = isLoaded() ? PlaybackService.stateBookId : candidateId();
             if (bid == null || bid.length() == 0 || Library.get(a, bid) == null) {
                 Ui.toast(a, "先在「资产」里选一本书");
                 return;
             }
-            String cur = isLoaded() ? PlaybackService.stateMode : Prefs.lastPlayMode(a);
+            final String cur = isLoaded() ? PlaybackService.stateMode : Prefs.lastPlayMode(a);
             if (md.equals(cur) && isLoaded() && PlaybackService.statePlaying) {
                 Ui.toast(a, "当前已是「" + ScriptBuilder.modeLabel(md) + "」");
                 return;
             }
-            int ch = isLoaded() ? PlaybackService.stateChapter : Prefs.lastPlayChapter(a);
-            int sg = isLoaded() && md.equals(cur) ? PlaybackService.stateSeg : 0;
-            PlaybackService.play(a, bid, Math.max(0, ch), md, Math.max(0, sg));
-            Prefs.setLastMode(a, md);
-            Ui.toast(a, "已切换为「" + ScriptBuilder.modeLabel(md) + "」 · " + ScriptBuilder.modeHint(md));
-            forceRefresh();
+            PlaybackSheets.gateMode(a, bid, md, new Runnable() {
+                @Override
+                public void run() {
+                    int ch = isLoaded() ? PlaybackService.stateChapter : Prefs.lastPlayChapter(a);
+                    int sg = isLoaded() && md.equals(cur) ? PlaybackService.stateSeg : 0;
+                    PlaybackService.play(a, bid, Math.max(0, ch), md, Math.max(0, sg));
+                    Prefs.setLastMode(a, md);
+                    Ui.toast(a, "已切换为「" + ScriptBuilder.modeLabel(md) + "」 · " + ScriptBuilder.modeHint(md));
+                    forceRefresh();
+                }
+            });
         }
 
         // ------------------------------------------------------------ actions
@@ -1579,8 +1933,8 @@ public final class PlaybackConsole {
             if (!newCoverKey.equals(coverKey)) {
                 coverKey = newCoverKey;
                 coverBox.removeAllViews();
-                View cover = Ui.bookCover(a, book == null ? "诺眠" : title, author, 190, 190, 22, coverFile);
-                coverBox.addView(cover, new FrameLayout.LayoutParams(dp(190), dp(190)));
+                View cover = Ui.bookCover(a, book == null ? "诺眠" : title, author, COVER_SIZE_DP, COVER_SIZE_DP, 24, coverFile);
+                coverBox.addView(cover, new FrameLayout.LayoutParams(dp(COVER_SIZE_DP), dp(COVER_SIZE_DP)));
                 coverBox.setElevation(dp(8));
             }
             bookTint = Ui.COVER_GRADS[Ui.coverIndex(book == null ? "诺眠" : title)][0];
@@ -1606,10 +1960,14 @@ public final class PlaybackConsole {
                 updateBookHighlight(seg);
             }
             if (bookTextHint != null) {
-                String hint = loaded ? "上下滑动看更多 · 轻点文字进入看书朗读 ›" : "上下滑动看更多 · 轻点上方提示开始播放";
+                boolean priv = loaded && !ScriptBuilder.MODE_READ.equals(ScriptBuilder.normalizeMode(PlaybackService.stateMode));
+                String hint = loaded
+                        ? (priv ? "隐私保护 · 仅显示当前正在朗读的这一句" : "上下滑动看更多 · 轻点文字进入看书朗读 ›")
+                        : "上下滑动看更多 · 轻点上方提示开始播放";
                 if (!hint.equals(bookTextHint.getText().toString())) {
                     bookTextHint.setText(hint);
                 }
+                bookTextHint.setClickable(!priv);
             }
 
             // seek + times
@@ -1640,9 +1998,7 @@ public final class PlaybackConsole {
 
             // play glyph
             String g = loaded ? (PlaybackService.statePlaying ? "Ⅱ" : (PlaybackService.statePreparing ? "…" : "▶")) : "▶";
-            if (!g.equals(btnPlay.getText().toString())) {
-                btnPlay.setText(g);
-            }
+            setCtlGlyph(btnPlay, g, 26);
             btnPlay.setContentDescription(loaded && PlaybackService.statePlaying ? "暂停" : "播放");
             btnPrev.setAlpha(loaded ? 1f : 0.55f);
             btnNext.setAlpha(loaded ? 1f : 0.55f);
@@ -1746,6 +2102,13 @@ public final class PlaybackConsole {
                 bookTextView.setText("朗读时显示原文已关闭\n可在「播放设置 → 本篇」重新开启");
                 return;
             }
+            // v1.2 隐私保护：除通读外，AI 整理后的朗读文本属于隐私内容，
+            // 模式界面只能查看当前正在朗读的那一句（不能上滑/点击查看完整文稿）。
+            String modeNow = ScriptBuilder.normalizeMode(PlaybackService.stateMode);
+            if (!ScriptBuilder.MODE_READ.equals(modeNow)) {
+                renderPrivateSentence(Math.max(0, Math.min(sc.segs.size() - 1, PlaybackService.stateSeg)));
+                return;
+            }
             SpannableStringBuilder sb = new SpannableStringBuilder();
             int n = sc.segs.size();
             int[] offs = new int[n + 1];
@@ -1768,7 +2131,45 @@ public final class PlaybackConsole {
             bookTextView.setText(bookSpannable);
         }
 
+        /**
+         * v1.2 非通读模式（扮演读书 / 说书 / 哄睡故事）的隐私展示：仅显示当前正在朗读的这一句，
+         * 不渲染整章整理文稿，也禁止通过上滑或点击进入查看完整改编文本。
+         */
+        private void renderPrivateSentence(int seg) {
+            ScriptBuilder.ChapterScript sc = PlaybackService.stateScript;
+            if (sc == null || sc.segs == null || sc.segs.isEmpty()) {
+                bookTextView.setText("正在准备当前句…");
+                return;
+            }
+            int idx = Math.max(0, Math.min(sc.segs.size() - 1, seg));
+            ScriptBuilder.Seg s = sc.segs.get(idx);
+            String text = s == null || s.text == null ? "" : s.text.trim();
+            if (text.length() == 0) {
+                text = "……";
+            }
+            bookSpannable = null;
+            bookOffsets = new int[0];
+            bookHL = null;
+            lastBookSeg = idx;
+            SpannableStringBuilder sb = new SpannableStringBuilder(text);
+            int en = sb.length();
+            if (en > 0) {
+                sb.setSpan(new ForegroundColorSpan(Ui.TEXT), 0, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new StyleSpan(Typeface.BOLD), 0, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            bookTextView.setText(sb);
+            bookTextScroll.scrollTo(0, 0);
+        }
+
         private void updateBookHighlight(int seg) {
+            String modeNow = ScriptBuilder.normalizeMode(PlaybackService.stateMode);
+            if (!ScriptBuilder.MODE_READ.equals(modeNow)) {
+                int cur = seg < 0 ? 0 : seg;
+                if (cur != lastBookSeg) {
+                    renderPrivateSentence(cur);
+                }
+                return;
+            }
             if (bookSpannable == null || bookOffsets == null || bookOffsets.length < 2) {
                 return;
             }
@@ -1808,7 +2209,9 @@ public final class PlaybackConsole {
                         }
                         int off = Math.max(0, Math.min(st, bookTextView.length()));
                         int line = bookTextView.getLayout().getLineForOffset(off);
-                        int y = bookTextView.getLayout().getLineTop(line) - bookTextScroll.getHeight() / 3;
+                        int lineCenter = bookTextView.getPaddingTop()
+                                + (bookTextView.getLayout().getLineTop(line) + bookTextView.getLayout().getLineBottom(line)) / 2;
+                        int y = lineCenter - bookTextScroll.getHeight() / 2;
                         bookTextScroll.smoothScrollTo(0, Math.max(0, y));
                     }
                 });
@@ -1855,9 +2258,7 @@ public final class PlaybackConsole {
             musicIsPlaying = playing;
             musicStatusWord = playing ? "正在播放" : (paused ? "已暂停" : "未播放");
             String g = playing ? "Ⅱ" : "▶";
-            if (!g.equals(musicPlay.getText().toString())) {
-                musicPlay.setText(g);
-            }
+            setCtlGlyph(musicPlay, g, 26);
             musicPlay.setContentDescription(playing ? "暂停音乐" : "播放音乐");
 
             int dur = musicDur();
@@ -1891,6 +2292,13 @@ public final class PlaybackConsole {
                 }
             }
 
+            if (musicLyricTv != null) {
+                float curSp = lyricFontSp();
+                if (Math.abs(curSp - lastAppliedLyricSp) > 0.01f) {
+                    lastAppliedLyricSp = curSp;
+                    musicLyricTv.setTextSize(Math.max(12f, curSp - 2f));
+                }
+            }
             updateMusicHighlight(pos, playing || paused);
         }
 
@@ -1962,7 +2370,7 @@ public final class PlaybackConsole {
                 musicCoverIv.setImageDrawable(null);
                 musicCoverGlyph.setVisibility(View.VISIBLE);
                 musicCoverLabel.setVisibility(View.GONE);
-                musicCoverBox.setBackground(Ui.bgGradient(grad[0], grad[1], 22, a));
+                musicCoverBox.setBackground(Ui.bgGradient(grad[0], grad[1], 24, a));
                 musicLyricTv.setText("曲库还没有音乐\n\n点右上角「⋯」进入音乐页，在「歌词·曲库」导入本机音频（mp3 / m4a / wav / flac），\n再到「资产」点击这首歌导入对应的 .lrc 歌词，即可在这里看到同步歌词。");
                 musicTextHint.setText("上下滑动歌词 · 轻点进入全屏歌词 / 导入音乐");
                 return;
@@ -1978,7 +2386,7 @@ public final class PlaybackConsole {
             int[] grad = Ui.COVER_GRADS[Ui.coverIndex(nm) % Ui.COVER_GRADS.length];
             musicTint = grad[0];
             if (m.cover != null) {
-                musicCoverBox.setBackground(Ui.bg(Ui.CARD, 22, a));
+                musicCoverBox.setBackground(Ui.bg(Ui.CARD, 24, a));
                 musicCoverIv.setImageBitmap(m.cover);
                 musicCoverIv.setVisibility(View.VISIBLE);
                 musicCoverGlyph.setVisibility(View.GONE);
@@ -1986,7 +2394,7 @@ public final class PlaybackConsole {
             } else {
                 musicCoverIv.setImageDrawable(null);
                 musicCoverIv.setVisibility(View.GONE);
-                musicCoverBox.setBackground(Ui.bgGradient(grad[0], grad[1], 22, a));
+                musicCoverBox.setBackground(Ui.bgGradient(grad[0], grad[1], 24, a));
                 musicCoverGlyph.setVisibility(View.VISIBLE);
                 musicCoverLabel.setText(t);
                 musicCoverLabel.setVisibility(View.VISIBLE);
@@ -1995,9 +2403,9 @@ public final class PlaybackConsole {
             MusicMeta.Lyrics ly = MusicMeta.lyrics(a, nm);
             musicLyrics = ly;
             if (ly.isEmpty()) {
-                musicLyricTv.setText("暂无歌词\n\n正在自动联网匹配歌词（按歌名 / 歌手检索免费歌词并保存为 .lrc）；\n也可以到「资产」或音乐页「歌词·曲库」点击这首歌手动导入对应的 .lrc 歌词文件。\n导入后这里会显示时间轴歌词，同时也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
-                musicTextHint.setText("暂无歌词 · 正在自动匹配歌词 · 上下滑动 · 轻点进入全屏歌词");
-                requestOnlineLrc(nm, false);
+                musicLyricTv.setText("暂无歌词\n\n轻点这里进入音乐页「歌词·曲库」，点击「联网匹配歌词」后才会联网检索（按歌名 / 歌手双向匹配并保存为同名 .lrc 仅供本机显示）；\n也可以导入本地 .lrc 歌词文件或手动编辑歌词。\n歌词版权归原权利人所有；第三方兜底来源默认关闭，可在「歌词匹配与第三方来源说明」中查看并主动启用。");
+                musicTextHint.setText("暂无歌词 · 轻点进入音乐页手动联网匹配 / 导入 / 编辑歌词");
+                // v1.2: 联网匹配只能由用户主动触发，这里不再自动请求。
                 return;
             }
             if (!ly.synced || ly.lines.isEmpty()) {
@@ -2036,17 +2444,12 @@ public final class PlaybackConsole {
                 return;
             }
             int idx = musicLyrics.indexAt(pos);
-            if (idx == musicActiveLine) {
+            boolean sweep = wordSweepEnabled();
+            boolean lineChanged = (idx != musicActiveLine);
+            if (!lineChanged && (!sweep || !active || idx < 0)) {
                 return;
             }
             int old = musicActiveLine;
-            musicActiveLine = idx;
-            if (musicHL != null) {
-                for (int i = 0; i < musicHL.length; i++) {
-                    musicSpannable.removeSpan(musicHL[i]);
-                }
-                musicHL = null;
-            }
             if (idx >= 0 && idx < musicLineStarts.length) {
                 int st = musicLineStarts[idx];
                 int en = idx + 1 < musicLineStarts.length ? musicLineStarts[idx + 1] - 1 : musicSpannable.length();
@@ -2054,17 +2457,48 @@ public final class PlaybackConsole {
                     en = Math.min(musicSpannable.length(), st + 1);
                 }
                 en = Math.min(en, musicSpannable.length());
+                int lineLen = Math.max(0, en - st);
+                int lit = lineLen;
+                if (sweep && lineLen > 1 && idx < musicLyrics.lines.size()) {
+                    int startMs = musicLyrics.lines.get(idx).timeMs;
+                    int nextMs = (idx + 1 < musicLyrics.lines.size()) ? musicLyrics.lines.get(idx + 1).timeMs : (startMs + Math.max(1800, lineLen * 320));
+                    int rawGap = Math.max(500, nextMs - startMs);
+                    // 避免间奏长留白把单行拖成龟速：按自然演唱节奏（约 330ms/字）封顶
+                    int singDur = Math.min(rawGap, Math.max(1200, lineLen * 330));
+                    float frac = Math.max(0f, Math.min(1f, (pos - startMs) / (float) singDur));
+                    lit = Math.max(1, Math.min(lineLen, (int) Math.ceil(frac * lineLen)));
+                }
+                // 同一行且点亮字数未变化：直接跳过，零重绘零卡顿
+                if (!lineChanged && lit == lastSweepLit) {
+                    return;
+                }
+                musicActiveLine = idx;
+                lastSweepLit = lit;
+                if (musicHL != null) {
+                    for (int i = 0; i < musicHL.length; i++) {
+                        musicSpannable.removeSpan(musicHL[i]);
+                    }
+                    musicHL = null;
+                }
                 if (st < en) {
-                    ForegroundColorSpan fg = new ForegroundColorSpan(Ui.BRAND);
                     StyleSpan bold = new StyleSpan(Typeface.BOLD);
                     RelativeSizeSpan rs = new RelativeSizeSpan(1.12f);
-                    musicSpannable.setSpan(fg, st, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     musicSpannable.setSpan(bold, st, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     musicSpannable.setSpan(rs, st, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    musicHL = new Object[]{fg, bold, rs};
+                    if (sweep && lineLen > 1 && lit < lineLen) {
+                        ForegroundColorSpan fgLit = new ForegroundColorSpan(Ui.BRAND);
+                        ForegroundColorSpan fgRest = new ForegroundColorSpan(Ui.alpha(Ui.TEXT, 0.72f));
+                        musicSpannable.setSpan(fgLit, st, st + lit, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        musicSpannable.setSpan(fgRest, st + lit, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        musicHL = new Object[]{fgLit, fgRest, bold, rs};
+                    } else {
+                        ForegroundColorSpan fg = new ForegroundColorSpan(Ui.BRAND);
+                        musicSpannable.setSpan(fg, st, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        musicHL = new Object[]{fg, bold, rs};
+                    }
                 }
                 musicLyricTv.setText(musicSpannable);
-                if (active && SystemClock.uptimeMillis() >= musicHoldUntil) {
+                if (lineChanged && active && SystemClock.uptimeMillis() >= musicHoldUntil) {
                     final int off = st;
                     musicTextScroll.post(new Runnable() {
                         @Override
@@ -2074,13 +2508,23 @@ public final class PlaybackConsole {
                             }
                             int o = Math.max(0, Math.min(off, musicLyricTv.length()));
                             int line = musicLyricTv.getLayout().getLineForOffset(o);
-                            int y = musicLyricTv.getLayout().getLineTop(line) - musicTextScroll.getHeight() / 3;
+                            int lineCenter = musicLyricTv.getPaddingTop()
+                                    + (musicLyricTv.getLayout().getLineTop(line) + musicLyricTv.getLayout().getLineBottom(line)) / 2;
+                            int y = lineCenter - musicTextScroll.getHeight() / 2;
                             musicTextScroll.smoothScrollTo(0, Math.max(0, y));
                         }
                     });
                 }
             } else if (old != -2) {
-                musicLyricTv.setText(musicSpannable);
+                musicActiveLine = idx;
+                lastSweepLit = -1;
+                if (musicHL != null) {
+                    for (int i = 0; i < musicHL.length; i++) {
+                        musicSpannable.removeSpan(musicHL[i]);
+                    }
+                    musicHL = null;
+                }
+                musicLyricTv.setText(musicSpannable, TextView.BufferType.SPANNABLE);
             }
         }
 
@@ -2089,13 +2533,21 @@ public final class PlaybackConsole {
         private void refreshChrome() {
             int page = pager.getPage();
             if (page == 0) {
-                statusTv.setText(bookStatusWord + " · " + bookStatusVoice);
-                statusDot.setBackground(Ui.bg(bookIsPlaying ? Ui.OK : Ui.TEXT3, 999, a));
+                if (statusTv != null) {
+                    statusTv.setText(bookStatusWord + " · " + bookStatusVoice);
+                }
+                if (statusDot != null) {
+                    statusDot.setBackground(Ui.bg(bookIsPlaying ? Ui.OK : Ui.TEXT3, 999, a));
+                }
                 moreTop.setContentDescription("更多播放设置");
             } else {
-                String st = musicStatusWord + (musicDisplayTitle != null && musicDisplayTitle.length() > 0 ? " · " + musicDisplayTitle : "");
-                statusTv.setText(st);
-                statusDot.setBackground(Ui.bg(musicIsPlaying ? Ui.OK : Ui.TEXT3, 999, a));
+                if (statusTv != null) {
+                    String st = musicStatusWord + (musicDisplayTitle != null && musicDisplayTitle.length() > 0 ? " · " + musicDisplayTitle : "");
+                    statusTv.setText(st);
+                }
+                if (statusDot != null) {
+                    statusDot.setBackground(Ui.bg(musicIsPlaying ? Ui.OK : Ui.TEXT3, 999, a));
+                }
                 moreTop.setContentDescription("打开音乐页");
             }
             int tint = page == 0 ? bookTint : musicTint;

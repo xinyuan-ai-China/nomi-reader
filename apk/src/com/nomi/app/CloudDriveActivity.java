@@ -22,15 +22,16 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * v1.1.0 云盘 / NAS 导入页（PRO）：配置 WebDAV 或 HTTP 文件目录 / JSON 索引，浏览目录并把文件直接下载到本应用：
- * EPUB / TXT 导入书库，音频导入音乐库；PDF / DOCX 必须已配置用户的 AI API，提取文本后整理为阅读版再入书库。
- * 说明：本应用只做文件下载与本地导入，不提供云阅读；账号密码只保存在本机。
+ * v5 屏 35「云盘 · NAS 导入」（PRO）：
+ * 支持 WebDAV / NAS、HTTP 文件目录 / JSON 索引；凭据仅保存在本机。
+ * 浏览目录后把文件下载到本应用并导入：EPUB / TXT 入书库，音频入音乐库；
+ * PDF / DOCX 使用用户自配的 AI API 提取文本并整理为阅读版后入书库（原始文件保留在本机）。
  */
 public final class CloudDriveActivity extends Activity {
 
     private EditText eUrl, eUser, ePass, eToken;
-    private TextView typeWebDav, typeHttp, status, llmHint;
-    private LinearLayout listBox;
+    private TextView typeWebDav, typeHttp, status, aiTag;
+    private LinearLayout tokenWrap, listBox;
     private String type = "webdav";
     private String baseUrl = "";
     private String currentUrl = "";
@@ -67,26 +68,35 @@ public final class CloudDriveActivity extends Activity {
     private View build() {
         LinearLayout root = Ui.col(this);
         root.setBackground(Ui.pageBg(this));
-        root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // ---- 顶栏：返回圆钮 + 「云盘 · NAS 导入」 + PRO 金色标签
         LinearLayout top = Ui.row(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
-        TextView title = Ui.tv(this, "云盘 · NAS 导入", 15, Ui.TEXT, true);
-        title.setPadding(dp(10), 0, 0, 0);
-        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView pro = Ui.tv(this, "PRO", 10, 0xFFB8863B, true);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        TextView title = Ui.tv(this, "云盘 · NAS 导入", 15.5f, Ui.TEXT, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = dp(10);
+        top.addView(title, tlp);
+        TextView pro = Ui.tv(this, "PRO", 9.5f, Ui.GOLD, true);
+        pro.setLetterSpacing(0.08f);
         pro.setPadding(dp(8), dp(3), dp(8), dp(3));
-        pro.setBackground(Ui.bg(Ui.BRAND_SOFT, 8, this));
+        pro.setBackground(Ui.bg(Ui.GOLD_SOFT, 8, this));
         top.addView(pro);
         root.addView(top, Ui.lpMatchWrap());
 
@@ -96,23 +106,25 @@ public final class CloudDriveActivity extends Activity {
         LinearLayout page = Ui.col(this);
         page.setPadding(dp(20), dp(4), dp(20), dp(24));
 
-        TextView intro = Ui.tv(this, "直接连接你的第三方云盘 / NAS（WebDAV 或 HTTP 文件目录 / JSON 索引），把文件下载到本应用后本地查看或收听，不采用云端在线阅读。支持格式：EPUB、TXT、MP3、M4A、FLAC、WAV、OGG、AAC；PDF / DOCX 必须先配置你自己的 AI API，提取文本并整理成阅读版后加入书库（原始文件保留在本机）。", 11.5f, Ui.TEXT3, false);
-        intro.setLineSpacing(dp(2), 1.45f);
-        page.addView(intro, Ui.lpMatchWrap());
-
-        LinearLayout card = Ui.cardBox(this, 14, 14, 14);
-        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
-        clp.topMargin = dp(12);
-        clp.bottomMargin = dp(10);
-        card.setLayoutParams(clp);
-
-        LinearLayout typeRow = Ui.row(this);
-        typeWebDav = Ui.chip(this, "WebDAV / NAS", true);
-        typeWebDav.setTextSize(12);
-        typeWebDav.setPadding(dp(14), dp(7), dp(14), dp(7));
-        typeHttp = Ui.chip(this, "HTTP 目录 / JSON", false);
-        typeHttp.setTextSize(12);
-        typeHttp.setPadding(dp(14), dp(7), dp(14), dp(7));
+        // ---- 数据源类型分段：WebDAV / NAS  ｜  HTTP 目录 / JSON
+        LinearLayout seg = Ui.row(this);
+        seg.setBackground(Ui.bg(Ui.FILL, 999, this));
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        typeWebDav = new TextView(this);
+        typeWebDav.setText("WebDAV / NAS");
+        typeHttp = new TextView(this);
+        typeHttp.setText("HTTP 目录 / JSON");
+        TextView[] tabs = {typeWebDav, typeHttp};
+        for (int i = 0; i < tabs.length; i++) {
+            TextView t = tabs[i];
+            t.setTextSize(12.5f);
+            t.setGravity(Gravity.CENTER);
+            t.setClickable(true);
+            t.setFocusable(true);
+            t.setContentDescription(t.getText().toString());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            seg.addView(t, lp);
+        }
         typeWebDav.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -127,34 +139,63 @@ public final class CloudDriveActivity extends Activity {
                 refreshTypeChips();
             }
         });
-        typeRow.addView(typeWebDav, Ui.lpWrap());
-        LinearLayout.LayoutParams gap = Ui.lpWrap();
-        gap.leftMargin = dp(8);
-        typeRow.addView(typeHttp, gap);
-        card.addView(typeRow, Ui.lpMatchWrap());
+        LinearLayout.LayoutParams seglp = Ui.lpMatchWrap();
+        seglp.bottomMargin = dp(10);
+        page.addView(seg, seglp);
 
-        card.addView(fieldLabel("地址（WebDAV 目录 / HTTP 目录页 / 单文件直链）"));
-        eUrl = input("https://nas.example.com/dav/books/ 或 https://example.com/files/", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        // ---- 连接配置卡（凭据仅存本机）
+        LinearLayout card = Ui.cardBox(this, 16, 13, 12);
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.bottomMargin = dp(10);
+        card.setLayoutParams(clp);
+
+        LinearLayout cfgHead = Ui.row(this);
+        cfgHead.setGravity(Gravity.CENTER_VERTICAL);
+        cfgHead.addView(Ui.icon(this, "cloud-nas", Ui.BRAND, 15));
+        TextView cfgTitle = Ui.tv(this, "连接配置（仅存本机）", 12.5f, Ui.TEXT, true);
+        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ctlp.leftMargin = dp(6);
+        cfgHead.addView(cfgTitle, ctlp);
+        aiTag = Ui.tv(this, "AI 转阅读就绪", 9.5f, Ui.OK, true);
+        aiTag.setPadding(dp(7), dp(2), dp(7), dp(2));
+        aiTag.setBackground(Ui.bg(Ui.OK_SOFT, 999, this));
+        cfgHead.addView(aiTag);
+        card.addView(cfgHead, Ui.lpMatchWrap());
+
+        card.addView(fieldLabel("目录地址"));
+        eUrl = input("https://nas.example.com/dav/books/", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        eUrl.setTypeface(Ui.MONO);
+        eUrl.setTextSize(11f);
         card.addView(eUrl, Ui.lpMatchWrap());
-        card.addView(fieldLabel("用户名（WebDAV 账号，可留空）"));
-        eUser = input("NAS / 云盘用户名", InputType.TYPE_CLASS_TEXT);
-        card.addView(eUser, Ui.lpMatchWrap());
-        card.addView(fieldLabel("密码 / 应用专用密码（WebDAV，可留空）"));
-        ePass = input("密码（仅保存在本机）", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        card.addView(ePass, Ui.lpMatchWrap());
-        card.addView(fieldLabel("访问令牌 Token（HTTP 目录可选，格式：Bearer xxx）"));
-        eToken = input("可选：Bearer xxxxx", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        card.addView(eToken, Ui.lpMatchWrap());
 
-        llmHint = Ui.tv(this, "", 11, Ui.TEXT3, false);
-        llmHint.setLineSpacing(dp(2), 1.4f);
-        LinearLayout.LayoutParams llp = Ui.lpMatchWrap();
-        llp.topMargin = dp(8);
-        card.addView(llmHint, llp);
+        // 用户名 + 密码 两列并排
+        LinearLayout credRow = Ui.row(this);
+        credRow.setGravity(Gravity.TOP);
+        LinearLayout colUser = Ui.col(this);
+        colUser.addView(fieldLabel("用户名"));
+        eUser = input("NAS 账号", InputType.TYPE_CLASS_TEXT);
+        colUser.addView(eUser, Ui.lpMatchWrap());
+        LinearLayout colPass = Ui.col(this);
+        LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pclp.leftMargin = dp(8);
+        colPass.setLayoutParams(pclp);
+        colPass.addView(fieldLabel("密码 / Token"));
+        ePass = input("••••••••", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        colPass.addView(ePass, Ui.lpMatchWrap());
+        credRow.addView(colUser, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        credRow.addView(colPass);
+        card.addView(credRow, Ui.lpMatchWrap());
 
-        TextView browse = Ui.primaryBtn(this, "保存并浏览目录", 44);
+        // HTTP 目录可选访问令牌（仅 HTTP 模式显示，避免占满卡片）
+        tokenWrap = Ui.col(this);
+        tokenWrap.addView(fieldLabel("访问令牌 Token（可选）"));
+        eToken = input("Bearer xxxxx", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tokenWrap.addView(eToken, Ui.lpMatchWrap());
+        card.addView(tokenWrap, Ui.lpMatchWrap());
+
+        TextView browse = Ui.primaryBtn(this, "保存并浏览目录", 42);
         LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
-        blp.topMargin = dp(12);
+        blp.topMargin = dp(10);
         browse.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -162,20 +203,27 @@ public final class CloudDriveActivity extends Activity {
             }
         });
         card.addView(browse, blp);
-        page.addView(card, Ui.lpMatchWrap());
+        page.addView(card);
 
-        status = Ui.tv(this, "", 11.5f, Ui.TEXT3, false);
-        status.setLineSpacing(dp(2), 1.4f);
-        page.addView(status, Ui.lpMatchWrap());
+        // ---- 目录源条：路径 / 数量 统计 + 右侧操作提示
+        LinearLayout srcbar = Ui.row(this);
+        srcbar.setGravity(Gravity.CENTER_VERTICAL);
+        srcbar.setPadding(dp(2), dp(2), dp(2), dp(6));
+        status = Ui.tv(this, "", 11.5f, Ui.TEXT2, false);
+        status.setLineSpacing(dp(2), 1.35f);
+        srcbar.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView hint = Ui.tv(this, "点击下载导入", 10.5f, Ui.TEXT3, false);
+        LinearLayout.LayoutParams hlp = Ui.lpWrap();
+        hlp.leftMargin = dp(8);
+        srcbar.addView(hint, hlp);
+        page.addView(srcbar, Ui.lpMatchWrap());
 
         listBox = Ui.col(this);
-        LinearLayout.LayoutParams lbp = Ui.lpMatchWrap();
-        lbp.topMargin = dp(8);
-        page.addView(listBox, lbp);
+        page.addView(listBox, Ui.lpMatchWrap());
 
-        TextView legal = Ui.tv(this, "合规提示：请仅下载你拥有权利或已获合法授权的内容。文件由你指定的第三方服务器提供，本应用不托管、不审核其内容；因下载、转换或使用产生的版权等责任由你自行承担。PDF / DOCX 转换会把提取的文本发送给你自己配置的 AI 接口，请勿处理你无权上传的保密内容。", 11, Ui.TEXT3, false);
+        TextView legal = Ui.tv(this, "合规提示：请仅下载你拥有权利或已获合法授权的内容。文件由你指定的第三方服务器提供，本应用不托管、不审核其内容；因下载、转换或使用产生的版权等责任由你自行承担。PDF / DOCX 转换会把提取的文本发送给你自己配置的 AI 接口，请勿处理你无权上传的保密内容。", 10.5f, Ui.TEXT3, false);
         legal.setLineSpacing(dp(2), 1.45f);
-        legal.setPadding(0, dp(14), 0, 0);
+        legal.setPadding(0, dp(16), 0, 0);
         page.addView(legal, Ui.lpMatchWrap());
 
         sv.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -197,8 +245,8 @@ public final class CloudDriveActivity extends Activity {
         e.setHintTextColor(Ui.TEXT3);
         e.setSingleLine(true);
         e.setInputType(type);
-        e.setPadding(dp(10), dp(9), dp(10), dp(9));
-        e.setBackground(Ui.bg(Ui.FILL, 10, this));
+        e.setPadding(dp(11), dp(9), dp(11), dp(9));
+        e.setBackground(Ui.bg(Ui.FILL, 11, this));
         return e;
     }
 
@@ -208,25 +256,32 @@ public final class CloudDriveActivity extends Activity {
         }
         styleChip(typeWebDav, "webdav".equals(type));
         styleChip(typeHttp, "http".equals(type));
+        if (tokenWrap != null) {
+            tokenWrap.setVisibility("http".equals(type) ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void styleChip(TextView chip, boolean on) {
-        chip.setBackground(Ui.bg(on ? Ui.BRAND_SOFT : Ui.FILL, 999, this));
+        chip.setBackground(Ui.bg(on ? Ui.BRAND_SOFT : 0x00000000, 999, this));
         chip.setTextColor(on ? Ui.BRAND : Ui.TEXT2);
+        chip.setTypeface(on ? Ui.SANS_BOLD : Ui.SANS_MEDIUM);
+        chip.setSelected(on);
     }
 
     private void refreshLlmHint() {
-        if (llmHint == null) {
+        if (aiTag == null) {
             return;
         }
         LlmClient.LlmConfig cfg = Prefs.llm(this);
         boolean ok = cfg != null && cfg.ok();
         if (ok) {
-            llmHint.setText("AI API 已配置（" + (cfg.model == null ? "" : cfg.model) + "）：PDF / DOCX 可下载后提取文本，经你的 API 转为阅读版；费用由你的 API 账户承担。");
-            llmHint.setTextColor(Ui.TEXT3);
+            aiTag.setText("AI 转阅读就绪");
+            aiTag.setTextColor(Ui.OK);
+            aiTag.setBackground(Ui.bg(Ui.OK_SOFT, 999, this));
         } else {
-            llmHint.setText("尚未配置 AI API：PDF / DOCX 必须先在「我的 → 高级与开发者」填写 Base URL、API Key 与模型，才能转为阅读版；EPUB / TXT / 音频不受影响。");
-            llmHint.setTextColor(Ui.WARN);
+            aiTag.setText("AI 未配置");
+            aiTag.setTextColor(Ui.WARN);
+            aiTag.setBackground(Ui.bg(Ui.WARN_SOFT, 999, this));
         }
     }
 
@@ -292,9 +347,22 @@ public final class CloudDriveActivity extends Activity {
                 fileCount++;
             }
         }
-        status.setText("共 " + entries.size() + " 项（含 " + fileCount + " 个可用文件）。点击文件下载并导入；仅显示可导入格式与目录。\n当前目录：" + currentUrl);
+        // 源条：当前路径 · 共 N 项（M 个可用）
+        String path = "/";
+        try {
+            path = new java.net.URL(currentUrl).getPath();
+            if (path == null || path.length() == 0) {
+                path = "/";
+            }
+        } catch (Throwable ignored) {
+        }
+        if (path.length() > 28) {
+            path = "…" + path.substring(path.length() - 27);
+        }
+        status.setText(path + " · 共 " + entries.size() + " 项（" + fileCount + " 个可用）");
+
         if (canUp) {
-            listBox.addView(entryRow("↑", "返回上级目录", parentUrl(currentUrl), false, new View.OnClickListener() {
+            listBox.addView(entryRow("folder", "返回上级目录", "目录 · 点击返回", false, null, false, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     currentUrl = parentUrl(currentUrl);
@@ -308,21 +376,15 @@ public final class CloudDriveActivity extends Activity {
         if (entries.isEmpty()) {
             TextView empty = Ui.tv(this, "该目录下没有找到支持的书籍 / 音频 / PDF / Word 文件，或服务器未返回可解析的目录列表。", 12, Ui.TEXT3, false);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(8), dp(24), dp(8), dp(24));
+            empty.setLineSpacing(dp(2), 1.45f);
+            empty.setPadding(dp(12), dp(26), dp(12), dp(26));
+            empty.setBackground(Ui.bg(Ui.CARD, 12, this));
             listBox.addView(empty, Ui.lpMatchWrap());
             return;
         }
         for (final CloudDrive.Entry e : entries) {
             if (e.dir) {
-                String sub = "目录";
-                try {
-                    sub = "目录 · " + new java.net.URL(e.url).getPath();
-                } catch (Throwable ignored) {
-                }
-                if (sub.length() > 70) {
-                    sub = sub.substring(0, 70) + "…";
-                }
-                listBox.addView(entryRow("▸", e.name, sub, false, new View.OnClickListener() {
+                listBox.addView(entryRow("folder", e.name, "目录 · 点击进入", false, null, false, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         currentUrl = e.url;
@@ -330,12 +392,20 @@ public final class CloudDriveActivity extends Activity {
                     }
                 }));
             } else {
-                String ext = CloudDrive.extOf(e.name).toUpperCase(Locale.ROOT);
-                String tag = CloudDrive.needsAi(e.name) ? (ext + " · 需 AI API 转阅读版") : (CloudDrive.isAudio(e.name) ? ext + " · 音频" : ext + " · 书籍");
-                if (e.size > 0) {
-                    tag += " · " + humanSize(e.size);
+                final boolean needsAi = CloudDrive.needsAi(e.name);
+                final boolean audio = CloudDrive.isAudio(e.name);
+                String iconName = needsAi ? "pdf" : (audio ? "music" : "assets");
+                String size = e.size > 0 ? humanSize(e.size) + " · " : "";
+                String sub;
+                if (needsAi) {
+                    sub = size + "需自配 AI API 转阅读版";
+                } else if (audio) {
+                    sub = size + "音频 · 下载并导入";
+                } else {
+                    sub = size + "书籍 · 下载并导入";
                 }
-                listBox.addView(entryRow(CloudDrive.isAudio(e.name) ? "♪" : "▤", e.name, tag, CloudDrive.needsAi(e.name), new View.OnClickListener() {
+                String action = needsAi ? "转阅读版" : "导入";
+                listBox.addView(entryRow(iconName, e.name, sub, needsAi, action, needsAi, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         confirmDownload(e);
@@ -374,34 +444,65 @@ public final class CloudDriveActivity extends Activity {
         return String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0));
     }
 
-    private View entryRow(String glyph, String name, String sub, boolean warn, View.OnClickListener click) {
+    /**
+     * v5 目录行：左侧双色图标盒按类型区分（folder / assets / pdf / music）+ 文件名 / 元信息 + 右侧「导入 / 转阅读版」胶囊或 chev。
+     */
+    private View entryRow(String iconName, String name, String sub, boolean warn, String action, boolean ghost, View.OnClickListener click) {
+        boolean music = "music".equals(iconName);
+        int fg = warn ? Ui.WARN : (music ? Ui.GOLD : Ui.BRAND);
+        int boxBg = warn ? Ui.WARN_SOFT : (music ? Ui.GOLD_SOFT : Ui.BRAND_SOFT);
+
         LinearLayout row = Ui.row(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(Ui.bg(Ui.CARD, 12, this));
-        row.setElevation(dp(2));
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setElevation(dp(1));
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
         lp.bottomMargin = dp(7);
         row.setLayoutParams(lp);
-        TextView ic = Ui.tv(this, glyph, 15, warn ? Ui.WARN : Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(warn ? Ui.bgSoft(Ui.WARN) : Ui.BRAND_SOFT, 10, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(boxBg, 10, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(16), dp(16));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, iconName, fg, 16), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        clp.leftMargin = dp(11);
+        clp.leftMargin = dp(10);
         col.setLayoutParams(clp);
-        TextView nt = Ui.tv(this, name, 13, Ui.TEXT, false);
+        TextView nt = Ui.tv(this, name, 13, Ui.TEXT, true);
         nt.setSingleLine(true);
         nt.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         col.addView(nt);
         TextView st = Ui.tv(this, sub, 10.5f, warn ? Ui.WARN : Ui.TEXT3, false);
         st.setSingleLine(true);
-        st.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        st.setEllipsize(TextUtils.TruncateAt.END);
+        st.setPadding(0, dp(2), 0, 0);
         col.addView(st);
         row.addView(col);
+
+        if (action != null && action.length() > 0) {
+            TextView btn = Ui.tv(this, action, 11, ghost ? Ui.TEXT2 : Ui.BRAND, true);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(10), dp(5), dp(10), dp(5));
+            if (ghost) {
+                btn.setBackground(Ui.bgStroke(0x00000000, 999, Ui.LINE, 0.7f, this));
+            } else {
+                btn.setBackground(Ui.bg(Ui.BRAND_SOFT, 999, this));
+            }
+            LinearLayout.LayoutParams blp = Ui.lpWrap();
+            blp.leftMargin = dp(8);
+            row.addView(btn, blp);
+        } else {
+            LinearLayout.LayoutParams cl = Ui.lpWrap();
+            cl.leftMargin = dp(6);
+            row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15), cl);
+        }
         row.setClickable(true);
         row.setFocusable(true);
+        row.setContentDescription(name + (action == null ? "" : "，" + action));
         row.setOnClickListener(click);
         return row;
     }

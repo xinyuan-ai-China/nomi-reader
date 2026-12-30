@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -37,6 +38,8 @@ public final class Ui {
     public static final String THEME_SYSTEM = "system";
     public static final String THEME_LIGHT = "light";
     public static final String THEME_DARK = "dark";
+    public static final String THEME_CNY = "cny";
+    public static final String THEME_XMAS = "xmas";
     public static final String PREFS = "nomi_ui";
     public static final String KEY_THEME = "theme_mode";
     public static final String KEY_NOTIFY = "notify_replies";
@@ -45,6 +48,7 @@ public final class Ui {
 
     private static boolean night = false;
     private static String mode = THEME_SYSTEM;
+    private static String appliedThemeKey = "";
     private static boolean ready = false;
     /** Bumped whenever the light/dark scheme actually flips; Activities use it to rebuild once. */
     private static int themeGeneration = 0;
@@ -52,6 +56,8 @@ public final class Ui {
 
     // ---------------------------------------------------------------- palette tokens (§3.1)
     public static int BG;
+    public static int BG2;
+    public static int BRAND2;
     public static int BG_SOFT;
     public static int CARD;
     public static int CARD2;
@@ -78,9 +84,14 @@ public final class Ui {
     public static int ON_ACCENT;
     public static int GOLD;
     public static int GOLD_BRIGHT;
+    public static int GOLD_SOFT;
     public static int GOLD_INK;
     public static int OK;
+    public static int OK_SOFT;
     public static int WARN;
+    public static int WARN_SOFT;
+    public static int TINT;
+    public static int WARM_TINT;
     public static int DANGER;
     public static int DANGER_SOFT;
     public static int PAPER_HIGHLIGHT;
@@ -97,67 +108,155 @@ public final class Ui {
     public static final Typeface SANS = Typeface.create("sans-serif", Typeface.NORMAL);
     public static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     public static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    /** v5 三轨字体 · 等宽数字轨：时长、倒计时、页码、进度百分比、Token / 花销遥测、队列编号。 */
+    public static final Typeface MONO = Typeface.create("monospace", Typeface.NORMAL);
+    public static final Typeface MONO_BOLD = Typeface.create("monospace", Typeface.BOLD);
 
     static {
-        applyTokens(false);
+        applyTokens(THEME_LIGHT);
     }
 
     private Ui() {
     }
 
-    private static void applyTokens(boolean dark) {
-        if (night != dark) {
+    private static void applyTokens(String resolved) {
+        if (!resolved.equals(appliedThemeKey)) {
             themeGeneration++;
+            appliedThemeKey = resolved;
         }
-        night = dark;
-        if (dark) {
-            BG = 0xFF0B0C12;
-            CARD = 0xFF16181F;
-            CARD2 = 0xFF1B1E27;
-            FILL = 0xFF22252F;
-            LINE = 0xFF252833;
-            TEXT = 0xFFF2F3F7;
-            TEXT2 = 0xFFA2A8B8;
-            TEXT3 = 0xFF6E7587;
-            BRAND = 0xFF8081F0;
-            BRAND_INK = 0xFF0B0C12;
-            BRAND_SOFT = 0xFF1E2036;
-            GOLD = 0xFFD9B274;
-            GOLD_BRIGHT = 0xFFF0D7AE;
-            GOLD_INK = 0xFF2A1E0C;
-            OK = 0xFF4CC38A;
-            WARN = 0xFFE9A05C;
-            GLASS_1 = 0xB8242530;
-            GLASS_2 = 0x8F161820;
-            GLASS_HI = 0x24FFFFFF;
-            GLASS_EDGE = 0x17FFFFFF;
-            SCRIM = 0x6B08090E;
-            PAPER_HIGHLIGHT = 0x3D8081F0;
-            HIGHLIGHT_TEXT = 0xFFF2F3F7;
+        if (THEME_CNY.equals(resolved)) {
+            // ===== 节日主题 · 中国新年「岁朝朱金」（深夜朱漆 × 暖宣象牙白 × 岁朝鎏金）=====
+            night = true;
+            BG = 0xFF190A0C;
+            BG2 = 0xFF230E11;
+            CARD = 0xFF2A1216;
+            CARD2 = 0xFF35171C;
+            FILL = 0xFF421E24;
+            TEXT = 0xFFFBF2E3;
+            TEXT2 = 0xFFD9B7AA;
+            TEXT3 = 0xFFA27B70;
+            LINE = 0x1AFFE2B8;
+            BRAND = 0xFFE54D42;
+            BRAND2 = 0xFFF27656;
+            BRAND_INK = 0xFFFFF8EE;
+            BRAND_SOFT = 0x2BE54D42;
+            GOLD = 0xFFF0C46B;
+            GOLD_BRIGHT = 0xFFFFE5A6;
+            GOLD_SOFT = 0x2BF0C46B;
+            GOLD_INK = 0xFF2E1A04;
+            OK = 0xFF52C98A;
+            OK_SOFT = 0x2652C98A;
+            WARN = 0xFFF6A84E;
+            WARN_SOFT = 0x29F6A84E;
+            TINT = 0x2EE54D42;
+            WARM_TINT = 0x24F0C46B;
+            GLASS_1 = 0xD6301318;
+            GLASS_2 = 0xB31F0B0E;
+            GLASS_HI = 0x29FFE4B5;
+            GLASS_EDGE = 0x1FFFD8A0;
+            SCRIM = 0x8F110507;
+            PAPER_HIGHLIGHT = GOLD_SOFT;
+            HIGHLIGHT_TEXT = TEXT;
+        } else if (THEME_XMAS.equals(resolved)) {
+            // ===== 节日主题 · 圣诞冬夜「松杉壁炉」（北欧冷杉绿 × 圣诞浆果红 × 壁炉星金）=====
+            night = true;
+            BG = 0xFF0A1411;
+            BG2 = 0xFF0F1D18;
+            CARD = 0xFF142620;
+            CARD2 = 0xFF1B322A;
+            FILL = 0xFF223D34;
+            TEXT = 0xFFF4F2EA;
+            TEXT2 = 0xFFA7C0B5;
+            TEXT3 = 0xFF6F8F83;
+            LINE = 0x17E8FFF4;
+            BRAND = 0xFFD94A52;
+            BRAND2 = 0xFFEB7268;
+            BRAND_INK = 0xFFFFF8F2;
+            BRAND_SOFT = 0x29D94A52;
+            GOLD = 0xFFE9BF6F;
+            GOLD_BRIGHT = 0xFFFDE3A8;
+            GOLD_SOFT = 0x2BE9BF6F;
+            GOLD_INK = 0xFF261A07;
+            OK = 0xFF4AD094;
+            OK_SOFT = 0x264AD094;
+            WARN = 0xFFF2A45A;
+            WARN_SOFT = 0x29F2A45A;
+            TINT = 0x26D94A52;
+            WARM_TINT = 0x22E9BF6F;
+            GLASS_1 = 0xD4162B24;
+            GLASS_2 = 0xB00C1A15;
+            GLASS_HI = 0x24F4FFF9;
+            GLASS_EDGE = 0x1AE2FFF0;
+            SCRIM = 0x8F050D0B;
+            PAPER_HIGHLIGHT = GOLD_SOFT;
+            HIGHLIGHT_TEXT = TEXT;
+        } else if (THEME_DARK.equals(resolved)) {
+            // ===== v5「深夜天鹅绒 · 深夜枕书」Design Tokens（严格对齐指导书 §3.1 / v5 HTML .phone[data-theme="dark"]）=====
+            night = true;
+            BG = 0xFF0B0D16;          // --bg
+            BG2 = 0xFF101321;         // --bg-2
+            CARD = 0xFF141726;        // --card
+            CARD2 = 0xFF1A1E31;       // --card-2
+            FILL = 0xFF20253B;        // --fill
+            TEXT = 0xFFF5F1E8;        // --text（月光暖白，禁用冷白）
+            TEXT2 = 0xFFA4AAC0;       // --text-2
+            TEXT3 = 0xFF6D748E;       // --text-3
+            LINE = 0x13FFFFFF;        // rgba(255,255,255,.075)
+            BRAND = 0xFF8A8EFF;       // --brand
+            BRAND2 = 0xFFAA96FF;      // --brand-2
+            BRAND_INK = 0xFF090B14;   // --brand-ink
+            BRAND_SOFT = 0x268A8EFF;  // rgba(138,142,255,.15)
+            GOLD = 0xFFE6B86E;        // --gold
+            GOLD_BRIGHT = 0xFFFBE0AA; // --gold-bright
+            GOLD_SOFT = 0x29E6B86E;   // rgba(230,184,110,.16)
+            GOLD_INK = 0xFF261A09;    // --gold-ink
+            OK = 0xFF43CA93;          // --ok
+            OK_SOFT = 0x2643CA93;     // rgba(67,202,147,.15)
+            WARN = 0xFFF2A45A;        // --warn
+            WARN_SOFT = 0x29F2A45A;   // rgba(242,164,90,.16)
+            TINT = 0x298A8EFF;        // rgba(138,142,255,.16)
+            WARM_TINT = 0x1CE6B86E;   // rgba(230,184,110,.11)
+            GLASS_1 = 0xD1181C2E;     // rgba(24,28,46,.82)
+            GLASS_2 = 0xAD0F121E;     // rgba(15,18,30,.68)
+            GLASS_HI = 0x24FFFFFF;    // rgba(255,255,255,.14)
+            GLASS_EDGE = 0x17FFFFFF;  // rgba(255,255,255,.09)
+            SCRIM = 0x8A05060C;
+            // 阅读器单句高亮：v5 使用床头琥珀金柔底（gold-soft）
+            PAPER_HIGHLIGHT = GOLD_SOFT;
+            HIGHLIGHT_TEXT = TEXT;
         } else {
-            BG = 0xFFF3F4F8;
-            CARD = 0xFFFFFFFF;
-            CARD2 = 0xFFF7F8FB;
-            FILL = 0xFFEEF0F5;
-            LINE = 0xFFE7EAF1;
-            TEXT = 0xFF14161C;
-            TEXT2 = 0xFF5B6272;
-            TEXT3 = 0xFF8A91A2;
-            BRAND = 0xFF5B5BD6;
+            // ===== v5「暖宣纸 · 暖纸日间」Design Tokens =====
+            night = false;
+            BG = 0xFFF7F4EC;
+            BG2 = 0xFFEFEAE0;
+            CARD = 0xFFFFFDF9;
+            CARD2 = 0xFFF4EFE4;
+            FILL = 0xFFEAE4D8;
+            TEXT = 0xFF181924;
+            TEXT2 = 0xFF595D6F;
+            TEXT3 = 0xFF8E909F;
+            LINE = 0x14181924;        // rgba(24,25,36,.08)
+            BRAND = 0xFF4E52E6;
+            BRAND2 = 0xFF7666F2;
             BRAND_INK = 0xFFFFFFFF;
-            BRAND_SOFT = 0xFFEDEEFC;
-            GOLD = 0xFFC59A5B;
-            GOLD_BRIGHT = 0xFFE8C89B;
-            GOLD_INK = 0xFF6B4A1E;
-            OK = 0xFF22A06B;
-            WARN = 0xFFE0873A;
-            GLASS_1 = 0xC7FFFFFF;
-            GLASS_2 = 0x8FFFFFFF;
-            GLASS_HI = 0xF2FFFFFF;
-            GLASS_EDGE = 0x12141828;
-            SCRIM = 0x6B08090E;
-            PAPER_HIGHLIGHT = 0x3D5B5BD6;
-            HIGHLIGHT_TEXT = 0xFF14161C;
+            BRAND_SOFT = 0x1A4E52E6;  // rgba(78,82,230,.10)
+            GOLD = 0xFFBC8534;
+            GOLD_BRIGHT = 0xFFF4D292;
+            GOLD_SOFT = 0x24BC8534;   // rgba(188,133,52,.14)
+            GOLD_INK = 0xFF32210A;
+            OK = 0xFF1D9668;
+            OK_SOFT = 0x211D9668;     // rgba(29,150,104,.13)
+            WARN = 0xFFD67630;
+            WARN_SOFT = 0x24D67630;   // rgba(214,118,48,.14)
+            TINT = 0x1C4E52E6;        // rgba(78,82,230,.11)
+            WARM_TINT = 0x1CBC8534;   // rgba(188,133,52,.11)
+            GLASS_1 = 0xD1FFFDF9;     // rgba(255,253,249,.82)
+            GLASS_2 = 0xADF7F4EC;     // rgba(247,244,236,.68)
+            GLASS_HI = 0xF5FFFFFF;    // rgba(255,255,255,.96)
+            GLASS_EDGE = 0x14181924;  // rgba(24,25,36,.08)
+            SCRIM = 0x6B181924;
+            PAPER_HIGHLIGHT = GOLD_SOFT;
+            HIGHLIGHT_TEXT = TEXT;
         }
         // legacy aliases
         BG_SOFT = CARD;
@@ -175,10 +274,7 @@ public final class Ui {
         ACCENT2_SOFT = BRAND_SOFT;
         ON_ACCENT = BRAND_INK;
         DANGER = WARN;
-        DANGER_SOFT = 0x26E0873A;
-        if (dark) {
-            DANGER_SOFT = 0x26E9A05C;
-        }
+        DANGER_SOFT = WARN_SOFT;
     }
 
     public static synchronized void init(Context c) {
@@ -186,21 +282,20 @@ public final class Ui {
             return;
         }
         SharedPreferences sp = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String m = sp.getString(KEY_THEME, THEME_SYSTEM);
-        if (!THEME_LIGHT.equals(m) && !THEME_DARK.equals(m)) {
+        // v5：默认采用「深夜天鹅绒」深色主题；支持 日间 / 夜间 / 跟随系统 / 中国新年 / 圣诞冬夜。
+        String m = sp.getString(KEY_THEME, THEME_DARK);
+        if (!THEME_LIGHT.equals(m) && !THEME_DARK.equals(m) && !THEME_CNY.equals(m) && !THEME_XMAS.equals(m)) {
             m = THEME_SYSTEM;
         }
         mode = m;
-        boolean dark;
-        if (THEME_DARK.equals(m)) {
-            dark = true;
-        } else if (THEME_LIGHT.equals(m)) {
-            dark = false;
+        String resolved;
+        if (THEME_CNY.equals(m) || THEME_XMAS.equals(m) || THEME_DARK.equals(m) || THEME_LIGHT.equals(m)) {
+            resolved = m;
         } else {
             int ui = c.getApplicationContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            dark = ui == Configuration.UI_MODE_NIGHT_YES;
+            resolved = ui == Configuration.UI_MODE_NIGHT_YES ? THEME_DARK : THEME_LIGHT;
         }
-        applyTokens(dark);
+        applyTokens(resolved);
         ready = true;
     }
 
@@ -234,7 +329,7 @@ public final class Ui {
 
     public static boolean isNight() {
         if (!ready) {
-            applyTokens(false);
+            applyTokens(THEME_LIGHT);
             ready = true;
         }
         return night;
@@ -245,18 +340,24 @@ public final class Ui {
     }
 
     public static String themeModeLabel(Context c) {
-        String m = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_THEME, THEME_SYSTEM);
+        String m = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_THEME, THEME_DARK);
         if (THEME_LIGHT.equals(m)) {
-            return "日间";
+            return "暖纸日间";
         }
         if (THEME_DARK.equals(m)) {
-            return "夜间";
+            return "深夜枕书";
+        }
+        if (THEME_CNY.equals(m)) {
+            return "中国新年";
+        }
+        if (THEME_XMAS.equals(m)) {
+            return "圣诞冬夜";
         }
         return "跟随系统";
     }
 
     public static void setThemeMode(Context c, String m) {
-        if (!THEME_LIGHT.equals(m) && !THEME_DARK.equals(m)) {
+        if (!THEME_LIGHT.equals(m) && !THEME_DARK.equals(m) && !THEME_CNY.equals(m) && !THEME_XMAS.equals(m)) {
             m = THEME_SYSTEM;
         }
         c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_THEME, m).apply();
@@ -333,6 +434,34 @@ public final class Ui {
 
     // ---------------------------------------------------------------- drawables
 
+    /** 按比例混合两个不透明颜色（t=0 返回 a，t=1 返回 b），用于 v5 渐变 tint 卡片。 */
+    public static int mix(int a, int b, float t) {
+        float u = Math.max(0f, Math.min(1f, t));
+        int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+        int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+        int r = Math.round(ar + (br - ar) * u);
+        int g = Math.round(ag + (bg - ag) * u);
+        int bl = Math.round(ab + (bb - ab) * u);
+        return Color.rgb(r, g, bl);
+    }
+
+    /** v5「继续聆听」等带品牌 / 琥珀渐变 tint 的卡片底。 */
+    public static GradientDrawable tintCard(Context c, float radiusDp) {
+        int a = mix(CARD, BRAND, night ? 0.18f : 0.13f);
+        int b = mix(CARD, GOLD, night ? 0.10f : 0.09f);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{a, CARD, b});
+        g.setCornerRadius(dp(c, radiusDp));
+        g.setStroke(Math.max(1, dp(c, 0.7f)), LINE);
+        return g;
+    }
+
+    /** v5 品牌 → 琥珀进度条渐变。 */
+    public static GradientDrawable progressGrad(Context c) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{BRAND, GOLD});
+        g.setCornerRadius(dp(c, 999));
+        return g;
+    }
+
     public static GradientDrawable bg(int color, float radiusDp, Context c) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
@@ -357,15 +486,22 @@ public final class Ui {
         return bg(CARD, radiusDp, c);
     }
 
-    /** 页面底色。 */
+    /** 页面底色：暖宣纸 / 深夜天鹅绒的轻微纵向明暗过渡（v5）。 */
     public static GradientDrawable pageBg(Context c) {
-        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, BG});
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, BG2});
     }
 
-    /** 主色渐变：仅用于主按钮 / 选中态 / 主控播放键。 */
-    public static GradientDrawable creamGrad(Context c, float radiusDp) {
+    /** v5 播放页 / 启动页背景：顶部品牌柔光 → 页面底色（模拟 mockup 的 radial tint）。 */
+    public static GradientDrawable heroBg(Context c) {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{night ? 0xFF8E8FF5 : 0xFF6464E0, BRAND});
+                new int[]{mix(BG, BRAND, night ? 0.20f : 0.12f), BG, BG2});
+        g.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        return g;
+    }
+
+    /** 主色渐变：v5 品牌靛蓝 → 紫罗兰，用于主按钮 / 选中态 / 主控播放键。 */
+    public static GradientDrawable creamGrad(Context c, float radiusDp) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BRAND, BRAND2});
         g.setCornerRadius(dp(c, radiusDp));
         return g;
     }
@@ -374,34 +510,32 @@ public final class Ui {
         return creamGrad(c, radiusDp);
     }
 
-    /** 会员 / 付费元素专用黑金渐变。 */
+    /** 会员 / 付费元素专用床头琥珀黑金渐变（v5）。 */
     public static GradientDrawable goldCard(Context c, float radiusDp) {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF2B2F3A, 0xFF12141B});
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF28242C, 0xFF141520, 0xFF1E1914});
         g.setCornerRadius(dp(c, radiusDp));
         return g;
     }
 
     public static GradientDrawable goldBtn(Context c, float radiusDp) {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFFF3DFBE, 0xFFD9B274});
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFFF7E0B5, 0xFFD9A657});
         g.setCornerRadius(dp(c, radiusDp));
         return g;
     }
 
     /** 玻璃材质：只用于底部 Tab、迷你播放条、播放控制面板与悬浮导航；不支持模糊时等价为半透明渐变。 */
-    public static GradientDrawable glass(Context c, float radiusDp) {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{GLASS_1, GLASS_2});
-        g.setCornerRadius(dp(c, radiusDp));
-        g.setStroke(Math.max(1, dp(c, 0.5f)), GLASS_EDGE);
-        return g;
+    public static GlassDrawable glass(Context c, float radiusDp) {
+        return new GlassDrawable(c, radiusDp);
     }
 
-    /** 封面占位渐变（§4）：蓝紫 / 玫紫 / 青绿 / 暖橙 / 紫。 */
+    /** v5 六款精装书脊封面三段式渐变（指导书 §3.2）：b1 靛蓝夜空 / b2 暮色玫瑰 / b3 深海青碧 / b4 琥珀松木 / b5 星云紫罗兰 / b6 雾蓝灰石。 */
     public static final int[][] COVER_GRADS = {
-            {0xFF4C5FD7, 0xFF232A6B},
-            {0xFFB0597A, 0xFF4A2145},
-            {0xFF2F9E8F, 0xFF144A4E},
-            {0xFFD08A46, 0xFF5B3420},
-            {0xFF7A6BD8, 0xFF2B2458},
+            {0xFF4654C9, 0xFF232864, 0xFF14163A},
+            {0xFFB85478, 0xFF5A214A, 0xFF2D112B},
+            {0xFF2A948A, 0xFF165056, 0xFF0D2E35},
+            {0xFFCC843F, 0xFF6B3A1E, 0xFF371C10},
+            {0xFF7A65D8, 0xFF35276D, 0xFF1B133E},
+            {0xFF4A6D8C, 0xFF1F364D, 0xFF111D2C},
     };
 
     public static int coverIndex(String key) {
@@ -453,9 +587,9 @@ public final class Ui {
         LinearLayout box = new LinearLayout(c);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.BOTTOM | Gravity.START);
-        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{g[0], g[1]});
-        d.setCornerRadius(dp(c, radiusDp));
-        box.setBackground(d);
+        // v5 精装书脊封面（P3 组件）：三段渐变 + 左侧书脊折痕 + 右上暖月光斑 + 细白内描边
+        box.setBackground(new BookCoverDrawable(c, radiusDp, g));
+        box.setElevation(dp(c, 3));
         boolean small = Math.min(wDp, hDp) < 52;
         int pad = Math.max(4, Math.round(wDp * 0.09f));
         box.setPadding(pad, pad, pad, pad);
@@ -463,8 +597,8 @@ public final class Ui {
             TextView tv = new TextView(c);
             tv.setText(t);
             tv.setTextSize(Math.max(9f, Math.min(16f, wDp / 8.4f)));
-            tv.setTextColor(0xFFFFFFFF);
-            tv.setTypeface(SANS_BOLD);
+            tv.setTextColor(0xFFFFFBF2);
+            tv.setTypeface(SERIF_BOLD);
             tv.setMaxLines(3);
             tv.setLineSpacing(dp(c, 1), 1.15f);
             tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -474,6 +608,7 @@ public final class Ui {
                 av.setText(a);
                 av.setTextSize(Math.max(8f, Math.min(11f, wDp / 12f)));
                 av.setTextColor(0xCCFFFFFF);
+                av.setTypeface(SERIF);
                 av.setSingleLine(true);
                 av.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 av.setPadding(0, dp(c, 2), 0, 0);
@@ -486,6 +621,27 @@ public final class Ui {
 
     // ---------------------------------------------------------------- text
 
+    /** v5 双色矢量图标（69 枚 ic_nomi_* 之一）：白描边 + fillAlpha 内填层，运行时按 tint 统一着色。 */
+    public static ImageView icon(Context c, String name, int tint, int sizeDp) {
+        return icon(c, name, tint, sizeDp, sizeDp);
+    }
+
+    public static ImageView icon(Context c, String name, int tint, int wDp, int hDp) {
+        ImageView iv = new ImageView(c);
+        iv.setImageResource(NomiRes.id(name));
+        iv.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(c, wDp), dp(c, hDp)));
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return iv;
+    }
+
+    public static void tintIcon(ImageView v, int tint) {
+        if (v != null) {
+            v.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+        }
+    }
+
     public static TextView tv(Context c, String text, float sp, int color, boolean bold) {
         TextView t = new TextView(c);
         t.setText(text);
@@ -497,10 +653,17 @@ public final class Ui {
         return t;
     }
 
+    /** v5 等宽数字轨：时长、倒计时、页码、百分比、Token/费用、队列编号统一使用 Monospace + tabular-nums。 */
     public static TextView tnum(Context c, String text, float sp, int color, boolean bold) {
         TextView t = tv(c, text, sp, color, bold);
+        t.setTypeface(bold ? MONO_BOLD : MONO);
         t.setFontFeatureSettings("tnum");
+        t.setLetterSpacing(0f);
         return t;
+    }
+
+    public static TextView mono(Context c, String text, float sp, int color, boolean bold) {
+        return tnum(c, text, sp, color, bold);
     }
 
     public static TextView serif(Context c, String text, float sp, int color, boolean bold) {
@@ -516,9 +679,28 @@ public final class Ui {
 
     /** 大标题 30/700。 */
     public static TextView h1(Context c, String text) {
-        TextView t = tv(c, text, 30, TEXT, true);
-        t.setLetterSpacing(-0.02f);
+        TextView t = tv(c, text, 28, TEXT, true);
+        t.setLetterSpacing(-0.03f);
         return t;
+    }
+
+    /** v5 页面大标题上方的小字眉题（如 MY SANCTUARY / DISCOVER），9.5sp 品牌色 + 宽字距。 */
+    public static TextView cap(Context c, String text) {
+        TextView t = tv(c, text, 9.5f, BRAND, true);
+        t.setLetterSpacing(0.22f);
+        t.setAllCaps(true);
+        t.setPadding(dp(c, 1), dp(c, 1), 0, dp(c, 1));
+        return t;
+    }
+
+    /** 把「眉题 + 大标题」组合成 v5 风格头部列。 */
+    public static LinearLayout titleStack(Context c, String cap, String title) {
+        LinearLayout col = col(c);
+        if (cap != null && cap.length() > 0) {
+            col.addView(cap(c, cap));
+        }
+        col.addView(h1(c, title));
+        return col;
     }
 
     /** 页面标题 19–20/700。 */
@@ -569,9 +751,11 @@ public final class Ui {
     public static TextView primaryBtn(Context c, String text, int heightDp) {
         TextView t = new TextView(c);
         t.setText(text);
-        t.setTextSize(15);
+        t.setTextSize(14.5f);
         t.setTypeface(SANS_BOLD);
-        t.setTextColor(BRAND_INK);
+        // v5：日间暖纸上品牌渐变主按钮用白字；深夜天鹅绒下亮紫渐变用深墨字 #090B14
+        t.setTextColor(night ? 0xFF090B14 : 0xFFFFFFFF);
+        t.setLetterSpacing(0.01f);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 18), 0, dp(c, 18), 0);
         t.setBackground(creamGrad(c, 14));
@@ -596,7 +780,7 @@ public final class Ui {
         t.setTextColor(TEXT);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 16), 0, dp(c, 16), 0);
-        t.setBackground(bg(CARD, 14, c));
+        t.setBackground(bgStroke(CARD, 14, LINE, 0.7f, c));
         t.setClickable(true);
         t.setFocusable(true);
         t.setMinHeight(dp(c, heightDp));
@@ -616,9 +800,55 @@ public final class Ui {
         return (color & 0x00FFFFFF) | 0x1F000000;
     }
 
+    /** 把旧字符 glyph（或直接的图标名）映射为 ic_nomi_* 图标名；无法识别时返回 null。 */
+    public static String iconKeyFor(String glyph) {
+        if (glyph == null || glyph.length() == 0) {
+            return null;
+        }
+        if (glyph.matches("[a-z][a-z0-9-]*")) {
+            return glyph;
+        }
+        switch (glyph) {
+            case "‹": return "back";
+            case "›": return "chev";
+            case "＋": case "+": return "plus";
+            case "−": case "-": return "minus";
+            case "✕": case "×": return "close";
+            case "✎": return "user-edit";
+            case "≡": return "drag";
+            case "▶": case "▸": return "play";
+            case "Ⅱ": case "■": return "pause";
+            case "⏮": return "prev";
+            case "⏭": return "next";
+            case "♪": return "music";
+            case "☁": return "cloud-nas";
+            case "☾": case "◐": return "lullaby";
+            case "▤": return "assets";
+            case "❑": case "◈": return "bookmark";
+            case "⚙": return "settings";
+            case "↺": case "↻": return "update";
+            case "◉": return "voice";
+            case "☰": return "chapters";
+            case "≋": return "mixer";
+            case "⌁": return "cpu";
+            case "◷": return "timer";
+            case "⇩": case "⬇": return "download";
+            case "⛨": case "◔": return "shield";
+            case "⌄": return "down";
+            case "⋯": return "more";
+            case "✦": case "❖": return "sparkle";
+            case "⇄": return "sync";
+            case "★": case "☆": return "star";
+            case "♥": return "heart";
+            case "✓": return "check";
+            case "↑": return "upload";
+            case "≈": return "whitenoise";
+            default: return null;
+        }
+    }
+
     public static TextView iconBtn(Context c, String glyph, int bgColor, int fgColor, float sizeDp, float textSp) {
         TextView t = new TextView(c);
-        t.setText(glyph);
         t.setTextSize(textSp);
         t.setTextColor(fgColor);
         t.setTypeface(SANS_MEDIUM);
@@ -626,7 +856,26 @@ public final class Ui {
         t.setBackground(bg(bgColor, 999, c));
         t.setClickable(true);
         t.setFocusable(true);
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
+        int btnPx = dp(c, sizeDp);
+        t.setLayoutParams(new LinearLayout.LayoutParams(btnPx, btnPx));
+        String key = iconKeyFor(glyph);
+        if (key != null) {
+            android.graphics.drawable.Drawable d = c.getDrawable(NomiRes.id(key));
+            if (d != null) {
+                d = d.mutate();
+                d.setTint(fgColor);
+                int px = dp(c, Math.max(12f, Math.min(22f, sizeDp * 0.48f)));
+                d.setBounds(0, 0, px, px);
+                int pad = Math.max(0, (btnPx - px) / 2);
+                t.setPadding(pad, 0, pad, 0);
+                t.setText("");
+                t.setCompoundDrawables(d, null, null, null);
+            } else {
+                t.setText(glyph);
+            }
+        } else {
+            t.setText(glyph);
+        }
         return t;
     }
 
@@ -785,9 +1034,9 @@ public final class Ui {
     /** 内容卡片容器：card 底、圆角 12、内边距 16、轻阴影、无描边。 */
     public static LinearLayout cardBox(Context c) {
         LinearLayout l = col(c);
-        l.setBackground(card(c, 12));
+        l.setBackground(card(c, 16));
         l.setElevation(dp(c, 2));
-        l.setPadding(dp(c, 16), dp(c, 16), dp(c, 16), dp(c, 16));
+        l.setPadding(dp(c, 15), dp(c, 14), dp(c, 15), dp(c, 14));
         return l;
     }
 
@@ -802,7 +1051,7 @@ public final class Ui {
     /** 列表分组：card 底、圆角 12、行间 1dp line 分隔。 */
     public static LinearLayout listGroup(Context c) {
         LinearLayout l = col(c);
-        l.setBackground(bg(CARD, 12, c));
+        l.setBackground(bg(CARD, 15, c));
         l.setElevation(dp(c, 2));
         return l;
     }
@@ -827,13 +1076,23 @@ public final class Ui {
             row.setFocusable(true);
             row.setOnClickListener(l);
         }
-        TextView ic = new TextView(c);
-        ic.setText(glyph);
-        ic.setTextSize(15);
-        ic.setTextColor(danger ? WARN : BRAND);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(bg(danger ? bgSoft(WARN) : BRAND_SOFT, 9, c));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(c, 30), dp(c, 30)));
+        String iconKey = iconKeyFor(glyph);
+        if (iconKey != null) {
+            FrameLayout icBox = new FrameLayout(c);
+            icBox.setBackground(bg(danger ? bgSoft(WARN) : BRAND_SOFT, 9, c));
+            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(c, 15), dp(c, 15));
+            ilp.gravity = Gravity.CENTER;
+            icBox.addView(icon(c, iconKey, danger ? WARN : BRAND, 15), ilp);
+            row.addView(icBox, new LinearLayout.LayoutParams(dp(c, 30), dp(c, 30)));
+        } else {
+            TextView ic = new TextView(c);
+            ic.setText(glyph);
+            ic.setTextSize(15);
+            ic.setTextColor(danger ? WARN : BRAND);
+            ic.setGravity(Gravity.CENTER);
+            ic.setBackground(bg(danger ? bgSoft(WARN) : BRAND_SOFT, 9, c));
+            row.addView(ic, new LinearLayout.LayoutParams(dp(c, 30), dp(c, 30)));
+        }
         LinearLayout col = col(c);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(c, 12);
@@ -926,7 +1185,7 @@ public final class Ui {
                 t.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (selected != idx) {
+                        if (Segmented.this.selected != idx) {
                             setSelected(idx, true);
                         }
                     }
@@ -1005,9 +1264,17 @@ public final class Ui {
         SeekBar sb = new SeekBar(c);
         sb.setMax(Math.max(1, max));
         sb.setProgress(Math.max(0, Math.min(max, progress)));
+        // v5 质感滑块：品牌色填充轨道 + 16dp 纯白圆球（带品牌柔边）
         sb.setProgressTintList(android.content.res.ColorStateList.valueOf(BRAND));
-        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(BRAND));
         sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(FILL));
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(0xFFFFFFFF);
+        thumb.setStroke(Math.max(1, dp(c, 1.2f)), alpha(BRAND, 0.55f));
+        thumb.setSize(dp(c, 16), dp(c, 16));
+        sb.setThumb(thumb);
+        sb.setThumbOffset(dp(c, 5));
+        sb.setSplitTrack(false);
         sb.setPadding(0, 0, 0, 0);
         sb.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 32)));
         return sb;
@@ -1110,11 +1377,20 @@ public final class Ui {
         final Dialog d = new Dialog(a);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = col(a);
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{CARD, CARD});
-        float r = dp(a, 22);
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, BG});
+        float r = dp(a, 26);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
-        root.setPadding(dp(a, 16), dp(a, 10), dp(a, 16), dp(a, 22));
+        int navH = 0;
+        try {
+            int resId = a.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+            if (resId > 0) {
+                navH = a.getResources().getDimensionPixelSize(resId);
+            }
+        } catch (Throwable ignored) {
+        }
+        int safeBottom = Math.max(navH, dp(a, 18)) + dp(a, 16);
+        root.setPadding(dp(a, 16), dp(a, 10), dp(a, 16), safeBottom);
         root.setClickable(true);
 
         View handle = new View(a);
@@ -1122,7 +1398,7 @@ public final class Ui {
         hb.setColor(LINE);
         hb.setCornerRadius(dp(a, 2));
         handle.setBackground(hb);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(a, 36), dp(a, 4));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(a, 38), dp(a, 4));
         hlp.gravity = Gravity.CENTER_HORIZONTAL;
         hlp.bottomMargin = dp(a, 12);
         root.addView(handle, hlp);

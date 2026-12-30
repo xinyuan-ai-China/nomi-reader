@@ -138,6 +138,7 @@ public final class MusicAi {
                     }
                     Frame[] frames = trackPitches(d.samples, d.sr);
                     ScoreResult r = buildScore(src.getName(), frames, d.sr, d.samples.length);
+                    enhanceScoreWithLlm(app, r);
                     deliverDone(h, cb, r);
                 } catch (Throwable t) {
                     deliverError(h, cb, msg(t));
@@ -168,6 +169,8 @@ public final class MusicAi {
         int[] key = estimateKey(ev);
         r.tonicPc = key[0];
         r.minorKey = key[1] == 1;
+        // 算法优化：按检测到的调性对短时跑偏音做调内音阶吸附，消除杂音与半音毛刺
+        snapEventsToScale(ev, r.tonicPc, r.minorKey);
         r.keyName = TONIC_NAMES[r.tonicPc] + (r.minorKey ? "m" : "");
         r.keyLabel = r.minorKey
                 ? TONIC_NAMES[r.tonicPc] + " 小调（1 = " + TONIC_NAMES[r.tonicPc] + "）"
@@ -223,7 +226,57 @@ public final class MusicAi {
         return best;
     }
 
-    /** Run-length note events: {midi, startMs, durMs}. Uses the same median filter as {@link #smoothNotes}. */
+    /** 调内音阶吸附：将短时跑偏的孤立半音吸附到最近调内音，显著降低复调音频识谱毛刺。 */
+    private static void snapEventsToScale(int[][] ev, int tonicPc, boolean minor) {
+        if (ev == null || ev.length == 0) {
+            return;
+        }
+        int[] scale = minor ? new int[]{0, 2, 3, 5, 7, 8, 10} : new int[]{0, 2, 4, 5, 7, 9, 11};
+        boolean[] inScale = new boolean[12];
+        for (int s : scale) {
+            inScale[(tonicPc + s) % 12] = true;
+        }
+        for (int i = 0; i < ev.length; i++) {
+            int m = ev[i][0];
+            int dur = ev[i][2];
+            int pc = ((m % 12) + 12) % 12;
+            // 仅对较短的经过/杂音音符（< 280ms）做调内吸附，保留刻意拉长的变化音
+            if (!inScale[pc] && dur < 280) {
+                int up = (pc + 1) % 12;
+                int dn = (pc + 11) % 12;
+                if (inScale[up] && !inScale[dn]) {
+                    ev[i][0] = m + 1;
+                } else if (inScale[dn] && !inScale[up]) {
+                    ev[i][0] = m - 1;
+                } else if (i > 0) {
+                    ev[i][0] = Math.abs((m + 1) - ev[i - 1][0]) <= Math.abs((m - 1) - ev[i - 1][0]) ? (m + 1) : (m - 1);
+                }
+            }
+        }
+    }
+
+    /** 结合用户自配 LLM API（支持 3 槽位故障切换）对本地识谱结果做乐理润色与和弦建议；未配置或离线自动跳过。 */
+    private static void enhanceScoreWithLlm(Context app, ScoreResult r) {
+        if (app == null || r == null || r.notation == null || r.notation.length() == 0) {
+            return;
+        }
+        try {
+            String sample = r.notation.length() > 900 ? r.notation.substring(0, 900) : r.notation;
+            String sys = "你是专业音乐理论与扒谱助手。根据本地音高检测得到的粗简谱，给出精简的乐理校正与伴奏和弦建议，总字数控制在 220 字以内，不要使用 Markdown 标题符号。";
+            String usr = "曲名：《" + r.title + "》\n估计调性：" + r.keyLabel + "，速度：" + r.bpm + " BPM\n本地识别简谱片段：\n" + sample
+                    + "\n请输出：1）推荐和弦进行（4~8 小节）；2）可能的八度/错音修正提示；3）适合的伴奏乐器与演奏力度建议。";
+            String reply = LlmClient.chatAuto(app, sys, usr, 360, 0.35);
+            if (reply != null && reply.trim().length() > 10) {
+                r.notation = r.notation + "\n\n—— AI 乐理校正与和弦建议 ——\n" + reply.trim();
+                r.summary = r.summary.replace("（本地算法自动估计节拍、时值与调性，仅供旋律记录与练习参考）",
+                        "（已由本地增强算法 + 自配 AI API 联合校正）");
+            }
+        } catch (Throwable ignored) {
+            // 未配置 API 或离线时静默保留本地增强识谱结果
+        }
+    }
+
+    /** Run-length note events: {midi, startMs, durMs}. 5 帧中值滤波 + 八度跳变抑制，消除泛音上下跳八度。 */
     private static List<int[]> noteEvents(Frame[] frames, int sr) {
         int n = frames.length;
         int[] midi = new int[n];
@@ -231,21 +284,15 @@ public final class MusicAi {
             midi[i] = frames[i] != null && frames[i].voiced
                     ? (int) Math.round(69 + 12 * Math.log(frames[i].freq / 440.0) / Math.log(2)) : -1;
         }
+        // 1. 5 帧滑动中值滤波（比旧 3 帧抗噪能力强得多）
         int[] med = new int[n];
+        int[] v = new int[5];
         for (int i = 0; i < n; i++) {
-            int a = i > 0 && midi[i - 1] > 0 ? midi[i - 1] : -1;
-            int b = midi[i];
-            int c2 = i + 1 < n && midi[i + 1] > 0 ? midi[i + 1] : -1;
-            int[] v = new int[3];
             int k = 0;
-            if (a > 0) {
-                v[k++] = a;
-            }
-            if (b > 0) {
-                v[k++] = b;
-            }
-            if (c2 > 0) {
-                v[k++] = c2;
+            for (int j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) {
+                if (midi[j] > 0) {
+                    v[k++] = midi[j];
+                }
             }
             if (k == 0) {
                 med[i] = -1;
@@ -253,6 +300,24 @@ public final class MusicAi {
                 Arrays.sort(v, 0, k);
                 med[i] = v[k / 2];
             }
+        }
+        // 2. 八度跳变抑制：抑制泛音引起的 ±12 半音孤立毛刺
+        int anchor = -1;
+        for (int i = 0; i < n; i++) {
+            if (med[i] <= 0) {
+                continue;
+            }
+            if (anchor < 0) {
+                anchor = med[i];
+                continue;
+            }
+            int diff = med[i] - anchor;
+            if (diff >= 10 && diff <= 14) {
+                med[i] -= 12;
+            } else if (diff <= -10 && diff >= -14) {
+                med[i] += 12;
+            }
+            anchor = Math.round(anchor * 0.78f + med[i] * 0.22f);
         }
         for (int i = 1; i + 1 < n; i++) {
             if (med[i] > 0 && med[i - 1] != med[i] && med[i + 1] != med[i]) {

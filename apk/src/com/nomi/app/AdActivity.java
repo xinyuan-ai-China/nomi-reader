@@ -54,7 +54,7 @@ public class AdActivity extends Activity {
         remain = Math.max(1, Math.min(5, duration));
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0B0C12);
+        root.setBackgroundColor(Ui.BG);
         // 素材未就绪时使用品牌底色，禁止白屏 / 黑屏闪烁
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);

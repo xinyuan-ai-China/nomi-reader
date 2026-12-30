@@ -18,6 +18,10 @@ import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSession;
+import org.json.JSONArray;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -95,6 +99,8 @@ public final class AccountStore {
         public long proUntil = 0L;
         public String proPlan = "";
         public String proSource = "";
+        /** True when this login auto-created a brand-new account (server returns created=true). */
+        public boolean created = false;
     }
 
     /** Result of sending an email verification code. */
@@ -340,15 +346,40 @@ public final class AccountStore {
         return sessionToken(c).length() > 0;
     }
 
-    /** Stable random id for this install, used for the per-account device limit. */
+    /**
+     * Stable per-device id used for the per-account device limit (max 3 devices).
+     * v1.2.0+: prefer a deterministic id derived from ANDROID_ID (stable across app reinstall / data clear
+     * on the same phone + signing key), so logging in repeatedly or installing a new test APK never burns
+     * another device slot; existing installs keep their previously stored id. Falls back to a random UUID.
+     */
     public static synchronized String deviceId(Context c) {
         SharedPreferences p = sp(c);
         String id = p.getString(KEY_DEVICE_ID, "");
         if (id == null || id.length() == 0) {
-            id = "a" + UUID.randomUUID().toString().replace("-", "").substring(0, 23);
-            p.edit().putString(KEY_DEVICE_ID, id).apply();
+            String derived = "";
+            try {
+                String androidId = android.provider.Settings.Secure.getString(
+                        c.getApplicationContext().getContentResolver(),
+                        android.provider.Settings.Secure.ANDROID_ID);
+                if (androidId != null && androidId.length() >= 6 && !"9774d56d682e549c".equalsIgnoreCase(androidId)) {
+                    String h = TtsProviders.md5("nomi-device|" + androidId + "|" + c.getPackageName());
+                    derived = "a" + h.substring(0, 23);
+                }
+            } catch (Throwable ignored) {
+            }
+            if (derived.length() == 0) {
+                derived = "a" + UUID.randomUUID().toString().replace("-", "").substring(0, 23);
+            }
+            id = derived;
+            p.edit().putString(KEY_DEVICE_ID, id).commit();
         }
         return id;
+    }
+
+    /** Short display form of the device id, e.g. a1b2c3d4e5f6. */
+    public static String shortDeviceId(String id) {
+        String s = id == null ? "" : id.trim();
+        return s.length() <= 12 ? s : s.substring(0, 12) + "…";
     }
 
     /** Human-friendly device name; kept ASCII so it is always a valid HTTP header value. */
@@ -464,6 +495,13 @@ public final class AccountStore {
         if (nick.length() > 0) {
             put(body, "nickname", nick);
         }
+        // v1.2.0+: 设备信息同时放在请求体，避免部分代理 / 网关过滤自定义 X-Device-* 头导致服务端无法识别同一台手机；
+        // replaceOldest 表示额度已满时允许服务端下线最早登录的旧设备，避免同一手机反复安装测试包后把自己锁在门外。
+        put(body, "deviceId", deviceId(c));
+        put(body, "deviceName", deviceName());
+        put(body, "platform", "android");
+        put(body, "deviceModel", Build.MANUFACTURER + " " + Build.MODEL);
+        put(body, "replaceOldest", true);
         JSONObject r = apiRequest(c, "POST", "/auth/login-code", body, false, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         JSONObject user = r.optJSONObject("user");
         // v1.1.0: 同一台设备切换到另一个账号时，先彻底清除前一个账号留在本机的全部个人数据，
@@ -475,6 +513,7 @@ public final class AccountStore {
             switchedAccount = true;
         }
         Profile p = saveSession(c, str(r, "token"), user);
+        p.created = r.optBoolean("created", false);
         if (newOwner.length() > 0) {
             try {
                 sp(c).edit().putString(KEY_OWNER, newOwner).commit();
@@ -950,6 +989,7 @@ public final class AccountStore {
             base = base.substring(0, base.length() - 1);
         }
         String target = base + "/api/v1" + path;
+        final String host = hostOf(base);
 
         byte[] payload = null;
         if (body != null) {
@@ -963,69 +1003,132 @@ public final class AccountStore {
         HttpURLConnection conn = null;
         int code = 0;
         String respBody = "";
-        try {
-            conn = (HttpURLConnection) new URL(target).openConnection();
-            conn.setConnectTimeout(connectTimeout);
-            conn.setReadTimeout(readTimeout);
-            conn.setRequestMethod(method);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Accept-Charset", "UTF-8");
-            conn.setRequestProperty("X-Device-Id", deviceId(c));
-            conn.setRequestProperty("X-Device-Name", deviceName());
-            conn.setRequestProperty("X-Device-Platform", "android");
-            conn.setRequestProperty("X-Client-Version", BuildInfo.VERSION);
-            if (auth) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
-            if (payload != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                // Do NOT use setFixedLengthStreamingMode here: on an error response some
-                // HttpURLConnection implementations cannot expose the error body in streaming
-                // mode, which would hide the server's Chinese error message.
-                OutputStream os = conn.getOutputStream();
-                try {
-                    os.write(payload);
-                    os.flush();
-                } finally {
+        final int maxAttempts = 3;
+        Throwable lastErr = null;
+        String ipBase = null;
+        boolean usedIpFallback = false;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            conn = null;
+            try {
+                // v1.2.0 修复：首次走域名；若域名解析失败 / HTTPS 握手被重置，后续重试自动改用
+                // DoH（或内置最近已知 IP）直连官方服务器 IP，并携带 Host 头与按域名校验证书。
+                String reqUrl = target;
+                boolean viaIp = false;
+                if (attempt > 0 && isOfficialHost(host)) {
+                    if (ipBase == null) {
+                        ipBase = fallbackBaseIp(base, host);
+                    }
+                    if (ipBase.length() > 0) {
+                        reqUrl = ipBase + "/api/v1" + path;
+                        viaIp = true;
+                    }
+                }
+                conn = (HttpURLConnection) new URL(reqUrl).openConnection();
+                if (viaIp) {
+                    usedIpFallback = true;
+                    if (conn instanceof HttpsURLConnection) {
+                        ((HttpsURLConnection) conn).setHostnameVerifier(new HostnameVerifier() {
+                            @Override
+                            public boolean verify(String hostname, SSLSession session) {
+                                try {
+                                    return HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session);
+                                } catch (Throwable t) {
+                                    return false;
+                                }
+                            }
+                        });
+                    }
+                    conn.setRequestProperty("Host", host);
+                }
+                conn.setConnectTimeout(attempt == 0 ? connectTimeout : Math.min(connectTimeout, 10000));
+                conn.setReadTimeout(readTimeout);
+                conn.setRequestMethod(method);
+                conn.setUseCaches(false);
+                // 不复用连接：部分网络/运营商会对长连接或 TLS 会话票据直接 RST，自动重试时使用全新连接。
+                conn.setRequestProperty("Connection", "close");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Accept-Charset", "UTF-8");
+                String devId = deviceId(c);
+                String devName = deviceName();
+                conn.setRequestProperty("X-Device-Id", devId);
+                conn.setRequestProperty("X-Device-Name", devName);
+                conn.setRequestProperty("X-Device-Platform", "android");
+                // 兼容别名：个别网关 / 旧版服务可能只读取以下头之一
+                conn.setRequestProperty("X-Nomi-Device-Id", devId);
+                conn.setRequestProperty("X-Nomi-Device-Name", devName);
+                conn.setRequestProperty("X-Client-Version", BuildInfo.VERSION);
+                if (auth) {
+                    conn.setRequestProperty("Authorization", "Bearer " + token);
+                }
+                if (payload != null) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    // Do NOT use setFixedLengthStreamingMode here: on an error response some
+                    // HttpURLConnection implementations cannot expose the error body in streaming
+                    // mode, which would hide the server's Chinese error message.
+                    OutputStream os = conn.getOutputStream();
                     try {
-                        os.close();
-                    } catch (IOException ignored) {
+                        os.write(payload);
+                        os.flush();
+                    } finally {
+                        try {
+                            os.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+                code = conn.getResponseCode();
+                InputStream in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                respBody = "";
+                if (in != null) {
+                    try {
+                        respBody = new String(readAll(in, MAX_RESPONSE_BYTES), "UTF-8");
+                    } finally {
+                        try {
+                            in.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+                lastErr = null;
+                break;
+            } catch (MalformedURLException e) {
+                throw new ApiException(0, "bad_url", MSG_BAD_URL);
+            } catch (IllegalArgumentException e) {
+                throw new ApiException(0, "bad_url", MSG_BAD_URL);
+            } catch (Throwable e) {
+                lastErr = e;
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                    conn = null;
+                }
+                if (attempt < maxAttempts - 1) {
+                    try {
+                        Thread.sleep(attempt == 0 ? 350L : 900L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
                     }
                 }
             }
-            code = conn.getResponseCode();
-            InputStream in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-            if (in != null) {
-                try {
-                    respBody = new String(readAll(in, MAX_RESPONSE_BYTES), "UTF-8");
-                } finally {
-                    try {
-                        in.close();
-                    } catch (IOException ignored) {
-                    }
-                }
+        }
+        if (lastErr != null) {
+            ApiException ex = transportError(lastErr, base);
+            if (usedIpFallback) {
+                // 已尝试直连 IP 仍失败：在提示中保留可定位原因并注明已尝试直连
+                throw new ApiException(0, ex.code, ex.getMessage() + "（已自动重试并尝试 IP 直连）");
             }
-        } catch (SocketTimeoutException e) {
-            throw new ApiException(0, "timeout", MSG_TIMEOUT);
-        } catch (MalformedURLException e) {
-            throw new ApiException(0, "bad_url", MSG_BAD_URL);
-        } catch (UnknownHostException e) {
-            throw new ApiException(0, "network", MSG_NETWORK);
-        } catch (IOException e) {
-            throw new ApiException(0, "network", MSG_NETWORK);
-        } catch (IllegalArgumentException e) {
-            throw new ApiException(0, "bad_url", MSG_BAD_URL);
-        } catch (Throwable t) {
-            throw new ApiException(0, "network", MSG_NETWORK);
-        } finally {
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Throwable ignored) {
-                }
-            }
+            throw ex;
         }
 
         JSONObject json = null;
@@ -1061,6 +1164,165 @@ public final class AccountStore {
             err = fallbackError(code);
         }
         throw new ApiException(code, errCode, err);
+    }
+
+    /** v1.2.0 修复：最近已知的官方账号服务器 IP（GCP 静态 IP），仅在 DoH 也失败时作为最后兜底。 */
+    private static final String[] FALLBACK_HOST_IPS = {"34.55.249.222"};
+    private static final long IP_CACHE_MS = 6L * 3600L * 1000L;
+    private static volatile String cachedOfficialIp = "";
+    private static volatile long cachedOfficialIpAt = 0L;
+
+    private static boolean isOfficialHost(String host) {
+        return host != null && host.equalsIgnoreCase(hostOf(DEFAULT_SERVER_URL));
+    }
+
+    private static String hostOf(String base) {
+        try {
+            return new URL(base).getHost();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 把 https://nomi-reader.duckdns.org 替换为 https://<ip>（保留协议；base 不含端口与路径）。 */
+    private static String fallbackBaseIp(String base, String host) {
+        String ip = resolveOfficialIp(host);
+        if (ip.length() == 0) {
+            return "";
+        }
+        int scheme = base.indexOf("://");
+        if (scheme < 0) {
+            return "";
+        }
+        return base.substring(0, scheme + 3) + ip;
+    }
+
+    /**
+     * 解析官方账号服务器 IP：先查 6 小时内存缓存，再尝试多个公共 DoH（JSON）接口，
+     * 全部失败时回退到内置的最近已知 IP。仅在普通域名请求已经失败后才调用，不增加正常网络下的延迟。
+     */
+    private static String resolveOfficialIp(String host) {
+        long now = System.currentTimeMillis();
+        // 官方服务器为 GCP 静态 IP：优先立即使用最近已知 IP，避免在 DNS 被污染的网络上卡在 DoH 超时；
+        // 若以后服务器 IP 变更，可清空 FALLBACK_HOST_IPS 让下方 DoH 自动解析生效。
+        if (FALLBACK_HOST_IPS.length > 0) {
+            String ip = FALLBACK_HOST_IPS[0];
+            cachedOfficialIp = ip;
+            cachedOfficialIpAt = now;
+            return ip;
+        }
+        String cached = cachedOfficialIp;
+        if (cached.length() > 0 && now - cachedOfficialIpAt < IP_CACHE_MS && now >= cachedOfficialIpAt) {
+            return cached;
+        }
+        String[] dohUrls = {
+                "https://223.5.5.5/resolve?name=" + host + "&type=1",
+                "https://1.1.1.1/dns-query?name=" + host + "&type=A",
+                "https://8.8.8.8/resolve?name=" + host + "&type=A",
+                "https://dns.alidns.com/resolve?name=" + host + "&type=1",
+                "https://doh.pub/dns-query?name=" + host + "&type=A"
+        };
+        for (String u : dohUrls) {
+            try {
+                String body = dohGet(u, 2800);
+                if (body == null || body.length() == 0) {
+                    continue;
+                }
+                JSONObject o = new JSONObject(body);
+                JSONArray ans = o.optJSONArray("Answer");
+                if (ans == null) {
+                    continue;
+                }
+                for (int i = 0; i < ans.length(); i++) {
+                    JSONObject a = ans.optJSONObject(i);
+                    if (a == null) {
+                        continue;
+                    }
+                    int type = a.optInt("type", 0);
+                    String data = a.optString("data", a.optString("ip", "")).trim();
+                    if ((type == 1 || type == 0) && data.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+                        cachedOfficialIp = data;
+                        cachedOfficialIpAt = now;
+                        return data;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (FALLBACK_HOST_IPS.length > 0) {
+            String ip = FALLBACK_HOST_IPS[0];
+            cachedOfficialIp = ip;
+            cachedOfficialIpAt = now;
+            return ip;
+        }
+        return "";
+    }
+
+    /** 轻量 DoH GET：请求 JSON 格式 DNS 应答，2.8 秒超时，最多读取 32 KiB。 */
+    private static String dohGet(String urlStr, int timeoutMs) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(urlStr).openConnection();
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setRequestMethod("GET");
+            c.setUseCaches(false);
+            c.setRequestProperty("Connection", "close");
+            c.setRequestProperty("Accept", "application/dns-json");
+            c.setRequestProperty("User-Agent", "NomiReader/" + BuildInfo.VERSION);
+            if (c.getResponseCode() != 200) {
+                return null;
+            }
+            InputStream in = c.getInputStream();
+            try {
+                return new String(readAll(in, 32 * 1024), "UTF-8");
+            } finally {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) {
+                try {
+                    c.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 把底层网络异常映射为可定位的中文提示（DNS / 超时 / HTTPS 握手或连接重置 / 连接被拒绝）。 */
+    private static ApiException transportError(Throwable t, String base) {
+        String host = base;
+        try {
+            host = new URL(base).getHost();
+        } catch (Throwable ignored) {
+        }
+        String msg = t == null ? "" : (t.getMessage() == null ? "" : t.getMessage());
+        String low = msg.toLowerCase(java.util.Locale.ROOT);
+        String cls = t == null ? "" : t.getClass().getSimpleName();
+        if (t instanceof SocketTimeoutException || low.contains("timeout") || low.contains("timed out")) {
+            return new ApiException(0, "timeout", "连接账号服务器超时（" + host + "）。已自动重试 3 次仍未成功：请检查 Wi-Fi / 移动数据、关闭异常代理或稍后再试。");
+        }
+        if (t instanceof UnknownHostException || low.contains("unable to resolve host") || low.contains("no address associated")) {
+            return new ApiException(0, "dns", "无法解析账号服务器域名（" + host + "）。请检查当前网络的 DNS 或代理设置后重试。");
+        }
+        boolean ssl = cls.contains("SSL") || cls.contains("Handshake") || cls.contains("Certificate")
+                || low.contains("ssl") || low.contains("handshake") || low.contains("certificate") || low.contains("certpath");
+        if (ssl) {
+            return new ApiException(0, "tls", "与账号服务器建立 HTTPS 安全连接失败（" + host + "，TLS 握手被重置或证书异常）。已自动重试 3 次：如处于校园网 / 公司网络 / 代理环境，请切换网络或稍后再试。");
+        }
+        if (t instanceof java.net.ConnectException || low.contains("connection refused")) {
+            return new ApiException(0, "connect", "无法连接账号服务器（" + host + "）：目标端口拒绝连接或被防火墙拦截，请切换网络后重试。");
+        }
+        if (low.contains("reset") || low.contains("broken pipe") || low.contains("unexpected end") || low.contains("eof")) {
+            return new ApiException(0, "reset", "网络连接被中断（" + host + "：连接被重置）。已自动重试 3 次：请检查网络稳定性、关闭代理或稍后再试。");
+        }
+        String detail = msg.length() > 80 ? msg.substring(0, 80) + "…" : msg;
+        return new ApiException(0, "network", "无法连接账号服务器（" + host + "）：" + (detail.length() > 0 ? detail : "网络不可用") + "。请检查网络后重试。");
     }
 
     private static String fallbackError(int code) {

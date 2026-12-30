@@ -21,6 +21,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -119,7 +120,7 @@ public final class MeTab {
         TextView subTv = Ui.tv(a, subline, 11, Ui.TEXT3, false);
         subTv.setPadding(0, Ui.dp(a, 4), 0, 0);
         pcol.addView(subTv);
-        TextView act = Ui.tv(a, p.loggedIn ? "账号与同步 ›" : "登录 / 注册 ›", 12, Ui.BRAND, true);
+        TextView act = Ui.tv(a, p.loggedIn ? "账号与同步" : "登录 / 注册", 12, Ui.BRAND, true);
         act.setPadding(0, Ui.dp(a, 6), 0, 0);
         pcol.addView(act);
         profile.addView(pcol);
@@ -164,7 +165,7 @@ public final class MeTab {
 
         LinearLayout benefits = Ui.row(a);
         benefits.setPadding(0, Ui.dp(a, 14), 0, Ui.dp(a, 14));
-        String[] bGlyph = {"♡", "☁", "⇄", "♪"};
+        String[] bGlyph = {"heart", "cloud-nas", "sync", "music"};
         String[] bLabel = {"感谢资助", "云端同步", "三方云盘", "专属 TTS"};
         for (int i = 0; i < 4; i++) {
             LinearLayout b = Ui.col(a);
@@ -174,10 +175,12 @@ public final class MeTab {
                 blp.leftMargin = Ui.dp(a, 4);
             }
             b.setLayoutParams(blp);
-            TextView ic = Ui.tv(a, bGlyph[i], 15, 0xFFF3DFBE, true);
-            ic.setGravity(Gravity.CENTER);
-            ic.setBackground(Ui.bg(0x22F3DFBE, 10, a));
-            b.addView(ic, new LinearLayout.LayoutParams(Ui.dp(a, 34), Ui.dp(a, 34)));
+            FrameLayout icBox = new FrameLayout(a);
+            icBox.setBackground(Ui.bg(0x22F3DFBE, 10, a));
+            FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(Ui.dp(a, 17), Ui.dp(a, 17));
+            iclp.gravity = Gravity.CENTER;
+            icBox.addView(Ui.icon(a, bGlyph[i], 0xFFF3DFBE, 17), iclp);
+            b.addView(icBox, new LinearLayout.LayoutParams(Ui.dp(a, 34), Ui.dp(a, 34)));
             TextView lt = Ui.tv(a, bLabel[i], 10, 0xFFC9CDD8, false);
             lt.setGravity(Gravity.CENTER);
             lt.setPadding(0, Ui.dp(a, 4), 0, 0);
@@ -366,52 +369,157 @@ public final class MeTab {
             return;
         }
         final Dialog[] holder = new Dialog[1];
-        LinearLayout box = Ui.col(a);
         final AccountStore.Profile p = AccountStore.current(a);
         final boolean pro = p.loggedIn && p.proActive && p.proUntil > System.currentTimeMillis();
-        TextView big = Ui.tv(a, pro ? ("NOMI PRO 生效中 · 剩余 " + remainingDays(p.proUntil) + " 天") : "NOMI PRO · 不开也能好好用，想支持再开", 17, Ui.TEXT, true);
-        box.addView(big);
-        String subText = pro
-                ? "到期时间：" + formatDate(p.proUntil) + "（" + (p.proSource.length() > 0 ? p.proSource : "已开通") + "）· 到期后自动回到免费版，已下载的书和本机数据都不受影响。谢谢你愿意搭把手 🤍"
-                : "先把话说清楚：不开 PRO，诺眠的阅读、听书、书签、导入、离线语音等绝大部分功能都能照常使用。PRO 更像是「觉得这个东西还不错，给作者续杯咖啡」——服务器、模型和声线确实要花钱，所以把这几个有持续成本的小功能放在这里。量力而行，别勉强。";
-        TextView exp = Ui.tv(a, subText, 12.5f, Ui.TEXT2, false);
-        exp.setLineSpacing(Ui.dp(a, 2), 1.45f);
-        exp.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 10));
-        box.addView(exp, Ui.lpMatchWrap());
 
-        TextView plans = Ui.tv(a, "PRO 解锁的小功能（以及为什么收一点点钱）：\n1. 账号云同步：进度 / 书签 / 历史 / 偏好跨设备同步（要养服务器）；\n2. 第三方云盘：WebDAV / 自定义 HTTP 备份；\n3. 诺眠专属 TTS 声线：云深 / 景行 / 清风 / 墨言；\n4. AI 创作歌曲、AI 哄睡音乐（模型按次计费）。", 12.5f, Ui.TEXT2, false);
-        plans.setLineSpacing(Ui.dp(a, 3), 1.45f);
-        plans.setPadding(0, 0, 0, Ui.dp(a, 12));
-        box.addView(plans, Ui.lpMatchWrap());
+        // 可滚动内容容器 + 系统导航栏安全区
+        ScrollView sv = new ScrollView(a);
+        sv.setFillViewport(false);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout box = Ui.col(a);
+        int navH = 0;
+        try {
+            int resId = a.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+            if (resId > 0) {
+                navH = a.getResources().getDimensionPixelSize(resId);
+            }
+        } catch (Throwable ignored) {
+        }
+        int safeBottom = Math.max(navH, Ui.dp(a, 20)) + Ui.dp(a, 22);
+        box.setPadding(Ui.dp(a, 2), Ui.dp(a, 2), Ui.dp(a, 2), safeBottom);
+        sv.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- 唯一标题：金色 crown + 清晰单行标题
+        LinearLayout head = Ui.row(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.icon(a, "crown", Ui.GOLD, 20));
+        TextView title = Ui.serif(a, pro ? ("NOMI PRO 生效中 · 剩余 " + remainingDays(p.proUntil) + " 天") : "NOMI PRO · 一份自愿的小小赞助", 18, Ui.TEXT, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = Ui.dp(a, 8);
+        head.addView(title, tlp);
+        box.addView(head, Ui.lpMatchWrap());
+
+        // ---- 真诚克制的说明（最多两行）
+        String subText = pro
+                ? "到期时间：" + formatDate(p.proUntil) + (p.proSource.length() > 0 ? " · " + p.proSource : "") + "，到期后自动回到免费版。"
+                : "不开 PRO，阅读、听书、书签、导入与离线语音照常使用；PRO 只是给有持续成本的小功能续杯咖啡。";
+        TextView exp = Ui.tv(a, subText, 12, Ui.TEXT2, false);
+        exp.setLineSpacing(Ui.dp(a, 2), 1.4f);
+        LinearLayout.LayoutParams elp = Ui.lpMatchWrap();
+        elp.topMargin = Ui.dp(a, 8);
+        elp.bottomMargin = Ui.dp(a, 12);
+        box.addView(exp, elp);
+
+        // ---- 紧凑黑金权益卡：4 项权益（2×2），金色双色图标 + 短标签
+        LinearLayout benefitCard = Ui.col(a);
+        benefitCard.setBackground(Ui.goldCard(a, 16));
+        benefitCard.setElevation(Ui.dp(a, 3));
+        benefitCard.setPadding(Ui.dp(a, 12), Ui.dp(a, 10), Ui.dp(a, 12), Ui.dp(a, 10));
+        String[] bIcons = {"sync", "cloud-nas", "voice", "music"};
+        String[] bTitles = {"账号云同步", "第三方云盘", "专属 TTS 声线", "AI 音乐"};
+        String[] bSubs = {"进度 · 书签 · 历史", "WebDAV / HTTP", "云深 · 景行 · 清风 · 墨言", "创作 · 哄睡音乐"};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = Ui.row(a);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            if (r > 0) {
+                LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
+                rlp.topMargin = Ui.dp(a, 10);
+                row.setLayoutParams(rlp);
+            }
+            for (int c = 0; c < 2; c++) {
+                int idx = r * 2 + c;
+                LinearLayout item = Ui.row(a);
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (c > 0) {
+                    ilp.leftMargin = Ui.dp(a, 10);
+                }
+                item.setLayoutParams(ilp);
+                FrameLayout icBox = new FrameLayout(a);
+                icBox.setBackground(Ui.bg(0x26F3DFBE, 10, a));
+                FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(Ui.dp(a, 15), Ui.dp(a, 15));
+                iclp.gravity = Gravity.CENTER;
+                icBox.addView(Ui.icon(a, bIcons[idx], 0xFFF3DFBE, 15), iclp);
+                item.addView(icBox, new LinearLayout.LayoutParams(Ui.dp(a, 30), Ui.dp(a, 30)));
+                LinearLayout col = Ui.col(a);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.leftMargin = Ui.dp(a, 7);
+                col.setLayoutParams(clp);
+                col.addView(Ui.tv(a, bTitles[idx], 12, 0xFFFDF8EF, true));
+                TextView bs = Ui.tv(a, bSubs[idx], 9.5f, 0xFFC9CDD8, false);
+                bs.setSingleLine(true);
+                bs.setEllipsize(TextUtils.TruncateAt.END);
+                bs.setPadding(0, Ui.dp(a, 1), 0, 0);
+                col.addView(bs);
+                item.addView(col);
+                row.addView(item);
+            }
+            benefitCard.addView(row, Ui.lpMatchWrap());
+        }
+        LinearLayout.LayoutParams bclp = Ui.lpMatchWrap();
+        bclp.bottomMargin = Ui.dp(a, 12);
+        box.addView(benefitCard, bclp);
 
         if (!p.loggedIn) {
-            TextView loginTip = Ui.tv(a, "赞助与到账需要先登录账号（邮箱验证码即可）", 12, Ui.ACCENT, true);
+            TextView loginTip = Ui.tv(a, "登录后即可赞助或兑换会员", 11.5f, Ui.ACCENT, true);
             loginTip.setPadding(0, 0, 0, Ui.dp(a, 8));
             box.addView(loginTip, Ui.lpMatchWrap());
         }
 
-        TextView yearly = Ui.optionRow(a, "¥60 / 年（推荐 · 约 ¥5/月）", true, false);
+        // ---- 主推：¥60 / 年 琥珀金渐变主按钮（深棕字）
+        TextView yearly = new TextView(a);
+        yearly.setText("¥60 / 年（推荐 · 约 ¥5/月）");
+        yearly.setTextSize(14.5f);
+        yearly.setTypeface(Ui.SANS_BOLD);
+        yearly.setTextColor(0xFF3B2608);
         yearly.setGravity(Gravity.CENTER);
+        GradientDrawable yBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Ui.GOLD, Ui.GOLD_BRIGHT});
+        yBg.setCornerRadius(Ui.dp(a, 14));
+        yearly.setBackground(yBg);
+        yearly.setElevation(Ui.dp(a, 4));
+        yearly.setClickable(true);
+        yearly.setFocusable(true);
+        yearly.setContentDescription("¥60 / 年，推荐，约 ¥5 / 月");
         yearly.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startProPurchase(a, host, "year", holder[0]);
             }
         });
-        box.addView(yearly);
+        box.addView(yearly, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 46)));
 
-        TextView monthly = Ui.optionRow(a, "¥6.6 / 月", false, false);
+        // ---- 次级按钮：¥6.6 / 月
+        TextView monthly = new TextView(a);
+        monthly.setText("¥6.6 / 月");
+        monthly.setTextSize(14f);
+        monthly.setTypeface(Ui.SANS_MEDIUM);
+        monthly.setTextColor(Ui.TEXT);
         monthly.setGravity(Gravity.CENTER);
+        monthly.setBackground(Ui.bgStroke(Ui.CARD, 14, Ui.LINE, 0.8f, a));
+        monthly.setElevation(Ui.dp(a, 1));
+        monthly.setClickable(true);
+        monthly.setFocusable(true);
         monthly.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startProPurchase(a, host, "month", holder[0]);
             }
         });
-        box.addView(monthly);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 44));
+        mlp.topMargin = Ui.dp(a, 8);
+        box.addView(monthly, mlp);
 
-        TextView redeem = Ui.optionRow(a, "我有会员兑换码", false, false);
+        // ---- 次级按钮：我有会员兑换码
+        TextView redeem = new TextView(a);
+        redeem.setText("我有会员兑换码");
+        redeem.setTextSize(14f);
+        redeem.setTypeface(Ui.SANS_MEDIUM);
+        redeem.setTextColor(Ui.TEXT);
         redeem.setGravity(Gravity.CENTER);
+        redeem.setBackground(Ui.bgStroke(Ui.CARD, 14, Ui.LINE, 0.8f, a));
+        redeem.setElevation(Ui.dp(a, 1));
+        redeem.setClickable(true);
+        redeem.setFocusable(true);
         redeem.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -419,23 +527,39 @@ public final class MeTab {
                 showRedeemDialog(a, host);
             }
         });
-        box.addView(redeem);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 44));
+        rlp.topMargin = Ui.dp(a, 8);
+        box.addView(redeem, rlp);
 
-        TextView note = Ui.tv(a, "目前在线开通暂未开放：微信支付商户还在办理中，之前过渡用的个人收款码赞助已暂停；已有会员兑换码仍可使用。不着急，也不用有负担——不赞助同样能继续用。", 11.5f, Ui.TEXT3, false);
-        note.setLineSpacing(Ui.dp(a, 2), 1.45f);
-        note.setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8));
-        box.addView(note, Ui.lpMatchWrap());
+        TextView note = Ui.tv(a, "在线开通暂未开放，已有会员兑换码仍可使用；不赞助同样能继续免费使用。", 10.5f, Ui.TEXT3, false);
+        note.setLineSpacing(Ui.dp(a, 2), 1.4f);
+        note.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nlp = Ui.lpMatchWrap();
+        nlp.topMargin = Ui.dp(a, 10);
+        box.addView(note, nlp);
 
-        TextView cancel = Ui.optionRow(a, "先不赞助，继续用免费功能", false, false);
+        // ---- 底部：极简无框文字按钮「先不赞助，继续用免费功能」
+        TextView cancel = new TextView(a);
+        cancel.setText("先不赞助，继续用免费功能");
+        cancel.setTextSize(12.5f);
+        cancel.setTypeface(Ui.SANS_MEDIUM);
+        cancel.setTextColor(Ui.TEXT2);
         cancel.setGravity(Gravity.CENTER);
+        cancel.setBackgroundColor(0x00000000);
+        cancel.setClickable(true);
+        cancel.setFocusable(true);
+        cancel.setContentDescription("先不赞助，继续用免费功能");
         cancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissQuietly(holder[0]);
             }
         });
-        box.addView(cancel);
-        holder[0] = Ui.bottomSheet(a, "NOMI PRO · 一份自愿的小小赞助", box);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 42));
+        clp.topMargin = Ui.dp(a, 6);
+        box.addView(cancel, clp);
+
+        holder[0] = Ui.bottomSheet(a, null, sv);
     }
 
     /** Starts a WeChat Pay order, opens the system browser and polls the server until PRO is active. */
@@ -1268,9 +1392,15 @@ public final class MeTab {
     }
 
     public static void openSync(Activity a, Host host) {
-        if (a != null) {
-            showSync(a, host);
+        if (a == null) {
+            return;
         }
+        if (!AccountStore.isLoggedIn(a)) {
+            Ui.toast(a, "请先登录账号，再使用同步与备份");
+            openAuthUi(a, host);
+            return;
+        }
+        showSync(a, host);
     }
 
     public static void openAbout(Activity a) {
@@ -1381,8 +1511,7 @@ public final class MeTab {
         st.setPadding(0, Ui.dp(a, 3), 0, 0);
         col.addView(st);
         row.addView(col);
-        TextView arrow = Ui.tv(a, "›", 20, Ui.FAINT, false);
-        row.addView(arrow);
+        row.addView(Ui.icon(a, "chev", Ui.FAINT, 16));
         parent.addView(row, Ui.lpMatchWrap());
         if (divider) {
             View line = new View(a);
@@ -1712,7 +1841,7 @@ public final class MeTab {
         } else {
             LinearLayout top = Ui.row(a);
             TextView av = new TextView(a);
-            av.setText("☾");
+            av.setText("眠");
             av.setTextSize(26);
             av.setTextColor(Ui.ON_ACCENT);
             av.setGravity(Gravity.CENTER);
@@ -1963,6 +2092,16 @@ public final class MeTab {
         sv.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 12));
         box.addView(sv, Ui.lpMatchWrap());
 
+        TextView syncRow = Ui.optionRow(a, "同步与备份（云同步 / WebDAV / 导出恢复）", false, false);
+        syncRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissQuietly(holder[0]);
+                showSync(a, host);
+            }
+        });
+        box.addView(syncRow);
+
         TextView dev = Ui.optionRow(a, "登录设备", false, false);
         dev.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -2026,7 +2165,7 @@ public final class MeTab {
         dismissQuietly(parent);
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
-        TextView tip = Ui.tv(a, "一个账号最多同时登录 3 台设备。移除旧设备后，该设备上的登录会立即失效，需要重新用邮箱验证码登录。", 12, Ui.MUTED, false);
+        TextView tip = Ui.tv(a, "一个账号最多同时登录 3 台设备。同一台手机重新登录或覆盖安装会识别为同一设备（设备 ID 由本机稳定生成）；额度已满时，新设备登录会自动下线最早登录的旧设备，也可在下方手动移除。", 12, Ui.MUTED, false);
         tip.setLineSpacing(Ui.dp(a, 2), 1.35f);
         tip.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 10));
         box.addView(tip, Ui.lpMatchWrap());
@@ -2083,7 +2222,8 @@ public final class MeTab {
                             String dname = d.name == null || d.name.length() == 0 ? "未知设备" : d.name;
                             info.addView(Ui.tv(a, dname + (d.current ? " · 当前设备" : "") + (d.active ? "" : " · 已失效"), 13, Ui.TEXT, true));
                             String last = d.lastSeen > 0 ? new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(d.lastSeen)) : "—";
-                            info.addView(Ui.tv(a, "最近活跃 " + last, 11, Ui.MUTED, false));
+                            String devIdShort = AccountStore.shortDeviceId(d.deviceId);
+                            info.addView(Ui.tv(a, (devIdShort.length() > 0 ? "设备 ID " + devIdShort + " · " : "") + "最近活跃 " + last, 11, Ui.MUTED, false));
                             row.addView(info);
                             if (!d.current && d.active) {
                                 final TextView rm = Ui.ghostBtn(a, "移除");
@@ -2626,7 +2766,7 @@ public final class MeTab {
         meta.setPadding(Ui.dp(a, 2), 0, Ui.dp(a, 2), Ui.dp(a, 12));
         box.addView(meta);
 
-        TextView listen = Ui.optionRow(a, "▶  定位收听（从这一段开始播放）", false, false);
+        TextView listen = Ui.optionRow(a, "定位收听（从这一段开始播放）", false, false);
         listen.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2638,7 +2778,7 @@ public final class MeTab {
         });
         box.addView(listen);
 
-        TextView read = Ui.optionRow(a, "❑  打开阅读（跳到这一段）", false, false);
+        TextView read = Ui.optionRow(a, "打开阅读（跳到这一段）", false, false);
         read.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3195,14 +3335,22 @@ public final class MeTab {
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(click);
-        TextView ic = new TextView(a);
-        ic.setText(glyph);
-        ic.setTextSize(16);
-        ic.setTextColor(Ui.ACCENT);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.ACCENT_SOFT, 12, a));
-        ic.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a, 38), Ui.dp(a, 38)));
-        row.addView(ic);
+        String icKey = "chapters";
+        if ("♡".equals(glyph)) {
+            icKey = "heart";
+        } else if ("§".equals(glyph)) {
+            icKey = "chapters";
+        } else if ("◈".equals(glyph)) {
+            icKey = "shield";
+        } else if ("!".equals(glyph)) {
+            icKey = "sparkle";
+        }
+        FrameLayout icBox = new FrameLayout(a);
+        icBox.setBackground(Ui.bg(Ui.BRAND_SOFT, 12, a));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(Ui.dp(a, 18), Ui.dp(a, 18));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(a, icKey, Ui.BRAND, 18), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(Ui.dp(a, 38), Ui.dp(a, 38)));
         LinearLayout col = Ui.col(a);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = Ui.dp(a, 12);
@@ -3214,7 +3362,7 @@ public final class MeTab {
         st.setPadding(0, Ui.dp(a, 3), 0, 0);
         col.addView(st);
         row.addView(col);
-        row.addView(Ui.tv(a, "›", 20, Ui.FAINT, false));
+        row.addView(Ui.icon(a, "chev", Ui.FAINT, 16));
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
         lp.topMargin = Ui.dp(a, topMarginDp);
         parent.addView(row, lp);
@@ -3224,18 +3372,24 @@ public final class MeTab {
         final Dialog[] holder = new Dialog[1];
         LinearLayout box = Ui.col(a);
 
-        // ---- hero: gradient moon badge + brand + version
+        // ---- v5 hero：真实 App PNG 图标（禁止重绘）镶嵌在渐变月晕光环容器内
         LinearLayout hero = Ui.col(a);
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView moon = new TextView(a);
-        moon.setText("☾");
-        moon.setTextSize(24);
-        moon.setTextColor(Ui.TEXT);
-        moon.setGravity(Gravity.CENTER);
-        moon.setBackground(Ui.bgGradient(0xFF272C62, 0xFF181B3E, 999, a));
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(Ui.dp(a, 52), Ui.dp(a, 52));
+        FrameLayout halo = new FrameLayout(a);
+        halo.setBackground(Ui.bgGradient(Ui.alpha(Ui.BRAND, 0.26f), Ui.alpha(Ui.GOLD, 0.22f), 22, a));
+        halo.setPadding(Ui.dp(a, 5), Ui.dp(a, 5), Ui.dp(a, 5), Ui.dp(a, 5));
+        ImageView moon = new ImageView(a);
+        moon.setImageResource(R.drawable.ic_launcher);
+        moon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        moon.setContentDescription("诺眠应用图标");
+        GradientDrawable moonBg = new GradientDrawable();
+        moonBg.setCornerRadius(Ui.dp(a, 17));
+        moon.setBackground(moonBg);
+        moon.setClipToOutline(true);
+        halo.addView(moon, new FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(Ui.dp(a, 72), Ui.dp(a, 72));
         mlp.topMargin = Ui.dp(a, 2);
-        hero.addView(moon, mlp);
+        hero.addView(halo, mlp);
         TextView brand = Ui.serif(a, "诺眠 · NOMI", 20, Ui.TEXT, true);
         brand.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
@@ -3247,7 +3401,7 @@ public final class MeTab {
         hero.addView(ver, Ui.lpMatchWrap());
         box.addView(hero, Ui.lpMatchWrap());
 
-        TextView desc = Ui.tv(a, "本地优先的助眠听书与阅读器：无广告，书籍与设置默认只保存在本机；账号与云同步连接你自行部署的服务。", 12, Ui.TEXT_SOFT, false);
+        TextView desc = Ui.tv(a, "本地优先的助眠听书与阅读器：无广告，书籍与设置默认只保存在本机；账号与云同步为可选功能，连接诺眠官方账号服务。", 12, Ui.TEXT_SOFT, false);
         desc.setLineSpacing(Ui.dp(a, 2), 1.35f);
         desc.setGravity(Gravity.CENTER);
         desc.setPadding(Ui.dp(a, 6), Ui.dp(a, 12), Ui.dp(a, 6), Ui.dp(a, 4));
@@ -3259,6 +3413,18 @@ public final class MeTab {
             public void onClick(View v) {
                 dismissQuietly(holder[0]);
                 UpdateUi.checkNow(a);
+            }
+        });
+
+        // ---- a2) v1.3 官网与帮助文档合并入口（官网已承载完整帮助文档，统一跳转对应页面）
+        addAboutRow(a, box, 10, "◎", "前往官网 / 帮助文档", "使用帮助 · 常见问题 FAQ · 隐私与项目介绍 · nomi-reader.duckdns.org", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://nomi-reader.duckdns.org/#faq")));
+                } catch (Throwable t) {
+                    Ui.toast(a, "无法打开浏览器，请访问 https://nomi-reader.duckdns.org/");
+                }
             }
         });
 

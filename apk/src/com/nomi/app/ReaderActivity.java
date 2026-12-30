@@ -450,6 +450,9 @@ public class ReaderActivity extends Activity {
             } else {
                 for (int i = 0; i < paraViews.size(); i++) {
                     paraViews.get(i).setBackgroundColor(0x00000000);
+                    if (i < paras.size() && paraViews.get(i).getText() instanceof android.text.Spanned) {
+                        paraViews.get(i).setText(paras.get(i));
+                    }
                 }
             }
         }
@@ -513,17 +516,77 @@ public class ReaderActivity extends Activity {
         }
     }
 
+    /**
+     * Locate the substring of the current playback segment (the sentence actually being read) inside
+     * the paragraph text. Returns null when it cannot be matched (e.g. AI-retold 说书/哄睡 text).
+     */
+    private int[] currentSentenceRange(String base) {
+        if (base == null || base.length() == 0) {
+            return null;
+        }
+        ScriptBuilder.ChapterScript sc = PlaybackService.stateScript;
+        if (sc == null || sc.segs == null || sc.segs.isEmpty()) {
+            return null;
+        }
+        int si = Math.max(0, Math.min(PlaybackService.stateSeg, sc.segs.size() - 1));
+        ScriptBuilder.Seg seg = sc.segs.get(si);
+        String t = seg == null || seg.text == null ? "" : seg.text.trim();
+        if (t.length() == 0) {
+            return null;
+        }
+        int idx = base.indexOf(t);
+        if (idx >= 0) {
+            return new int[]{idx, idx + t.length()};
+        }
+        // tolerate quote / punctuation differences: match a distinctive core fragment
+        String core = t.replaceAll("[\\s“”\"‘’「」『』]", "");
+        if (core.length() >= 6) {
+            String head = core.substring(0, Math.min(14, core.length()));
+            int h = base.replaceAll("[\\s“”\"‘’「」『』]", "").indexOf(head);
+            if (h >= 0) {
+                // map back roughly: highlight whole paragraph slice starting at first non-space near h
+                int start = 0;
+                int seen = 0;
+                for (int i = 0; i < base.length(); i++) {
+                    if (" \t“”\"‘’「」『』".indexOf(base.charAt(i)) < 0) {
+                        if (seen == h) {
+                            start = i;
+                            break;
+                        }
+                        seen++;
+                    }
+                }
+                return new int[]{start, base.length()};
+            }
+        }
+        return null;
+    }
+
     private void applyFollowPara(int para, boolean force) {
         if (para == followPara && !force) {
             return;
         }
+        // v1.2 精准高亮：恢复上一段纯文本，再只给当前正在朗读的那一句加背景，避免整段泛亮。
         for (int i = 0; i < paraViews.size(); i++) {
-            paraViews.get(i).setBackgroundColor(0x00000000);
+            TextView pv = paraViews.get(i);
+            pv.setBackgroundColor(0x00000000);
+            if (i < paras.size() && pv.getText() instanceof android.text.Spanned) {
+                pv.setText(paras.get(i));
+            }
         }
         followPara = para;
         if (para >= 0 && para < paraViews.size()) {
             int hl = (theme.accent & 0x00FFFFFF) | 0x30000000;
-            paraViews.get(para).setBackground(Ui.bg(hl, 10, this));
+            TextView curTv = paraViews.get(para);
+            String base = para < paras.size() ? paras.get(para) : curTv.getText().toString();
+            int[] range = currentSentenceRange(base);
+            if (range != null) {
+                android.text.SpannableString ss = new android.text.SpannableString(base);
+                ss.setSpan(new BackgroundColorSpan(hl), range[0], range[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                curTv.setText(ss);
+            } else {
+                curTv.setBackground(Ui.bg(hl, 10, this));
+            }
             final int target = para;
             scrollView.post(new Runnable() {
                 @Override
@@ -572,7 +635,7 @@ public class ReaderActivity extends Activity {
         LinearLayout top = Ui.row(this);
         top.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 8));
 
-        backBtn = UiKit.circle(this, "‹", 40, theme.surface, theme.text, 24);
+        backBtn = UiKit.circle(this, "back", 40, theme.surface, theme.text, 24);
         backBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -773,7 +836,7 @@ public class ReaderActivity extends Activity {
 
         bottomBar = Ui.row(this);
         bottomBar.setPadding(Ui.dp(this, 18), Ui.dp(this, 8), Ui.dp(this, 18), Ui.dp(this, 10));
-        bottomPrev = makeBarBtn(followMode ? "◀ 播放控制台" : "‹  上一章");
+        bottomPrev = makeBarBtn(followMode ? "播放控制台" : "上一章");
         bottomPrev.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -791,7 +854,7 @@ public class ReaderActivity extends Activity {
         bottomInfo.setGravity(Gravity.CENTER);
         bottomInfo.setSingleLine(true);
         bottomBar.addView(bottomInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomNext = makeBarBtn(followMode ? "▶ 继续" : "下一章  ›");
+        bottomNext = makeBarBtn(followMode ? "继续" : "下一章");
         bottomNext.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -951,7 +1014,7 @@ public class ReaderActivity extends Activity {
         flp.topMargin = Ui.dp(this, 26);
         TextView fin = new TextView(this);
         boolean hasNext = chapterIdx + 1 < content.chapters.size();
-        fin.setText(hasNext ? "下一章  ›" : "已读完本章");
+        fin.setText(hasNext ? "下一章" : "已读完本章");
         fin.setTextSize(14);
         fin.setTypeface(Ui.SANS_BOLD);
         fin.setGravity(Gravity.CENTER);
@@ -1151,11 +1214,11 @@ public class ReaderActivity extends Activity {
         String title = content.chapters.get(chapterIdx).title == null ? "" : content.chapters.get(chapterIdx).title.trim();
         if (followMode) {
             boolean playingNow = followActive && PlaybackService.statePlaying && !PlaybackService.statePaused;
-            bottomPrev.setText("◀ 播放控制台");
+            bottomPrev.setText("播放控制台");
             bottomPrev.setAlpha(1f);
             bottomPrev.setEnabled(true);
             bottomPrev.setTextColor(theme.text);
-            bottomNext.setText(followActive ? (playingNow ? "Ⅱ 暂停" : "▶ 继续") : "▶ 继续听");
+            bottomNext.setText(followActive ? (playingNow ? "暂停" : "继续") : "继续听");
             bottomNext.setAlpha(1f);
             bottomNext.setEnabled(true);
             bottomNext.setTextColor(theme.text);
@@ -1176,8 +1239,8 @@ public class ReaderActivity extends Activity {
             int pcount = Math.max(1, pages.size());
             int shown = Math.min(curPage + 1, pcount);
             bottomInfo.setText("第 " + shown + " / " + pcount + " 页  ·  第 " + (chapterIdx + 1) + " / " + total + " 章  ·  " + Math.round(shown * 100f / pcount) + "%");
-            bottomPrev.setText("‹ 上一章");
-            bottomNext.setText("下一章 ›");
+            bottomPrev.setText("上一章");
+            bottomNext.setText("下一章");
             boolean canPrev = curPage > 0 || chapterIdx > 0;
             boolean canNext = curPage < pages.size() - 1 || chapterIdx < total - 1;
             bottomPrev.setAlpha(canPrev ? 1f : 0.35f);
@@ -1772,17 +1835,6 @@ public class ReaderActivity extends Activity {
         });
         box.addView(copy);
 
-        final int menuChapter = chapterIdx;
-        TextView bedtime = Ui.optionRow(this, "✦ AI 哄睡文稿（本章）", false, false);
-        bedtime.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissSheet();
-                PlaybackSheets.showBedtimeScript(ReaderActivity.this, bookId, menuChapter, null);
-            }
-        });
-        box.addView(bedtime);
-
         TextView share = Ui.optionRow(this, "分享段落", false, false);
         share.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1807,24 +1859,13 @@ public class ReaderActivity extends Activity {
         TextView tip = Ui.tv(this, "已读至第 " + (chapterIdx + 1) + " / " + content.chapters.size() + " 章 · 点击切换章节", 12, Ui.MUTED, false);
         tip.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 10));
         box.addView(tip);
-        // AI 哄睡文稿（当前章节）：放在目录弹层顶部，随时可为正在读的这一章生成哄睡故事
-        final int tocChapter = chapterIdx;
-        TextView bedtime = Ui.optionRow(this, "✦ AI 哄睡文稿 · 当前第 " + (chapterIdx + 1) + " 章", false, false);
-        bedtime.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissSheet();
-                PlaybackSheets.showBedtimeScript(ReaderActivity.this, bookId, tocChapter, null);
-            }
-        });
-        box.addView(bedtime);
         for (int i = 0; i < content.chapters.size(); i++) {
             final int ci = i;
             String t = content.chapters.get(i).title == null ? "" : content.chapters.get(i).title.trim();
             if (t.length() == 0) {
                 t = "未命名章节";
             }
-            TextView row = Ui.optionRow(this, (i == chapterIdx ? "●  " : "    ") + "第 " + (i + 1) + " 章 · " + t, i == chapterIdx, false);
+            TextView row = Ui.optionRow(this, "第 " + (i + 1) + " 章 · " + t, i == chapterIdx, false);
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -2081,43 +2122,54 @@ public class ReaderActivity extends Activity {
         indentRow.addView(sw);
         box.addView(indentRow);
 
-        // theme swatches
+        // theme swatches：v5 五枚实体色块圆环（纸白 / 羊皮纸 / 护眼绿 / 墨夜 / 纯黑），选中态双环高亮
         box.addView(rowTitle("阅读主题"));
         LinearLayout themeRow = Ui.row(this);
-        final String[] ids = {"ink", "night", "paper", "sepia", "green"};
-        final String[] names = {"墨夜", "纯黑", "纸白", "羊皮纸", "护眼绿"};
-        final int[] dots = {0xFF1B1E3E, 0xFF000000, 0xFFF6F2E9, 0xFFEFE3CC, 0xFFDCE8D5};
-        final List<TextView> swatches = new ArrayList<>();
+        themeRow.setGravity(Gravity.CENTER);
+        final String[] ids = {"paper", "sepia", "green", "ink", "night"};
+        final String[] names = {"纸白", "羊皮纸", "护眼绿", "墨夜", "纯黑"};
+        final int[] dots = {0xFFFFFFFF, 0xFFF4ECD8, 0xFFDDECD9, 0xFF141726, 0xFF000000};
+        final List<FrameLayout> swatches = new ArrayList<>();
         String cur = Prefs.readTheme(this);
         for (int i = 0; i < ids.length; i++) {
             final String id = ids[i];
-            final TextView sw2 = new TextView(this);
-            sw2.setText(names[i]);
-            sw2.setTextSize(11);
-            sw2.setGravity(Gravity.CENTER);
-            sw2.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 7));
-            sw2.setBackground(Ui.bgStroke(dots[i], 12, id.equals(cur) ? Ui.ACCENT : Ui.STROKE, id.equals(cur) ? 2 : 1, this));
-            sw2.setTextColor(id.equals("paper") || id.equals("sepia") || id.equals("green") ? 0xFF2B2A33 : 0xFFE4E1F4);
-            sw2.setClickable(true);
-            sw2.setFocusable(true);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            final FrameLayout ring = new FrameLayout(this);
+            ring.setContentDescription("阅读主题 " + names[i]);
+            ring.setClickable(true);
+            ring.setFocusable(true);
+            View dot = new View(this);
+            GradientDrawable dg = new GradientDrawable();
+            dg.setShape(GradientDrawable.OVAL);
+            dg.setColor(dots[i]);
+            dg.setStroke(Math.max(1, Ui.dp(this, 0.8f)), i >= 3 ? 0x33FFFFFF : 0x22000000);
+            dot.setBackground(dg);
+            FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 30));
+            dotLp.gravity = Gravity.CENTER;
+            ring.addView(dot, dotLp);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44));
             if (i > 0) {
-                slp.leftMargin = Ui.dp(this, 6);
+                slp.leftMargin = Ui.dp(this, 8);
             }
-            sw2.setLayoutParams(slp);
-            swatches.add(sw2);
-            themeRow.addView(sw2);
-            sw2.setOnClickListener(new View.OnClickListener() {
+            ring.setLayoutParams(slp);
+            swatches.add(ring);
+            themeRow.addView(ring);
+            ring.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     Prefs.setReadTheme(ReaderActivity.this, id);
                     applyTheme();
                     for (int k = 0; k < swatches.size(); k++) {
                         boolean sel = ids[k].equals(id);
-                        swatches.get(k).setBackground(Ui.bgStroke(dots[k], 12, sel ? Ui.ACCENT : Ui.STROKE, sel ? 2 : 1, ReaderActivity.this));
+                        swatches.get(k).setBackground(sel
+                                ? Ui.bgStroke(0x00000000, 999, Ui.BRAND, 2f, ReaderActivity.this)
+                                : Ui.bgStroke(0x00000000, 999, 0x00000000, 0f, ReaderActivity.this));
                     }
                 }
             });
+            boolean sel = id.equals(cur);
+            ring.setBackground(sel
+                    ? Ui.bgStroke(0x00000000, 999, Ui.BRAND, 2f, this)
+                    : Ui.bgStroke(0x00000000, 999, 0x00000000, 0f, this));
         }
         box.addView(themeRow);
 

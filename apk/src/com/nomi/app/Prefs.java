@@ -145,7 +145,8 @@ public final class Prefs {
      * 自动平衡音量积累数据；关闭时完全跳过本应用音量检测，节省电量。
      */
     public static boolean balanceVolume(Context c) {
-        return sp(c).getBoolean("balance_volume", false);
+        // v1.2: 默认开启动态稳定音量（类似 YouTube 稳定音量），可在设置中关闭。
+        return sp(c).getBoolean("balance_volume", true);
     }
 
     public static void setBalanceVolume(Context c, boolean v) {
@@ -576,6 +577,254 @@ public final class Prefs {
         cfg.baseUrl = llmBase(c);
         cfg.apiKey = llmKey(c);
         cfg.model = llmModel(c);
+        cfg.priceIn = llmPriceIn(c);
+        cfg.priceOut = llmPriceOut(c);
+        cfg.name = cfg.model;
         return cfg;
+    }
+
+    // ---------- v1.2: 多 AI 模型（最多 3 个）、故障自动切换、自检与用量统计 ----------
+    public static final int LLM_MAX_MODELS = 3;
+
+    /** Active model index 0..2. */
+    public static int llmActiveIndex(Context c) {
+        return Math.max(0, Math.min(LLM_MAX_MODELS - 1, sp(c).getInt("llm_active_index", 0)));
+    }
+
+    public static void setLlmActiveIndex(Context c, int idx) {
+        sp(c).edit().putInt("llm_active_index", Math.max(0, Math.min(LLM_MAX_MODELS - 1, idx))).apply();
+    }
+
+    /** Self-check before use: run a tiny ping when the model has not been verified recently. */
+    public static boolean llmSelfCheck(Context c) {
+        return sp(c).getBoolean("llm_self_check", true);
+    }
+
+    public static void setLlmSelfCheck(Context c, boolean v) {
+        sp(c).edit().putBoolean("llm_self_check", v).apply();
+    }
+
+    /** Automatically switch to the next backup model when the current API is unavailable. */
+    public static boolean llmAutoFailover(Context c) {
+        return sp(c).getBoolean("llm_auto_failover", true);
+    }
+
+    public static void setLlmAutoFailover(Context c, boolean v) {
+        sp(c).edit().putBoolean("llm_auto_failover", v).apply();
+    }
+
+    /** Saved model list (max 3). Falls back to the legacy single-model fields. */
+    public static List<LlmClient.LlmConfig> llmModels(Context c) {
+        List<LlmClient.LlmConfig> out = new ArrayList<>();
+        String raw = sp(c).getString("llm_models", "");
+        if (raw != null && raw.length() > 0) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length() && out.size() < LLM_MAX_MODELS; i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) {
+                        continue;
+                    }
+                    LlmClient.LlmConfig cfg = new LlmClient.LlmConfig();
+                    cfg.name = o.optString("name", "");
+                    cfg.baseUrl = o.optString("base", "");
+                    cfg.apiKey = o.optString("key", "");
+                    cfg.model = o.optString("model", "");
+                    cfg.priceIn = (float) o.optDouble("priceIn", 0);
+                    cfg.priceOut = (float) o.optDouble("priceOut", 0);
+                    if (cfg.baseUrl.length() > 0 || cfg.apiKey.length() > 0 || cfg.model.length() > 0) {
+                        out.add(cfg);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (out.isEmpty()) {
+            out.add(llm(c));
+        }
+        return out;
+    }
+
+    public static void saveLlmModels(Context c, List<LlmClient.LlmConfig> models) {
+        JSONArray arr = new JSONArray();
+        if (models != null) {
+            for (int i = 0; i < models.size() && arr.length() < LLM_MAX_MODELS; i++) {
+                LlmClient.LlmConfig m = models.get(i);
+                if (m == null) {
+                    continue;
+                }
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("name", m.name == null ? "" : m.name);
+                    o.put("base", m.baseUrl == null ? "" : m.baseUrl);
+                    o.put("key", m.apiKey == null ? "" : m.apiKey);
+                    o.put("model", m.model == null ? "" : m.model);
+                    o.put("priceIn", m.priceIn);
+                    o.put("priceOut", m.priceOut);
+                    arr.put(o);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        sp(c).edit().putString("llm_models", arr.toString()).apply();
+        // Keep legacy fields in sync with the first usable model.
+        if (models != null && !models.isEmpty()) {
+            LlmClient.LlmConfig m0 = models.get(0);
+            if (m0 != null) {
+                setLlm(c, m0.baseUrl, m0.apiKey, m0.model);
+                setLlmPrices(c, m0.priceIn, m0.priceOut);
+            }
+        }
+    }
+
+    /** Primary configured model (for UI display). */
+    public static LlmClient.LlmConfig llmPrimary(Context c) {
+        List<LlmClient.LlmConfig> ms = llmModels(c);
+        int idx = Math.min(llmActiveIndex(c), ms.size() - 1);
+        return ms.get(Math.max(0, idx));
+    }
+
+    // ---------- v1.2.0+: 「翻译听」小开关（不是独立朗读模式）----------
+    /** 原文 AI 朗读时是否开启「翻译听」：按预读窗口把外文实时翻译为中文并匹配中文声线。 */
+    public static boolean translateListen(Context c) {
+        return sp(c).getBoolean("translate_listen", false);
+    }
+
+    public static void setTranslateListen(Context c, boolean on) {
+        sp(c).edit().putBoolean("translate_listen", on).apply();
+    }
+
+    // ---------- v1.3: 在线曲库（Jamendo 官方 API v3）Client ID，可留空 ----------
+    public static String jamendoClientId(Context c) {
+        String s = sp(c).getString("jamendo_client_id", "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static void setJamendoClientId(Context c, String id) {
+        sp(c).edit().putString("jamendo_client_id", id == null ? "" : id.trim()).apply();
+    }
+
+    // ---- token usage & estimated cost (cumulative, stored locally) ----
+    public static long llmUsagePrompt(Context c) {
+        return Math.max(0L, sp(c).getLong("llm_usage_prompt", 0L));
+    }
+
+    public static long llmUsageCompletion(Context c) {
+        return Math.max(0L, sp(c).getLong("llm_usage_completion", 0L));
+    }
+
+    public static double llmUsageCost(Context c) {
+        return Math.max(0d, sp(c).getFloat("llm_usage_cost", 0f));
+    }
+
+    public static long llmUsageRequests(Context c) {
+        return Math.max(0L, sp(c).getLong("llm_usage_requests", 0L));
+    }
+
+    public static void addLlmUsage(Context c, long prompt, long completion, double cost) {
+        if (c == null) {
+            return;
+        }
+        SharedPreferences.Editor e = sp(c).edit();
+        e.putLong("llm_usage_prompt", llmUsagePrompt(c) + Math.max(0L, prompt));
+        e.putLong("llm_usage_completion", llmUsageCompletion(c) + Math.max(0L, completion));
+        e.putFloat("llm_usage_cost", (float) (llmUsageCost(c) + Math.max(0d, cost)));
+        e.putLong("llm_usage_requests", llmUsageRequests(c) + 1L);
+        e.apply();
+    }
+
+    public static void resetLlmUsage(Context c) {
+        sp(c).edit()
+                .putLong("llm_usage_prompt", 0L)
+                .putLong("llm_usage_completion", 0L)
+                .putFloat("llm_usage_cost", 0f)
+                .putLong("llm_usage_requests", 0L)
+                .apply();
+    }
+
+    // ---------- v1.2: 缓存管理 / 定期清理 ----------
+    /** 0 = never auto clean, otherwise clean cached AI text older than N days. */
+    public static int cacheAutoCleanDays(Context c) {
+        return Math.max(0, Math.min(365, sp(c).getInt("cache_auto_clean_days", 7)));
+    }
+
+    public static void setCacheAutoCleanDays(Context c, int days) {
+        sp(c).edit().putInt("cache_auto_clean_days", Math.max(0, Math.min(365, days))).apply();
+    }
+
+    /** Soft cap for AI cache per book (MB); 0 = unlimited. */
+    public static int cacheMaxMb(Context c) {
+        return Math.max(0, Math.min(2048, sp(c).getInt("cache_max_mb", 120)));
+    }
+
+    public static void setCacheMaxMb(Context c, int mb) {
+        sp(c).edit().putInt("cache_max_mb", Math.max(0, Math.min(2048, mb))).apply();
+    }
+
+    public static long cacheLastClean(Context c) {
+        return sp(c).getLong("cache_last_clean", 0L);
+    }
+
+    public static void setCacheLastClean(Context c, long ms) {
+        sp(c).edit().putLong("cache_last_clean", Math.max(0L, ms)).apply();
+    }
+
+    // ---------- v1.2: 按模式记住所选声线 / Pro 声线自定义 ----------
+    public static String modeVoice(Context c, String mode) {
+        return sp(c).getString("mode_voice_" + (mode == null ? "read" : mode), "");
+    }
+
+    public static void setModeVoice(Context c, String mode, String voice) {
+        sp(c).edit().putString("mode_voice_" + (mode == null ? "read" : mode), voice == null ? "" : voice).apply();
+    }
+
+    public static boolean voiceCustomEnabled(Context c) {
+        return sp(c).getBoolean("voice_custom_enabled", false);
+    }
+
+    public static void setVoiceCustomEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean("voice_custom_enabled", v).apply();
+    }
+
+    /** Pro custom voice: pitch/rate/warmth offsets layered on top of the chosen base voice. */
+    public static float voiceCustomPitch(Context c) {
+        return clamp(sp(c).getFloat("voice_custom_pitch", 1.0f), 0.5f, 1.8f);
+    }
+
+    public static void setVoiceCustomPitch(Context c, float v) {
+        sp(c).edit().putFloat("voice_custom_pitch", clamp(v, 0.5f, 1.8f)).apply();
+    }
+
+    public static float voiceCustomRate(Context c) {
+        return clamp(sp(c).getFloat("voice_custom_rate", 1.0f), 0.6f, 1.6f);
+    }
+
+    public static void setVoiceCustomRate(Context c, float v) {
+        sp(c).edit().putFloat("voice_custom_rate", clamp(v, 0.6f, 1.6f)).apply();
+    }
+
+    public static float voiceCustomWarmth(Context c) {
+        return clamp(sp(c).getFloat("voice_custom_warmth", 0f), 0f, 1f);
+    }
+
+    public static void setVoiceCustomWarmth(Context c, float v) {
+        sp(c).edit().putFloat("voice_custom_warmth", clamp(v, 0f, 1f)).apply();
+    }
+
+    public static String voiceCustomName(Context c) {
+        return sp(c).getString("voice_custom_name", "我的专属声线");
+    }
+
+    public static void setVoiceCustomName(Context c, String name) {
+        sp(c).edit().putString("voice_custom_name", name == null || name.trim().length() == 0 ? "我的专属声线" : name.trim()).apply();
+    }
+
+    // ---------- v1.2: 歌词第三方兜底来源（默认关闭） ----------
+    public static boolean thirdPartyLyricsEnabled(Context c) {
+        return sp(c).getBoolean("lyrics_third_party_net", false);
+    }
+
+    public static void setThirdPartyLyricsEnabled(Context c, boolean v) {
+        sp(c).edit().putBoolean("lyrics_third_party_net", v).apply();
     }
 }

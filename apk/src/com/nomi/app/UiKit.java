@@ -29,7 +29,7 @@ public final class UiKit {
 
     public static int coverColor(String key, boolean top) {
         int[] g = Ui.COVER_GRADS[Ui.coverIndex(key)];
-        return top ? g[0] : g[1];
+        return top ? g[0] : g[g.length - 1];
     }
 
     /** 统一 3:4 封面占位（渐变 + 书名 + 作者）。 */
@@ -49,11 +49,11 @@ public final class UiKit {
         TextView v = new TextView(c);
         v.setText(ch);
         v.setTextSize(Math.max(12f, sizeDp / 2.5f));
-        v.setTextColor(Ui.isNight() ? Ui.BRAND_INK : 0xFFFFFFFF);
+        v.setTextColor(0xFFFFFFFF);
         v.setTypeface(Ui.SANS_BOLD);
         v.setGravity(Gravity.CENTER);
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Ui.isNight() ? 0xFF8E8FF5 : 0xFF6464E0, Ui.BRAND});
+                new int[]{Ui.BRAND, Ui.BRAND2});
         g.setShape(GradientDrawable.OVAL);
         v.setBackground(g);
         v.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(c, sizeDp), Ui.dp(c, sizeDp)));
@@ -68,7 +68,6 @@ public final class UiKit {
     /** 圆形图标按钮（fill 底 + text-2 图标）。 */
     public static TextView circle(Context c, String glyph, int sizeDp, int bgColor, int fgColor, float textSp) {
         TextView t = new TextView(c);
-        t.setText(glyph);
         t.setTextSize(textSp);
         t.setTextColor(fgColor);
         t.setTypeface(Ui.SANS_MEDIUM);
@@ -76,7 +75,26 @@ public final class UiKit {
         t.setBackground(Ui.bg(bgColor, 999, c));
         t.setClickable(true);
         t.setFocusable(true);
-        t.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(c, sizeDp), Ui.dp(c, sizeDp)));
+        int btnPx = Ui.dp(c, sizeDp);
+        t.setLayoutParams(new LinearLayout.LayoutParams(btnPx, btnPx));
+        String key = Ui.iconKeyFor(glyph);
+        if (key != null) {
+            android.graphics.drawable.Drawable d = c.getDrawable(NomiRes.id(key));
+            if (d != null) {
+                d = d.mutate();
+                d.setTint(fgColor);
+                int px = Ui.dp(c, Math.max(14f, Math.min(22f, sizeDp * 0.46f)));
+                d.setBounds(0, 0, px, px);
+                int pad = Math.max(0, (btnPx - px) / 2);
+                t.setPadding(pad, 0, pad, 0);
+                t.setText("");
+                t.setCompoundDrawables(d, null, null, null);
+            } else {
+                t.setText(glyph);
+            }
+        } else {
+            t.setText(glyph);
+        }
         return t;
     }
 
@@ -85,8 +103,8 @@ public final class UiKit {
         Switch sw = new Switch(c);
         sw.setChecked(checked);
         int[][] states = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
-        sw.setThumbTintList(new ColorStateList(states, new int[]{Ui.BRAND, Ui.isNight() ? 0xFF6E7587 : 0xFFC5CAD6}));
-        sw.setTrackTintList(new ColorStateList(states, new int[]{Ui.isNight() ? 0x668081F0 : 0x805B5BD6, Ui.FILL}));
+        sw.setThumbTintList(new ColorStateList(states, new int[]{Ui.BRAND, Ui.isNight() ? 0xFF6D748E : 0xFFC9C2B6}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{Ui.alpha(Ui.BRAND, 0.46f), Ui.FILL}));
         if (l != null) {
             sw.setOnCheckedChangeListener(l);
         }
@@ -115,7 +133,7 @@ public final class UiKit {
         t.setWeightSum(1000f);
         if (frac > 0f) {
             View fill = new View(c);
-            fill.setBackground(Ui.bg(Ui.BRAND, 999, c));
+            fill.setBackground(Ui.progressGrad(c));
             fill.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1f, frac * 1000f)));
             t.addView(fill);
         }
@@ -130,7 +148,7 @@ public final class UiKit {
         frac = Math.max(0f, Math.min(1f, frac));
         if (frac > 0f) {
             View fill = new View(t.getContext());
-            fill.setBackground(Ui.bg(Ui.BRAND, 999, t.getContext()));
+            fill.setBackground(Ui.progressGrad(t.getContext()));
             fill.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1f, frac * 1000f)));
             t.addView(fill);
         }

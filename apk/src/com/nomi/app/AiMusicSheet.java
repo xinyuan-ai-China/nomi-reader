@@ -11,6 +11,7 @@ import android.media.MediaPlayer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -43,21 +44,35 @@ public final class AiMusicSheet {
         final LinearLayout box = Ui.col(a);
 
         final File cur = currentTrackFile(a);
-        String tipText = cur != null
-                ? "当前播放：《" + cur.getName() + "》\n音乐改编与 AI 识谱只对当前正在播放的音乐生效，全部在本机完成，不上传音频。"
-                : "当前没有正在播放的音乐。\n请先在音乐页播放一首音乐，再回来使用音乐改编或 AI 识谱。";
-        TextView tip = Ui.tv(a, tipText, 12, Ui.TEXT2, false);
-        tip.setLineSpacing(dp(a, 3), 1.4f);
-        LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
-        tlp.bottomMargin = dp(a, 12);
-        box.addView(tip, tlp);
+        // v5 深蓝琥珀极光头卡（对齐 tpl-aimusic .ai-hero）
+        LinearLayout hero = Ui.col(a);
+        android.graphics.drawable.GradientDrawable heroBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF3C41B8, 0xFF262066, 0xFF5B3E2B});
+        heroBg.setCornerRadius(dp(a, 18));
+        hero.setBackground(heroBg);
+        hero.setElevation(dp(a, 4));
+        hero.setPadding(dp(a, 16), dp(a, 14), dp(a, 16), dp(a, 14));
+        TextView ey = Ui.tnum(a, "AI MUSIC · STUDIO", 10, 0xFFFADDA8, true);
+        ey.setLetterSpacing(0.14f);
+        hero.addView(ey);
+        TextView hTitle = Ui.serif(a, "把此刻的旋律，谱成一首助眠曲", 16.5f, 0xFFFFFBF2, true);
+        hTitle.setPadding(0, dp(a, 5), 0, 0);
+        hero.addView(hTitle);
+        String curLine = cur != null ? ("当前曲目：《" + cur.getName() + "》· 本地增强 + AI 乐理校正") : "先播放一首曲目，即可体验改编与识谱";
+        TextView hSub = Ui.tv(a, curLine, 11, 0xD9FFFBF2, false);
+        hSub.setPadding(0, dp(a, 4), 0, 0);
+        hero.addView(hSub);
+        LinearLayout.LayoutParams hlp = Ui.lpMatchWrap();
+        hlp.bottomMargin = dp(a, 12);
+        box.addView(hero, hlp);
 
         // ---- 第一行：音乐改编 + AI 识谱（同一行）
         LinearLayout row = Ui.row(a);
         LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
         rlp.bottomMargin = dp(a, 10);
         row.setLayoutParams(rlp);
-        LinearLayout arrangeTile = tile(a, "⇄", "音乐改编", "主旋律 + 和弦伴奏 + 回声，改成钢琴 / 八音盒等器乐纯音乐", new View.OnClickListener() {
+        LinearLayout arrangeTile = tile(a, "⇄", "音乐改编", "5 帧滤波 + 音阶吸附，重奏为钢琴 / 八音盒纯音乐", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 File f = requireCurrentTrack(a);
@@ -68,7 +83,7 @@ public final class AiMusicSheet {
         });
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         row.addView(arrangeTile, lp1);
-        LinearLayout scoreTile = tile(a, "♫", "AI 识谱", "识别旋律，估计调性 / 速度 / 时值并绘制简谱与五线谱", new View.OnClickListener() {
+        LinearLayout scoreTile = tile(a, "♫", "AI 识谱", "本地抑八度识谱 + 自配 AI 乐理和弦校正", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 File f = requireCurrentTrack(a);
@@ -89,11 +104,12 @@ public final class AiMusicSheet {
         other.setClickable(true);
         other.setFocusable(true);
         other.setContentDescription("其他 AI 音乐功能");
-        TextView oi = Ui.tv(a, "✦", 17, Ui.GOLD, true);
-        oi.setGravity(Gravity.CENTER);
-        oi.setBackground(Ui.bg(Ui.GOLD, 999, a));
-        oi.setTextColor(Ui.GOLD_INK);
-        other.addView(oi, new LinearLayout.LayoutParams(dp(a, 34), dp(a, 34)));
+        FrameLayout oiBox = new FrameLayout(a);
+        oiBox.setBackground(Ui.bg(Ui.GOLD_SOFT, 10, a));
+        FrameLayout.LayoutParams oilp = new FrameLayout.LayoutParams(dp(a, 16), dp(a, 16));
+        oilp.gravity = Gravity.CENTER;
+        oiBox.addView(Ui.icon(a, "sparkle", Ui.GOLD, 16), oilp);
+        other.addView(oiBox, new LinearLayout.LayoutParams(dp(a, 34), dp(a, 34)));
         LinearLayout ocol = Ui.col(a);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         olp.leftMargin = dp(a, 11);
@@ -103,7 +119,7 @@ public final class AiMusicSheet {
         osub.setPadding(0, dp(a, 2), 0, 0);
         ocol.addView(osub);
         other.addView(ocol);
-        other.addView(Ui.tv(a, "›", 18, Ui.TEXT3, false));
+        other.addView(Ui.icon(a, "chev", Ui.TEXT3, 15));
         other.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -131,11 +147,16 @@ public final class AiMusicSheet {
         col.setClickable(true);
         col.setFocusable(true);
         col.setContentDescription(title);
-        TextView ic = Ui.tv(a, glyph, 20, Ui.GOLD, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.GOLD, 12, a));
-        ic.setTextColor(Ui.GOLD_INK);
-        col.addView(ic, new LinearLayout.LayoutParams(dp(a, 38), dp(a, 38)));
+        String iconKey = Ui.iconKeyFor(glyph);
+        if (iconKey == null) {
+            iconKey = "sparkle";
+        }
+        FrameLayout icBox = new FrameLayout(a);
+        icBox.setBackground(Ui.bg(Ui.GOLD, 12, a));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(a, 20), dp(a, 20));
+        ilp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(a, iconKey, Ui.GOLD_INK, 20), ilp);
+        col.addView(icBox, new LinearLayout.LayoutParams(dp(a, 38), dp(a, 38)));
         TextView t = Ui.tv(a, title, 14, Ui.TEXT, true);
         LinearLayout.LayoutParams tlp = Ui.lpWrap();
         tlp.topMargin = dp(a, 8);
@@ -253,7 +274,7 @@ public final class AiMusicSheet {
         sum.setLineSpacing(dp(a, 2), 1.45f);
         box.addView(sum, Ui.lpMatchWrap());
 
-        ScoreView score = new ScoreView(a, result.midis, result.startMs, result.durationsMs, result.bpm,
+        final ScoreView score = new ScoreView(a, result.midis, result.startMs, result.durationsMs, result.bpm,
                 result.beatsPerBar, result.tonicPc, result.minorKey, result.keyLabel);
         LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
         slp.topMargin = dp(a, 10);
@@ -268,16 +289,97 @@ public final class AiMusicSheet {
         nlp.topMargin = dp(a, 10);
         box.addView(note, nlp);
 
-        TextView copy = Ui.ghostBtn(a, "复制简谱文本", 44);
+        final TextView exportPdf = Ui.primaryBtn(a, "导出 PDF 乐谱（A4 白底打印版）", 44);
+        exportPdf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportPdf.setEnabled(false);
+                exportPdf.setText("正在生成 PDF 乐谱…");
+                final Context app = a.getApplicationContext();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ScoreView off = new ScoreView(app, result.midis, result.startMs, result.durationsMs,
+                                    result.bpm, result.beatsPerBar, result.tonicPc, result.minorKey, result.keyLabel);
+                            final File pdf = off.exportPdf(app, result.title);
+                            a.runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    exportPdf.setEnabled(true);
+                                    exportPdf.setText("导出 PDF 乐谱（A4 白底打印版）");
+                                    Ui.toast(a, "已导出 PDF 乐谱：" + pdf.getAbsolutePath());
+                                }
+                            });
+                        } catch (final Throwable t) {
+                            a.runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    exportPdf.setEnabled(true);
+                                    exportPdf.setText("导出 PDF 乐谱（A4 白底打印版）");
+                                    Ui.toast(a, "导出 PDF 失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                                }
+                            });
+                        }
+                    }
+                }, "nomi-score-pdf").start();
+            }
+        });
+        LinearLayout.LayoutParams plp = Ui.lpMatchWrap();
+        plp.topMargin = dp(a, 12);
+        box.addView(exportPdf, plp);
+
+        final TextView exportPng = Ui.ghostBtn(a, "导出高清乐谱长图（PNG）", 44);
+        exportPng.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportPng.setEnabled(false);
+                exportPng.setText("正在生成高清长图…");
+                final Context app = a.getApplicationContext();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ScoreView off = new ScoreView(app, result.midis, result.startMs, result.durationsMs,
+                                    result.bpm, result.beatsPerBar, result.tonicPc, result.minorKey, result.keyLabel);
+                            final File png = off.exportPng(app, result.title);
+                            a.runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    exportPng.setEnabled(true);
+                                    exportPng.setText("导出高清乐谱长图（PNG）");
+                                    Ui.toast(a, "已导出乐谱长图：" + png.getAbsolutePath());
+                                }
+                            });
+                        } catch (final Throwable t) {
+                            a.runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    exportPng.setEnabled(true);
+                                    exportPng.setText("导出高清乐谱长图（PNG）");
+                                    Ui.toast(a, "导出图片失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                                }
+                            });
+                        }
+                    }
+                }, "nomi-score-png").start();
+            }
+        });
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = dp(a, 8);
+        box.addView(exportPng, clp);
+
+        TextView copy = Ui.textBtn(a, "复制纯文本简谱", Ui.TEXT3);
         copy.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 copyText(a, result.toText());
             }
         });
-        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
-        clp.topMargin = dp(a, 12);
-        box.addView(copy, clp);
+        LinearLayout.LayoutParams tlp = Ui.lpWrap();
+        tlp.gravity = Gravity.CENTER_HORIZONTAL;
+        tlp.topMargin = dp(a, 4);
+        box.addView(copy, tlp);
 
         TextView close = Ui.ghostBtn(a, "关闭", 44);
         close.setOnClickListener(new View.OnClickListener() {
@@ -492,7 +594,7 @@ public final class AiMusicSheet {
                 mp.start();
                 preview = mp;
                 previewPath = p;
-                extra.setText("■ 停止试听");
+                extra.setText("停止试听");
             } catch (Throwable t) {
                 stopPreview();
                 Ui.toast(a, "试听失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));

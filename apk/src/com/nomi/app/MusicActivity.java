@@ -10,11 +10,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -70,6 +73,7 @@ public final class MusicActivity extends Activity {
     private String lyricsTrack = "";
     private List<TextView> lineViews = new ArrayList<>();
     private int lastLine = -2;
+    private int lastLineLit = -1;
     private long lyrHoldUntil = 0L;
     private LinearLayout libList;
     private LinearLayout libPlaylistBar;
@@ -90,9 +94,58 @@ public final class MusicActivity extends Activity {
                 tick();
             } catch (Throwable ignored) {
             }
-            handler.postDelayed(this, 500L);
+            long delay = (tab == 1 && Ambience.musicPlaying()) ? 100L : 450L;
+            handler.postDelayed(this, delay);
         }
     };
+
+    private float lyricFontSp() {
+        try {
+            float v = getSharedPreferences(Ui.PREFS, MODE_PRIVATE).getFloat("lyric_font_sp", 16f);
+            return Math.max(13f, Math.min(22f, v));
+        } catch (Throwable ignored) {
+            return 16f;
+        }
+    }
+
+    private void setLyricFontSp(float sp) {
+        float clamped = Math.max(13f, Math.min(22f, sp));
+        try {
+            getSharedPreferences(Ui.PREFS, MODE_PRIVATE).edit().putFloat("lyric_font_sp", clamped).apply();
+        } catch (Throwable ignored) {
+        }
+        applyLyricFontSizes();
+    }
+
+    private boolean wordSweepEnabled() {
+        try {
+            return getSharedPreferences(Ui.PREFS, MODE_PRIVATE).getBoolean("lyric_word_sweep", true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void setWordSweepEnabled(boolean on) {
+        try {
+            getSharedPreferences(Ui.PREFS, MODE_PRIVATE).edit().putBoolean("lyric_word_sweep", on).apply();
+        } catch (Throwable ignored) {
+        }
+        lastLine = -2;
+        updateLyricsHighlight();
+    }
+
+    private void applyLyricFontSizes() {
+        if (lineViews == null) {
+            return;
+        }
+        float base = Math.max(12f, lyricFontSp() - 1f);
+        for (int i = 0; i < lineViews.size(); i++) {
+            TextView tv = lineViews.get(i);
+            if (tv != null) {
+                tv.setTextSize(i == lastLine ? (base + 2f) : base);
+            }
+        }
+    }
 
     private int dp(float v) {
         return Ui.dp(this, v);
@@ -113,6 +166,26 @@ public final class MusicActivity extends Activity {
         } catch (Throwable ignored) {
         }
         showTab(startTab);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null) {
+            setIntent(intent);
+        }
+        if (intent == null) {
+            return;
+        }
+        int startTab = 0;
+        try {
+            startTab = intent.getIntExtra(EXTRA_TAB, -1);
+        } catch (Throwable ignored) {
+        }
+        if (startTab >= 0) {
+            // 从播放页 `...` 再次进入时显式切到「信息」或「歌词·曲库」，保证两页之间可互相过渡。
+            requestTab(startTab);
+        }
     }
 
     @Override
@@ -174,16 +247,23 @@ public final class MusicActivity extends Activity {
         // 顶部栏：返回 + 标题
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView title = Ui.tv(this, "音乐", 15, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -195,7 +275,7 @@ public final class MusicActivity extends Activity {
         seg = new Ui.Segmented(this, TABS, 0, new Ui.Segmented.OnPick() {
             @Override
             public void onPick(int index) {
-                showTab(index);
+                requestTab(index);
             }
         });
         segWrap.addView(seg);
@@ -205,6 +285,18 @@ public final class MusicActivity extends Activity {
         bodyHost.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(bodyHost);
         return root;
+    }
+
+    /** 统一切页入口：post 到主线程消息队列，避免在点击分发/移除旧视图过程中被吞掉或阻塞。 */
+    private void requestTab(final int index) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing() && !isDestroyed()) {
+                    showTab(index);
+                }
+            }
+        });
     }
 
     /** Reset references of the previous tab and build the selected one. */
@@ -259,6 +351,27 @@ public final class MusicActivity extends Activity {
         note.setLineSpacing(dp(2), 1.45f);
         note.setPadding(dp(2), dp(12), dp(2), 0);
         c.addView(note, Ui.lpMatchWrap());
+
+        // 歌曲信息页 ↔ 歌词·曲库页 的显式入口，避免进入后无法切换
+        TextView toLyrics = Ui.ghostBtn(this, "查看歌词与曲库", 44);
+        LinearLayout.LayoutParams tllp = Ui.lpMatchWrap();
+        tllp.topMargin = dp(14);
+        toLyrics.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestTab(1);
+            }
+        });
+        c.addView(toLyrics, tllp);
+        TextView toPolicy = Ui.textBtn(this, "歌词匹配与第三方来源说明", Ui.BRAND);
+        toPolicy.setPadding(dp(2), dp(10), dp(2), dp(4));
+        toPolicy.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showLyricsPolicySheet();
+            }
+        });
+        c.addView(toPolicy, Ui.lpWrap());
 
         sv.addView(c, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sv;
@@ -333,7 +446,35 @@ public final class MusicActivity extends Activity {
         }
         metaGroup.removeAllViews();
         if (m == null) {
-            addKv("提示", "还没有本地音乐；到「歌词·曲库」导入后这里会显示歌曲的元数据与内嵌封面", true);
+            // 暂无播放歌曲：优雅空态 + 一键去本地曲库（绝不静默拦截切页）
+            LinearLayout empty = Ui.col(this);
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setBackground(Ui.bg(Ui.CARD, 16, this));
+            empty.setElevation(dp(2));
+            empty.setPadding(dp(20), dp(26), dp(20), dp(22));
+            empty.addView(Ui.icon(this, "music", Ui.BRAND, 38));
+            TextView et = Ui.serif(this, "暂无正在播放的歌曲", 17, Ui.TEXT, true);
+            et.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams etlp = Ui.lpMatchWrap();
+            etlp.topMargin = dp(10);
+            empty.addView(et, etlp);
+            TextView es = Ui.tv(this, "导入本地音乐后，这里会显示歌曲信息、标签与内嵌封面。", 11.5f, Ui.TEXT3, false);
+            es.setGravity(Gravity.CENTER);
+            es.setLineSpacing(dp(2), 1.4f);
+            LinearLayout.LayoutParams eslp = Ui.lpMatchWrap();
+            eslp.topMargin = dp(5);
+            empty.addView(es, eslp);
+            TextView go = Ui.primaryBtn(this, "去本地曲库", 42);
+            LinearLayout.LayoutParams glp = Ui.lpMatchWrap();
+            glp.topMargin = dp(14);
+            go.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    requestTab(1);
+                }
+            });
+            empty.addView(go, glp);
+            metaGroup.addView(empty, Ui.lpMatchWrap());
             return;
         }
         if (ly == null) {
@@ -354,7 +495,12 @@ public final class MusicActivity extends Activity {
         addKv("封面", m.cover != null ? "内嵌封面" : "未内嵌（使用渐变封面）", false);
         addKv("歌词", lyrInfo, false);
         addKv("文件名", emptyDash(m.fileName), false);
-        addKv("存储位置", "本机 · 音乐库（filesDir/music）", false);
+        addKv("存储位置", "本机 · 音乐库", false);
+        // v1.3: 在线曲库加入的完整曲目，清晰展示来源站点、作者署名与许可协议
+        String srcLine = Community.trackSourceLine(this, m.fileName);
+        if (srcLine.length() > 0) {
+            addKv("来源 / 许可", srcLine, false);
+        }
     }
 
     private static String emptyDash(String s) {
@@ -446,6 +592,19 @@ public final class MusicActivity extends Activity {
         LinearLayout lyrHead = Ui.row(this);
         TextView lh = Ui.tv(this, "歌词", 15, Ui.TEXT, true);
         lyrHead.addView(lh, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 歌词区 → 歌曲信息页 的显式入口（修复无法从歌词页过渡到歌曲信息页）
+        TextView toInfo = Ui.tv(this, "歌曲信息", 12, Ui.BRAND, true);
+        toInfo.setPadding(dp(8), dp(6), dp(8), dp(6));
+        toInfo.setClickable(true);
+        toInfo.setFocusable(true);
+        toInfo.setContentDescription("查看歌曲信息页");
+        toInfo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestTab(0);
+            }
+        });
+        lyrHead.addView(toInfo);
         lrcOffsetBtn = Ui.tv(this, "偏移 0.0s", 12, Ui.TEXT2, false);
         lrcOffsetBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
         lrcOffsetBtn.setClickable(true);
@@ -478,9 +637,74 @@ public final class MusicActivity extends Activity {
         c.addView(lyrHead, Ui.lpMatchWrap());
 
         lyrSource = Ui.tv(this, "", 11.5f, Ui.TEXT3, false);
-        lyrSource.setPadding(dp(2), dp(6), dp(2), dp(8));
+        lyrSource.setPadding(dp(2), dp(6), dp(2), dp(6));
         lyrSource.setLineSpacing(dp(2), 1.4f);
         c.addView(lyrSource, Ui.lpMatchWrap());
+
+        // ---- 歌词快捷调节条：字号（A- / A+）+ 逐字落笔跳动开关（与播放页同步生效）
+        LinearLayout lyrCtrl = Ui.row(this);
+        lyrCtrl.setGravity(Gravity.CENTER_VERTICAL);
+        lyrCtrl.setBackground(Ui.bgStroke(Ui.CARD, 12, Ui.LINE, 0.7f, this));
+        lyrCtrl.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams lclp = Ui.lpMatchWrap();
+        lclp.bottomMargin = dp(8);
+
+        final TextView fontLbl = Ui.tnum(this, Math.round(lyricFontSp()) + "sp", 11.5f, Ui.TEXT2, true);
+        fontLbl.setPadding(dp(6), 0, dp(6), 0);
+        TextView fontMinus = Ui.tv(this, "A-", 11.5f, Ui.TEXT, true);
+        fontMinus.setBackground(Ui.bg(Ui.FILL, 999, this));
+        fontMinus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        fontMinus.setClickable(true);
+        fontMinus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                float nv = Math.max(13f, lyricFontSp() - 1f);
+                setLyricFontSp(nv);
+                fontLbl.setText(Math.round(nv) + "sp");
+            }
+        });
+        TextView fontPlus = Ui.tv(this, "A+", 11.5f, Ui.TEXT, true);
+        fontPlus.setBackground(Ui.bg(Ui.FILL, 999, this));
+        fontPlus.setPadding(dp(10), dp(4), dp(10), dp(4));
+        fontPlus.setClickable(true);
+        fontPlus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                float nv = Math.min(22f, lyricFontSp() + 1f);
+                setLyricFontSp(nv);
+                fontLbl.setText(Math.round(nv) + "sp");
+            }
+        });
+        lyrCtrl.addView(fontMinus);
+        lyrCtrl.addView(fontLbl);
+        lyrCtrl.addView(fontPlus);
+
+        View ctrlGap = new View(this);
+        lyrCtrl.addView(ctrlGap, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView sweepPill = Ui.tv(this, "", 11.5f, Ui.BRAND, true);
+        sweepPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        sweepPill.setClickable(true);
+        sweepPill.setFocusable(true);
+        final Runnable paintSweep = new Runnable() {
+            @Override
+            public void run() {
+                boolean on = wordSweepEnabled();
+                sweepPill.setText(on ? "逐字落笔：开" : "逐字落笔：关");
+                sweepPill.setTextColor(on ? Ui.BRAND : Ui.TEXT3);
+                sweepPill.setBackground(Ui.bg(on ? Ui.BRAND_SOFT : Ui.FILL, 999, MusicActivity.this));
+            }
+        };
+        paintSweep.run();
+        sweepPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setWordSweepEnabled(!wordSweepEnabled());
+                paintSweep.run();
+            }
+        });
+        lyrCtrl.addView(sweepPill);
+        c.addView(lyrCtrl, lclp);
 
         lyrBox = Ui.col(this);
         lyrBox.setPadding(dp(2), dp(2), dp(2), dp(10));
@@ -493,7 +717,7 @@ public final class MusicActivity extends Activity {
         head.setLayoutParams(hlp);
         TextView h = Ui.tv(this, "本地曲库", 15, Ui.TEXT, true);
         head.addView(h, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView imp = Ui.tv(this, "＋ 导入音乐", 13, Ui.BRAND, true);
+        TextView imp = Ui.tv(this, "导入音乐", 13, Ui.BRAND, true);
         imp.setPadding(dp(10), dp(6), dp(2), dp(6));
         imp.setClickable(true);
         imp.setFocusable(true);
@@ -505,7 +729,7 @@ public final class MusicActivity extends Activity {
             }
         });
         head.addView(imp);
-        c.addView(head, Ui.lpMatchWrap());
+        c.addView(head, hlp);
 
         HorizontalScrollView plHsv = new HorizontalScrollView(this);
         plHsv.setHorizontalScrollBarEnabled(false);
@@ -522,7 +746,7 @@ public final class MusicActivity extends Activity {
         libList = Ui.col(this);
         c.addView(libList, Ui.lpMatchWrap());
 
-        TextView note = Ui.tv(this, "支持 mp3 / m4a / wav / flac / ogg 等本机音频；导入后文件复制到本机音乐库（filesDir/music），卸载 App 不会影响原始文件。同名 .lrc 歌词会与音频一起被识别。", 11, Ui.TEXT3, false);
+        TextView note = Ui.tv(this, "支持 mp3 / m4a / wav / flac / ogg 等本机音频；导入后复制到本机音乐库，卸载 App 不影响原始文件。同名 .lrc 歌词会与音频一起识别。", 11, Ui.TEXT3, false);
         note.setLineSpacing(dp(2), 1.45f);
         note.setPadding(dp(2), dp(14), dp(2), 0);
         c.addView(note, Ui.lpMatchWrap());
@@ -549,6 +773,176 @@ public final class MusicActivity extends Activity {
         t.setLineSpacing(dp(3), 1.55f);
         t.setPadding(dp(2), dp(12), dp(2), 0);
         lyrBox.addView(t, Ui.lpMatchWrap());
+    }
+
+    /** Short copyright hint shown next to the 「联网匹配歌词」 button (verbatim required copy). */
+    public static final String LYRICS_COPY_HINT = "歌词版权归原权利人所有，仅用于本机个人播放显示；第三方来源由你主动启用，使用后请遵守其服务条款。";
+
+    /** "联网匹配歌词" button + short hint: matching only runs on explicit user action. */
+    private void addLyricsMatchBtn(final String nm) {
+        if (lyrBox == null) {
+            return;
+        }
+        TextView btn = Ui.ghostBtn(this, "联网匹配歌词", 44);
+        btn.setContentDescription("联网匹配歌词");
+        LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
+        lp.topMargin = dp(10);
+        btn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lyricsTrack = nm;
+                LrcFinder.forget(nm);
+                Ui.toast(MusicActivity.this, "正在联网匹配歌词…");
+                requestOnlineLrc(nm, true);
+            }
+        });
+        lyrBox.addView(btn, lp);
+        TextView hint = Ui.tv(this, LYRICS_COPY_HINT, 10.5f, Ui.TEXT3, false);
+        hint.setLineSpacing(dp(2), 1.4f);
+        hint.setPadding(dp(2), dp(6), dp(2), 0);
+        lyrBox.addView(hint, Ui.lpMatchWrap());
+    }
+
+    private void addLyricsPolicyLink() {
+        if (lyrBox == null) {
+            return;
+        }
+        TextView link = Ui.textBtn(this, "歌词匹配与第三方来源说明", Ui.BRAND);
+        link.setPadding(dp(2), dp(8), dp(2), dp(2));
+        link.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showLyricsPolicySheet();
+            }
+        });
+        lyrBox.addView(link, Ui.lpWrap());
+    }
+
+    /**
+     * 「歌词匹配与第三方来源说明」：写明只主动触发、仅保存同名 .lrc 本机显示、版权归属、
+     * 默认优先 LRCLIB、第三方兜底默认关闭且仅技术转接（不缓存/不托管/不上传）、权利人通知渠道。
+     */
+    private void showLyricsPolicySheet() {
+        dismissEditSheet();
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "歌词匹配与第三方来源说明", 16, Ui.TEXT, true));
+        String policy = "1. 联网匹配仅在你主动点击「联网匹配歌词」时触发，用于为本地已有的音频查找歌词并保存为同名 .lrc 文件，供本机个人播放时显示；本应用不会自动联网抓取歌词，也不会分发、再分发或将其用于商业用途。\n\n"
+                + "2. 歌词著作权归各自权利人及版权方所有，本应用不主张任何歌词权利，也不托管、不缓存歌词到任何服务器；匹配结果只保存在你的本机音乐目录。\n\n"
+                + "3. 默认优先使用 LRCLIB 等开放授权歌词库；网易云音乐等第三方兜底来源默认关闭，只有你在下方主动启用后才会在开放库未命中时作技术转接查询，不使用你的账号、不缓存、不托管、不上传音频文件或个人数据。\n\n"
+                + "4. 权利人如认为相关歌词展示侵犯权益，可通过联系邮箱 " + LegalDocs.CONTACT_EMAIL + " 或 GitHub Issues（https://github.com/xinyuan-ai-China/nomi-reader/issues）提交权属信息与通知；经核实后我们会停止该来源匹配并移除相关配置。";
+        TextView body = Ui.tv(this, policy, 12.5f, Ui.TEXT2, false);
+        body.setLineSpacing(dp(3), 1.5f);
+        body.setPadding(0, dp(8), 0, dp(8));
+        box.addView(body, Ui.lpMatchWrap());
+        box.addView(Ui.toggleRow(this, "启用第三方兜底歌词来源（网易云音乐等）", "默认关闭；启用后仅在 LRCLIB 未命中时作技术转接查询，使用即表示你同意遵守其服务条款", Prefs.thirdPartyLyricsEnabled(this), new Ui.OnToggle() {
+            @Override
+            public void onChange(boolean checked) {
+                Prefs.setThirdPartyLyricsEnabled(MusicActivity.this, checked);
+                Ui.toast(MusicActivity.this, checked ? "已启用第三方兜底歌词来源（仅作技术转接）" : "已关闭第三方兜底歌词来源（仅使用 LRCLIB 等开放库）");
+            }
+        }));
+        TextView close = Ui.ghostBtn(this, "关闭", 44);
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = dp(10);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        box.addView(close, clp);
+        holder[0] = Ui.bottomSheet(this, "歌词匹配与第三方来源说明", box);
+    }
+
+    /** 手动选择 / 修改歌词：编辑当前歌曲的歌词文本（支持 LRC 时间轴），保存为同名 .lrc。 */
+    private void showEditLyricsSheet(final String nm) {
+        dismissEditSheet();
+        final Dialog[] holder = new Dialog[1];
+        String initial = "";
+        File lrcFile = MusicMeta.findLrc(new File(Library.musicDir(this), nm));
+        if (lrcFile != null && lrcFile.isFile()) {
+            initial = Library.readText(lrcFile);
+            if (initial == null) {
+                initial = "";
+            }
+        }
+        if (initial.trim().length() == 0) {
+            MusicMeta.Lyrics ly = MusicMeta.lyrics(this, nm);
+            if (ly != null && ly.raw != null) {
+                initial = ly.raw;
+            }
+        }
+        LinearLayout box = Ui.col(this);
+        TextView head = Ui.tv(this, "编辑歌词 · " + nm, 14, Ui.TEXT, true);
+        head.setSingleLine(true);
+        head.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        box.addView(head);
+        TextView tip = Ui.tv(this, "可直接输入或修改歌词：带 [mm:ss.xx] 时间轴的 LRC 会逐行高亮，纯文本则整段显示。保存后写入本机同名 .lrc，立即生效。", 11, Ui.TEXT3, false);
+        tip.setLineSpacing(dp(2), 1.4f);
+        tip.setPadding(0, dp(4), 0, dp(8));
+        box.addView(tip);
+        final EditText edit = Ui.edit(this, "输入歌词（可含 LRC 时间轴）", initial, true);
+        edit.setMinLines(10);
+        edit.setMaxLines(16);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(edit, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+        LinearLayout actions = Ui.row(this);
+        LinearLayout.LayoutParams alp = Ui.lpMatchWrap();
+        alp.topMargin = dp(10);
+        actions.setLayoutParams(alp);
+        TextView cancel = Ui.ghostBtn(this, "取消", 44);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        TextView save = Ui.primaryBtn(this, "保存歌词", 44);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final String text = edit.getText() == null ? "" : edit.getText().toString();
+                if (text.trim().length() == 0) {
+                    Ui.toast(MusicActivity.this, "歌词内容不能为空");
+                    return;
+                }
+                try {
+                    MusicMeta.saveLrcText(MusicActivity.this, nm, text);
+                    try {
+                        if (holder[0] != null) {
+                            holder[0].dismiss();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    lyricsTrack = nm;
+                    lyrShownFile = "";
+                    refreshLibrary();
+                    loadLyrics();
+                    Ui.toast(MusicActivity.this, "已保存歌词到本机同名 .lrc");
+                } catch (Throwable t) {
+                    Ui.toast(MusicActivity.this, "保存歌词失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                }
+            }
+        });
+        LinearLayout.LayoutParams a1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams a2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        a2.leftMargin = dp(8);
+        actions.addView(cancel, a1);
+        actions.addView(save, a2);
+        box.addView(actions);
+        holder[0] = Ui.bottomSheet(this, "编辑歌词", box);
+        editSheet = holder[0];
     }
 
     /** "导入 LRC 歌词" button shown inside the lyrics area when there are no lyrics yet. */
@@ -784,9 +1178,10 @@ public final class MusicActivity extends Activity {
             if (lyrSource != null) {
                 lyrSource.setText("《" + title + "》 · 暂无歌词");
             }
-            addLyricsHint("暂无歌词\n\n正在自动联网匹配歌词（同时按「歌名 - 歌手」与「歌手 - 歌名」双向检索，并参考音频内嵌标签，匹配后保存为 .lrc）；\n也可以点击下方按钮导入本地 .lrc 歌词文件，或点击音乐文件选择「联网匹配歌词」重试；\n也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
+            addLyricsHint("暂无歌词\n\n点击下方「联网匹配歌词」后才会联网检索（同时按「歌名 - 歌手」与「歌手 - 歌名」双向检索，并参考音频内嵌标签，匹配后保存为同名 .lrc 仅用于本机显示）；\n也可以导入本地 .lrc 歌词文件，或手动编辑歌词文本；\n也支持内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr）。");
+            addLyricsMatchBtn(nm);
             addLyricsPickBtn(nm);
-            requestOnlineLrc(nm, false);
+            addLyricsPolicyLink();
             return;
         }
         if (lyrSource != null) {
@@ -809,12 +1204,27 @@ public final class MusicActivity extends Activity {
             addLyricsHint("（纯音乐 / 暂无歌词）");
             return;
         }
+        float baseSp = Math.max(12f, lyricFontSp() - 1f);
         for (int i = 0; i < ly.lines.size(); i++) {
-            String text = ly.lines.get(i).text;
-            TextView t = Ui.tv(this, text == null || text.length() == 0 ? "♪" : text, 15, Ui.TEXT3, false);
-            t.setPadding(dp(2), dp(8), dp(2), dp(8));
-            t.setLineSpacing(dp(2), 1.4f);
+            final MusicMeta.LrcLine ln = ly.lines.get(i);
+            String text = ln.text;
+            TextView t = Ui.tv(this, text == null || text.length() == 0 ? "·" : text, baseSp, Ui.TEXT3, false);
+            t.setPadding(dp(4), dp(7), dp(4), dp(7));
+            t.setLineSpacing(dp(2), 1.35f);
+            t.setLetterSpacing(0.02f);
             t.setContentDescription(text);
+            t.setClickable(true);
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (Ambience.musicPlaying() || Ambience.isMusicPaused()) {
+                        Ambience.seekMusic(Math.max(0, ln.timeMs));
+                        MusicService.send(MusicActivity.this, MusicService.ACTION_SYNC);
+                        lastLine = -2;
+                        updateLyricsHighlight();
+                    }
+                }
+            });
             lyrBox.addView(t, Ui.lpMatchWrap());
             lineViews.add(t);
         }
@@ -830,7 +1240,7 @@ public final class MusicActivity extends Activity {
         if (lyrBox == null) {
             return;
         }
-        TextView b = Ui.textBtn(this, "≡ 导入 / 更换 LRC 歌词文件", Ui.BRAND);
+        TextView b = Ui.textBtn(this, "导入 / 更换 LRC 歌词文件", Ui.BRAND);
         b.setPadding(dp(2), dp(14), dp(2), dp(6));
         b.setContentDescription("导入或更换 LRC 歌词文件");
         b.setOnClickListener(new View.OnClickListener() {
@@ -846,25 +1256,66 @@ public final class MusicActivity extends Activity {
         if (lyr == null || !lyr.synced || lineViews == null || lineViews.isEmpty()) {
             return;
         }
-        int idx = lyr.indexAt(Ambience.musicPosition());
-        if (idx == lastLine) {
-            return;
-        }
-        int prev = lastLine;
-        lastLine = idx;
-        if (prev >= 0 && prev < lineViews.size()) {
-            styleLyricLine(lineViews.get(prev), false);
+        int pos = Ambience.musicPosition();
+        int idx = lyr.indexAt(pos);
+        boolean lineChanged = (idx != lastLine);
+        if (lineChanged) {
+            int prev = lastLine;
+            lastLine = idx;
+            if (prev >= 0 && prev < lineViews.size()) {
+                styleLyricLine(lineViews.get(prev), false, prev, pos, false);
+            }
         }
         if (idx >= 0 && idx < lineViews.size()) {
-            // 合并页下方还有曲库列表，自动滚动会打断浏览列表，这里只高亮当前行、不自动滚动
-            styleLyricLine(lineViews.get(idx), true);
+            // 合并页下方还有曲库列表，自动滚动会打断浏览列表；这里做逐字落笔高亮与切行微弹动
+            styleLyricLine(lineViews.get(idx), true, idx, pos, lineChanged);
         }
     }
 
-    private void styleLyricLine(TextView t, boolean on) {
-        t.setTextColor(on ? Ui.BRAND : Ui.TEXT3);
+    private void styleLyricLine(TextView t, boolean on, int lineIdx, int posMs, boolean animateBeat) {
+        float base = Math.max(12f, lyricFontSp() - 1f);
         t.setTypeface(on ? Ui.SANS_BOLD : Ui.SANS);
-        t.setTextSize(on ? 17f : 15f);
+        t.setTextSize(on ? (base + 2f) : base);
+        String raw = (lyr != null && lineIdx >= 0 && lineIdx < lyr.lines.size() && lyr.lines.get(lineIdx).text != null)
+                ? lyr.lines.get(lineIdx).text : "";
+        if (raw.length() == 0) {
+            raw = "·";
+        }
+        if (!on) {
+            t.setText(raw);
+            t.setTextColor(Ui.TEXT3);
+            t.setScaleX(1f);
+            t.setScaleY(1f);
+            return;
+        }
+        if (wordSweepEnabled() && lyr != null && lineIdx >= 0 && lineIdx < lyr.lines.size() && raw.length() > 1) {
+            int startMs = lyr.lines.get(lineIdx).timeMs;
+            int nextMs = (lineIdx + 1 < lyr.lines.size()) ? lyr.lines.get(lineIdx + 1).timeMs : (startMs + Math.max(1800, raw.length() * 320));
+            int rawGap = Math.max(500, nextMs - startMs);
+            int singDur = Math.min(rawGap, Math.max(1200, raw.length() * 330));
+            float frac = Math.max(0f, Math.min(1f, (posMs - startMs) / (float) singDur));
+            int lit = Math.max(1, Math.min(raw.length(), (int) Math.ceil(frac * raw.length())));
+            if (!animateBeat && lit == lastLineLit) {
+                return;
+            }
+            lastLineLit = lit;
+            android.text.SpannableString ss = new android.text.SpannableString(raw);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(Ui.BRAND), 0, lit, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (lit < raw.length()) {
+                ss.setSpan(new android.text.style.ForegroundColorSpan(Ui.alpha(Ui.TEXT, 0.72f)), lit, raw.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            t.setText(ss);
+        } else {
+            lastLineLit = -1;
+            t.setText(raw);
+            t.setTextColor(Ui.BRAND);
+        }
+        if (animateBeat && !Ui.isReducedMotion(this)) {
+            t.setPivotX(0f);
+            t.setScaleX(0.96f);
+            t.setScaleY(0.96f);
+            t.animate().scaleX(1f).scaleY(1f).setDuration(180L).start();
+        }
     }
 
     // ================================================================ 曲库（合并页下半部分）
@@ -951,7 +1402,7 @@ public final class MusicActivity extends Activity {
                 });
                 libPlaylistBar.addView(chip, clp);
             }
-            TextView mgr = Ui.tv(this, "歌单与排序 ›", 12, Ui.BRAND, true);
+            TextView mgr = Ui.tv(this, "歌单与排序", 12, Ui.BRAND, true);
             mgr.setPadding(dp(8), dp(6), dp(4), dp(6));
             mgr.setClickable(true);
             mgr.setFocusable(true);
@@ -970,9 +1421,7 @@ public final class MusicActivity extends Activity {
             empty.setElevation(dp(2));
             empty.setPadding(dp(16), dp(18), dp(16), dp(18));
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView ic = Ui.tv(this, "♪", 24, Ui.BRAND, true);
-            ic.setGravity(Gravity.CENTER);
-            empty.addView(ic);
+            empty.addView(Ui.icon(this, "music", Ui.BRAND, 28));
             TextView t = Ui.tv(this, "曲库还是空的", 14, Ui.TEXT, true);
             LinearLayout.LayoutParams tlp = Ui.lpWrap();
             tlp.topMargin = dp(8);
@@ -1040,7 +1489,7 @@ public final class MusicActivity extends Activity {
             final TextView durRef = dur;
             dur.setPadding(dp(8), 0, dp(6), 0);
             row.addView(dur);
-            TextView edit = Ui.tv(this, "编辑 ›", 11.5f, Ui.BRAND, true);
+            TextView edit = Ui.tv(this, "编辑", 11.5f, Ui.BRAND, true);
             edit.setPadding(dp(2), dp(4), dp(2), dp(4));
             row.addView(edit);
 
@@ -1053,7 +1502,7 @@ public final class MusicActivity extends Activity {
                     showTrackEditor(nm);
                 }
             });
-            libList.addView(row, Ui.lpMatchWrap());
+            libList.addView(row, rlp);
             if (needInfo) {
                 pending.add(new Runnable() {
                     @Override
@@ -1102,10 +1551,26 @@ public final class MusicActivity extends Activity {
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
         lp.bottomMargin = dp(8);
         row.setLayoutParams(lp);
-        TextView ic = Ui.tv(this, glyph, 15, danger ? Ui.WARN : Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(danger ? Ui.bgSoft(Ui.WARN) : Ui.BRAND_SOFT, 11, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        String iconName;
+        if ("☰".equals(glyph) || "≡".equals(glyph)) {
+            iconName = "lyrics";
+        } else if ("✎".equals(glyph)) {
+            iconName = "user-edit";
+        } else if ("✕".equals(glyph)) {
+            iconName = "close";
+        } else if ("▶".equals(glyph)) {
+            iconName = "play";
+        } else if ("±".equals(glyph)) {
+            iconName = "timer";
+        } else {
+            iconName = "more";
+        }
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(danger ? Ui.bgSoft(Ui.WARN) : Ui.BRAND_SOFT, 11, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(16), dp(16));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, iconName, danger ? Ui.WARN : Ui.BRAND, 16), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(11);
@@ -1118,7 +1583,7 @@ public final class MusicActivity extends Activity {
             col.addView(st);
         }
         row.addView(col);
-        row.addView(Ui.tv(this, "›", 18, Ui.TEXT3, false));
+        row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15));
         row.setClickable(true);
         row.setFocusable(true);
         row.setContentDescription(title);
@@ -1147,7 +1612,7 @@ public final class MusicActivity extends Activity {
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         box.addView(title);
-        TextView sub = Ui.tv(this, "♪ 本地音乐 · " + lrcState, 12, Ui.TEXT2, false);
+        TextView sub = Ui.tv(this, "本地音乐 · " + lrcState, 12, Ui.TEXT2, false);
         sub.setLineSpacing(dp(3), 1.35f);
         LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
         slp.topMargin = dp(4);
@@ -1175,13 +1640,31 @@ public final class MusicActivity extends Activity {
                 pickLrcFor(nm);
             }
         }));
-        box.addView(editAction("⌕", "联网匹配歌词", "按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取音频内嵌标签），来源 LRCLIB / 网易云音乐，并保存为同名 .lrc", false, new View.OnClickListener() {
+        box.addView(editAction("✎", "编辑歌词文本", "手动输入或修改这首歌的歌词（支持 LRC 时间轴），保存为同名 .lrc 并立即生效", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lyricsTrack = nm;
+                showEditLyricsSheet(nm);
+            }
+        }));
+        box.addView(editAction("⌕", "联网匹配歌词", "用户主动触发：按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取内嵌标签），默认优先 LRCLIB；结果保存为同名 .lrc 仅用于本机显示，第三方兜底来源默认关闭", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissEditSheet();
                 lyricsTrack = nm;
                 LrcFinder.forget(nm);
+                Ui.toast(MusicActivity.this, "正在联网匹配歌词…");
                 requestOnlineLrc(nm, true);
+            }
+        }));
+        TextView matchHint = Ui.tv(this, LYRICS_COPY_HINT, 10.5f, Ui.TEXT3, false);
+        matchHint.setLineSpacing(dp(2), 1.4f);
+        matchHint.setPadding(dp(12), 0, dp(12), dp(8));
+        box.addView(matchHint, Ui.lpMatchWrap());
+        box.addView(editAction("§", "歌词匹配与第三方来源说明", "查看匹配范围、版权归属、第三方来源开关（默认关闭）与权利人联系方式", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showLyricsPolicySheet();
             }
         }));
         box.addView(editAction("±", "歌词快慢调整", "自定义歌词比歌曲快 / 慢几秒（正数延后，负数提前），按歌曲记住", false, new View.OnClickListener() {
@@ -1225,7 +1708,7 @@ public final class MusicActivity extends Activity {
                 removeLocal(nm, f);
             }
         }));
-        box.addView(Ui.tv(this, "LRC 歌词只保存在本机，不会上传。", 11, Ui.TEXT3, false));
+        box.addView(Ui.tv(this, "LRC 歌词只保存在本机，不会上传；联网匹配仅在你点击后发生。", 11, Ui.TEXT3, false));
         editSheet = Ui.bottomSheet(this, "编辑音乐", box);
     }
 
@@ -1261,7 +1744,7 @@ public final class MusicActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("audio/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "application/octet-stream"});
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*"});
         try {
             startActivityForResult(i, REQ_PICK_LIB);
         } catch (Throwable t) {

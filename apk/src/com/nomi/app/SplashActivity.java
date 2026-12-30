@@ -141,7 +141,7 @@ public class SplashActivity extends Activity {
         // 品牌底色：与 App 图标一致的深蓝紫渐变（纯色底，无动画）
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF1C1A66, 0xFF3A2FA8, 0xFF6B5BE0});
+                new int[]{0xFF0B0D16, 0xFF1E2148, 0xFF4A3525});
         root.setBackground(bg);
 
         LinearLayout brand = Ui.col(this);
@@ -152,51 +152,93 @@ public class SplashActivity extends Activity {
         blp.gravity = Gravity.CENTER;
         root.addView(brand, blp);
 
+        // ---- v5 月晕光环（102dp，圆角 29dp，品牌紫 → 琥珀金 145° 渐变）+ 真实 App PNG 图标（禁止重绘 Logo）
+        FrameLayout halo = new FrameLayout(this);
+        android.graphics.drawable.GradientDrawable haloBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{0x528A8EFF, 0x42E6B86E});
+        haloBg.setCornerRadius(Ui.dp(this, 29));
+        halo.setBackground(haloBg);
+        halo.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6));
+        halo.setElevation(Ui.dp(this, 12));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_launcher);
-        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         logo.setContentDescription("诺眠应用图标");
-        brand.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 104), Ui.dp(this, 104)));
+        android.graphics.drawable.GradientDrawable logoBg = new android.graphics.drawable.GradientDrawable();
+        logoBg.setCornerRadius(Ui.dp(this, 23));
+        logo.setBackground(logoBg);
+        logo.setClipToOutline(true);
+        halo.addView(logo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(Ui.dp(this, 102), Ui.dp(this, 102));
+        brand.addView(halo, hlp);
 
+        // ---- 衬线粗体「诺眠」28sp
         TextView name = new TextView(this);
         name.setText("诺眠");
         name.setTextSize(28);
         name.setTextColor(0xFFFFFFFF);
-        name.setTypeface(Ui.SANS_BOLD);
-        name.setLetterSpacing(0.08f);
+        name.setTypeface(Ui.SERIF_BOLD);
+        name.setLetterSpacing(0.12f);
         name.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams nlp = Ui.lpWrap();
-        nlp.topMargin = Ui.dp(this, 22);
+        nlp.topMargin = Ui.dp(this, 18);
         brand.addView(name, nlp);
 
-        TextView latin = new TextView(this);
-        latin.setText("NOMI");
-        latin.setTextSize(10);
-        latin.setTextColor(0xCCFFFFFF);
-        latin.setLetterSpacing(0.4f);
+        // ---- 等宽金色 NOMI · NO MIND
+        TextView latin = Ui.tnum(this, "NOMI · NO MIND", 10f, Ui.GOLD_BRIGHT, true);
+        latin.setLetterSpacing(0.24f);
         latin.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams llp = Ui.lpWrap();
-        llp.topMargin = Ui.dp(this, 8);
+        llp.topMargin = Ui.dp(this, 6);
         brand.addView(latin, llp);
 
+        // ---- 衬线主张
         TextView claim = new TextView(this);
-        claim.setText("把一整本书，轻轻读进梦里");
-        claim.setTextSize(13.5f);
+        claim.setText("把书本揉进梦乡，哄你做一个美梦");
+        claim.setTextSize(14f);
+        claim.setTypeface(Ui.SERIF);
         claim.setTextColor(0xD9FFFFFF);
+        claim.setLetterSpacing(0.04f);
         claim.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams clp = Ui.lpWrap();
-        clp.topMargin = Ui.dp(this, 26);
+        clp.topMargin = Ui.dp(this, 12);
         brand.addView(claim, clp);
 
-        TextView version = new TextView(this);
-        version.setText("v" + BuildInfo.VERSION);
-        version.setTextSize(10.5f);
-        version.setTextColor(0x99FFFFFF);
+        // ---- 3 枚精简胶囊徽章（双色矢量图标）：本地优先 / 离线朗读 / 月光助眠
+        LinearLayout feats = Ui.row(this);
+        feats.setGravity(Gravity.CENTER);
+        feats.addView(splashChip("shield", Ui.OK, "本地优先"));
+        feats.addView(splashChip("voice", Ui.BRAND, "离线朗读"));
+        feats.addView(splashChip("lullaby", Ui.GOLD, "月光助眠"));
+        LinearLayout.LayoutParams flp = Ui.lpWrap();
+        flp.topMargin = Ui.dp(this, 14);
+        brand.addView(feats, flp);
+
+        TextView version = Ui.tnum(this, "v" + BuildInfo.VERSION, 10f, 0x99FFFFFF, false);
         version.setGravity(Gravity.CENTER);
+        version.setLetterSpacing(0.12f);
         FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         vlp.bottomMargin = Ui.dp(this, 28);
         root.addView(version, vlp);
         return root;
+    }
+
+    /** 闪屏底部精简胶囊徽章：深色半透明胶囊 + 双色图标 + 轻文字。 */
+    private LinearLayout splashChip(String iconName, int iconColor, String text) {
+        LinearLayout chip = Ui.row(this);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setBackground(Ui.bgStroke(0x1FFFFFFF, 999, 0x24FFFFFF, 0.6f, this));
+        chip.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 10), Ui.dp(this, 5));
+        chip.addView(Ui.icon(this, iconName, iconColor, 12));
+        TextView t = Ui.tv(this, text, 10.5f, 0xD9FFFFFF, false);
+        t.setPadding(Ui.dp(this, 4), 0, 0, 0);
+        chip.addView(t);
+        LinearLayout.LayoutParams lp = Ui.lpWrap();
+        lp.leftMargin = Ui.dp(this, 3);
+        lp.rightMargin = Ui.dp(this, 3);
+        chip.setLayoutParams(lp);
+        return chip;
     }
 }

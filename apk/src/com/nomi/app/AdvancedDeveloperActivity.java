@@ -1,6 +1,7 @@
 package com.nomi.app;
 
 import android.app.Activity;
+import android.graphics.drawable.GradientDrawable;
 import android.app.Dialog;
 import android.app.ProgressDialog;
 import android.content.Context;
@@ -10,6 +11,7 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,6 +36,9 @@ public class AdvancedDeveloperActivity extends Activity {
     public static final String EXTRA_BOOK_ID = "book_id";
 
     private LinearLayout providerBox;
+    private LinearLayout modulePage;
+    private final TextView[] moduleTabs = new TextView[4];
+    private int moduleTab = 0;
     private TextView providerNow;
     private TextView systemTtsSummary;
     private TextView systemTtsDetail;
@@ -69,9 +74,41 @@ public class AdvancedDeveloperActivity extends Activity {
         autoBookOpened = true;
         getIntent().removeExtra(EXTRA_BOOK_ID);
         if (Library.get(this, bid) != null) {
-            openBookAiConfirm(bid);
+            try {
+                switchModule(3);
+            } catch (Throwable ignored) {
+            }
+            openModePickForOrganize(bid);
         }
     }
+
+    // ---- 进程级后台全书整理状态（退出本页继续运行，回来可见进度并可暂停 / 继续 / 停止）
+    private static volatile boolean orgRunning = false;
+    private static volatile boolean orgPaused = false;
+    private static volatile boolean orgStopRequested = false;
+    private static volatile String orgBookTitle = "";
+    private static volatile String orgModeLabel = "";
+    private static volatile String orgStageText = "";
+    private static volatile int orgDone = 0;
+    private static volatile int orgTotal = 0;
+    /** 0 空闲 / 1 运行中 / 2 已暂停 / 3 已完成 / 4 已停止 / 5 失败 */
+    private static volatile int orgState = 0;
+    private static volatile String orgFinalMsg = "";
+
+    private LinearLayout orgStatusCard;
+    private final android.os.Handler orgUiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable orgPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            refreshOrganizeCard();
+            if (orgRunning || orgState == 1 || orgState == 2) {
+                orgUiHandler.postDelayed(this, 500L);
+            }
+        }
+    };
 
     @Override
     protected void onResume() {
@@ -81,10 +118,20 @@ public class AdvancedDeveloperActivity extends Activity {
         }
         refreshSystemTts();
         refreshProviders();
+        refreshOrganizeCard();
+        orgUiHandler.removeCallbacks(orgPoll);
+        orgUiHandler.postDelayed(orgPoll, 500L);
+    }
+
+    @Override
+    protected void onPause() {
+        orgUiHandler.removeCallbacks(orgPoll);
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        orgUiHandler.removeCallbacks(orgPoll);
         dismissSheet();
         super.onDestroy();
     }
@@ -106,50 +153,113 @@ public class AdvancedDeveloperActivity extends Activity {
         root.setBackground(Ui.pageBg(this));
         root.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 顶部栏：返回 36 + 标题 15/600
+        // v5 顶栏：返回圆钮 + 标题
         LinearLayout bar = Ui.row(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(Ui.dp(this, 2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        bar.addView(back);
-        LinearLayout titles = Ui.col(this);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = Ui.dp(this, 10);
-        titles.setLayoutParams(tlp);
-        titles.addView(Ui.tv(this, "高级与开发者", 15, Ui.TEXT, true));
-        TextView sub = Ui.tv(this, "工程参数 · 仅保存在本机 · 不会上传", 11, Ui.TEXT3, false);
-        sub.setPadding(0, Ui.dp(this, 2), 0, 0);
-        titles.addView(sub);
-        bar.addView(titles);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(this, 18), Ui.dp(this, 18));
+        blp.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blp);
+        bar.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36)));
+        TextView title = Ui.tv(this, "高级与开发者", 15.5f, Ui.TEXT, true);
+        title.setPadding(Ui.dp(this, 10), 0, 0, 0);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(bar, Ui.lpMatchWrap());
+
+        // 4 项紧凑分段 Tab：每次只展示当前模块
+        LinearLayout tabs = Ui.row(this);
+        tabs.setGravity(Gravity.CENTER_VERTICAL);
+        tabs.setPadding(Ui.dp(this, 20), Ui.dp(this, 2), Ui.dp(this, 20), Ui.dp(this, 10));
+        String[] names = {"朗读引擎", "AI 模型", "在线曲库", "书稿整理"};
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            TextView t = new TextView(this);
+            t.setText(names[i]);
+            t.setTextSize(12f);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            t.setClickable(true);
+            t.setFocusable(true);
+            t.setContentDescription(names[i]);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, Ui.dp(this, 34), 1f);
+            if (i > 0) {
+                tlp.leftMargin = Ui.dp(this, 6);
+            }
+            t.setLayoutParams(tlp);
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchModule(idx);
+                }
+            });
+            moduleTabs[i] = t;
+            tabs.addView(t);
+        }
+        root.addView(tabs, Ui.lpMatchWrap());
 
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         sv.setVerticalScrollBarEnabled(false);
         sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout page = Ui.col(this);
-        page.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), Ui.dp(this, 40));
-        sv.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        buildTtsSection(page);
-        buildLlmSection(page);
-        buildBookAiSection(page);
-
-        TextView foot = Ui.tv(this, "播放相关设置（朗读模式、声线、语速、混音、定时等）都在播放页右上角「⋯」的播放设置里；这里保留朗读引擎、AI 接口与书稿整理等工程参数。", 11, Ui.TEXT3, false);
-        foot.setLineSpacing(Ui.dp(this, 2), 1.45f);
-        foot.setPadding(Ui.dp(this, 2), Ui.dp(this, 18), Ui.dp(this, 2), 0);
-        page.addView(foot, Ui.lpMatchWrap());
-
+        modulePage = Ui.col(this);
+        modulePage.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), Ui.dp(this, 32));
+        sv.addView(modulePage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
+
+        switchModule(0);
         return root;
+    }
+
+    private void switchModule(int idx) {
+        if (modulePage == null || idx < 0 || idx >= moduleTabs.length) {
+            return;
+        }
+        moduleTab = idx;
+        for (int i = 0; i < moduleTabs.length; i++) {
+            TextView t = moduleTabs[i];
+            if (t == null) {
+                continue;
+            }
+            boolean on = i == idx;
+            t.setTextColor(on ? Ui.BRAND : Ui.TEXT3);
+            t.setTypeface(on ? Ui.SANS_BOLD : Ui.SANS);
+            t.setBackground(on ? Ui.bg(Ui.BRAND_SOFT, 999, this) : Ui.bg(Ui.FILL, 999, this));
+            t.setSelected(on);
+        }
+        modulePage.removeAllViews();
+        if (idx == 0) {
+            buildTtsSection(modulePage);
+            refreshSystemTts();
+            refreshProviders();
+        } else if (idx == 1) {
+            buildLlmSection(modulePage);
+        } else if (idx == 2) {
+            buildOnlineMusicSection(modulePage);
+        } else {
+            buildBookAiSection(modulePage);
+        }
+    }
+
+    /** 每模块仅一行极简副标题（≤25 字）。 */
+    private TextView moduleSub(String text) {
+        TextView t = Ui.tv(this, text, 11, Ui.TEXT3, false);
+        t.setSingleLine(true);
+        LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
+        lp.bottomMargin = Ui.dp(this, 8);
+        t.setLayoutParams(lp);
+        return t;
     }
 
     private TextView sectionHeader(String title) {
@@ -173,7 +283,7 @@ public class AdvancedDeveloperActivity extends Activity {
     // ------------------------------------------------------------ TTS section
 
     private void buildTtsSection(LinearLayout page) {
-        page.addView(sectionHeader("朗读引擎"));
+        page.addView(moduleSub("系统 TTS 与离线 Kokoro 引擎"));
 
         // ---- system TTS detection card
         LinearLayout sysCard = cardBox();
@@ -222,11 +332,6 @@ public class AdvancedDeveloperActivity extends Activity {
         sysBtns.addView(retry, w2);
         sysCard.addView(sysBtns);
 
-        TextView sysNote = Ui.tv(this, "v1.1.0 起默认使用系统朗读（内置）：播放时会自动尝试所有系统 TTS 引擎并优先中文；不可用时自动改用下方「诺眠离线语音」，无需额外设置。", 12, Ui.MUTED, false);
-        sysNote.setLineSpacing(Ui.dp(this, 3), 1.4f);
-        LinearLayout.LayoutParams snlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        snlp.topMargin = Ui.dp(this, 12);
-        sysCard.addView(sysNote, snlp);
         page.addView(sysCard, cardLp());
 
         // ---- built-in offline neural voice card
@@ -247,7 +352,7 @@ public class AdvancedDeveloperActivity extends Activity {
         offCard.addView(offlineTtsSummary);
 
         // Compact capability strip replaces the old wall of text.
-        TextView offSpecs = Ui.tv(this, "Kokoro v1.1-zh  ·  24 kHz  ·  8 个中文音色  ·  中英混读", 11, Ui.ACCENT2, true);
+        TextView offSpecs = Ui.tv(this, "Kokoro v1.1  ·  24 kHz  ·  11 条声线（8 中文 + 3 英文）  ·  中英混读", 11, Ui.ACCENT2, true);
         offSpecs.setLineSpacing(Ui.dp(this, 2), 1.25f);
         offSpecs.setBackground(Ui.bg(Ui.ACCENT2_SOFT, 10, this));
         offSpecs.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
@@ -255,10 +360,6 @@ public class AdvancedDeveloperActivity extends Activity {
         oslp.topMargin = Ui.dp(this, 9);
         offCard.addView(offSpecs, oslp);
 
-        TextView offDetail = Ui.tv(this, "随安装包内置的离线神经网络语音（sherpa-onnx + Kokoro-82M-v1.1-zh int8，Apache-2.0），不依赖系统 TTS、无需联网或下载。v1.1-zh 的 100 个专业中文说话人中精选 8 个（4 女声 + 4 男声，编号 0–7，可在角色声线里选用）；系统朗读不可用时自动接管。", 12, Ui.MUTED, false);
-        offDetail.setLineSpacing(Ui.dp(this, 3), 1.4f);
-        offDetail.setPadding(0, Ui.dp(this, 9), 0, 0);
-        offCard.addView(offDetail);
         page.addView(offCard, oclp);
 
         // ---- cloud / user providers card
@@ -267,12 +368,6 @@ public class AdvancedDeveloperActivity extends Activity {
         pclp.topMargin = Ui.dp(this, 12);
 
         provCard.addView(Ui.tv(this, "全部朗读引擎", 15, Ui.TEXT, true));
-        TextView hint = Ui.tv(this, "点选即可切换当前使用的引擎（默认「系统朗读（内置）」）。「nomi_tts（PRO专享）」预留 API Key 与多线路代理，可一次启用多条线路并自动轮换/故障转移；也可以添加自己的云端朗读接口。未配置或调用失败时会自动退回本地朗读。API Key 只保存在本机。", 12, Ui.MUTED, false);
-        hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.topMargin = Ui.dp(this, 6);
-        provCard.addView(hint, hlp);
-
         providerNow = Ui.tv(this, "", 13, Ui.ACCENT, true);
         providerNow.setPadding(Ui.dp(this, 2), Ui.dp(this, 14), 0, Ui.dp(this, 10));
         provCard.addView(providerNow);
@@ -280,7 +375,7 @@ public class AdvancedDeveloperActivity extends Activity {
         providerBox = Ui.col(this);
         provCard.addView(providerBox);
 
-        TextView addProvider = Ui.ghostBtn(this, "＋ 添加朗读引擎");
+        TextView addProvider = Ui.ghostBtn(this, "添加朗读引擎");
         addProvider.setTextSize(14);
         addProvider.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -353,7 +448,7 @@ public class AdvancedDeveloperActivity extends Activity {
             return;
         }
         if (LocalTts.modelAvailable(this)) {
-            offlineTtsSummary.setText("离线语音包已内置 · 立即可用（" + LocalTts.SPEAKER_COUNT + " 个中文音色）");
+            offlineTtsSummary.setText("离线语音包已内置 · 立即可用（" + LocalTts.SPEAKER_COUNT + " 条声线：8 中文 + 3 英文）");
             offlineTtsSummary.setTextColor(Ui.TEXT);
         } else {
             offlineTtsSummary.setText("未找到内置语音包");
@@ -378,42 +473,312 @@ public class AdvancedDeveloperActivity extends Activity {
     // ------------------------------------------------------------ LLM section
 
     private void buildLlmSection(LinearLayout page) {
-        page.addView(sectionHeader("AI 设置（可选）"));
+        page.addView(moduleSub("OpenAI 兼容 · 最多 3 个槽位"));
         LinearLayout card = cardBox();
 
-        TextView hint = Ui.tv(this, "用于书稿一键排版/段落整理、人物识别与形象提取、「三人视角解说」「哄睡故事」的改编与「AI 识别角色」。支持 OpenAI 兼容的 Chat Completions 接口（如 OpenAI、DeepSeek、通义、硅基流动等，按其文档填写 Base URL）。不配置时相关模式使用离线模板，书稿整理只走本地规则。", 12, Ui.MUTED, false);
-        hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
-        card.addView(hint);
+        final List<LlmClient.LlmConfig> models = Prefs.llmModels(this);
+        while (models.size() < Prefs.LLM_MAX_MODELS) {
+            models.add(new LlmClient.LlmConfig());
+        }
+        final int count = Prefs.LLM_MAX_MODELS;
+        final boolean isProInit = MeTab.isProActive(this);
+        final int[] activeIdx = {isProInit ? Math.max(0, Math.min(Prefs.llmActiveIndex(this), count - 1)) : 0};
+        final int[] curTab = {activeIdx[0]};
+        final String[] testStates = new String[count];
 
-        LinearLayout llmBox = Ui.col(this);
-        llmBox.setPadding(0, Ui.dp(this, 12), 0, 0);
-        llmBase = Ui.edit(this, "Base URL，如 https://api.openai.com/v1", Prefs.llmBase(this), false);
-        llmBase.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        llmKey = Ui.edit(this, "API Key（仅保存在本机）", Prefs.llmKey(this), false);
-        llmModel = Ui.edit(this, "模型名，如 gpt-4o-mini / deepseek-chat", Prefs.llmModel(this), false);
-        llmPriceIn = Ui.edit(this, "输入单价：元 / 百万 tokens（可选）", priceText(Prefs.llmPriceIn(this)), false);
-        llmPriceOut = Ui.edit(this, "输出单价：元 / 百万 tokens（可选）", priceText(Prefs.llmPriceOut(this)), false);
-        llmBox.addView(Ui.field(this, "Base URL", llmBase));
-        llmBox.addView(Ui.field(this, "API Key", llmKey));
-        llmBox.addView(Ui.field(this, "模型", llmModel));
-        llmBox.addView(Ui.field(this, "输入费率（元 / 百万 tokens，用于书稿整理预估）", llmPriceIn));
-        llmBox.addView(Ui.field(this, "输出费率（元 / 百万 tokens，用于书稿整理预估）", llmPriceOut));
+        // ---- 顶部：模型 1 / 2 / 3 分段标签（两行文字：槽位名 + 配置 / 自检状态）
+        final TextView[] tabViews = new TextView[count];
+        LinearLayout tabRow = Ui.row(this);
+        LinearLayout.LayoutParams trlp = Ui.lpMatchWrap();
+        trlp.topMargin = Ui.dp(this, 10);
+        tabRow.setLayoutParams(trlp);
+        for (int i = 0; i < count; i++) {
+            final int idx = i;
+            final TextView tb = new TextView(this);
+            tb.setGravity(android.view.Gravity.CENTER);
+            tb.setTextSize(11.5f);
+            tb.setMaxLines(2);
+            tb.setLineSpacing(Ui.dp(this, 1), 1.2f);
+            tb.setPadding(Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6));
+            tb.setClickable(true);
+            tb.setFocusable(true);
+            tb.setContentDescription("模型 " + (i + 1));
+            LinearLayout.LayoutParams tplp = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f);
+            if (i > 0) {
+                tplp.leftMargin = Ui.dp(this, 6);
+            }
+            tb.setLayoutParams(tplp);
+            tb.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (idx > 0 && !MeTab.isProActive(AdvancedDeveloperActivity.this)) {
+                        Ui.toast(AdvancedDeveloperActivity.this, "非会员仅可配置 1 个模型槽位，开通 NOMI PRO 解锁 3 槽位切换");
+                        return;
+                    }
+                    // 切换前先把当前表单写回当前槽位草稿
+                    models.set(curTab[0], readModel(fieldsOf(card)));
+                    curTab[0] = idx;
+                    loadModelToForm(models.get(idx), fieldsOf(card));
+                    refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+                }
+            });
+            tabViews[i] = tb;
+            tabRow.addView(tb);
+        }
+        card.addView(tabRow, Ui.lpMatchWrap());
 
-        TextView saveLlm = Ui.primaryBtn(this, "保存 AI 设置");
+        // ---- 状态行：当前槽位配置 / 自检状态 + 当前使用按钮
+        LinearLayout statusRow = Ui.row(this);
+        statusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = Ui.lpMatchWrap();
+        srlp.topMargin = Ui.dp(this, 8);
+        statusRow.setLayoutParams(srlp);
+        final TextView slotStatus = Ui.tv(this, "", 11, Ui.TEXT2, false);
+        slotStatus.setTag("slotStatus");
+        slotStatus.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusRow.addView(slotStatus);
+        final TextView activeBtn = Ui.chip(this, "", false);
+        activeBtn.setTextSize(11f);
+        activeBtn.setTag("activeBtn");
+        activeBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6));
+        activeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeIdx[0] = curTab[0];
+                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+            }
+        });
+        statusRow.addView(activeBtn);
+        card.addView(statusRow, Ui.lpMatchWrap());
+
+        // ---- 单个模型表单（只显示当前槽位；切换标签时自动保存 / 载入草稿）
+        final EditText name = Ui.edit(this, "显示名（可选），如 主力模型", "", false);
+        final EditText base = Ui.edit(this, "Base URL，如 https://api.openai.com/v1", "", false);
+        base.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText key = Ui.edit(this, "API Key（仅保存在本机）", "", false);
+        final EditText model = Ui.edit(this, "模型名，如 gpt-4o-mini / deepseek-chat", "", false);
+        final EditText pin = Ui.edit(this, "输入单价：元 / 百万 tokens（可选）", "", false);
+        final EditText pout = Ui.edit(this, "输出单价：元 / 百万 tokens（可选）", "", false);
+        card.addView(Ui.field(this, "显示名", name));
+        card.addView(Ui.field(this, "Base URL", base));
+        card.addView(Ui.field(this, "API Key", key));
+        card.addView(Ui.field(this, "模型", model));
+        card.addView(Ui.field(this, "输入费率（元 / 百万 tokens）", pin));
+        card.addView(Ui.field(this, "输出费率（元 / 百万 tokens）", pout));
+        // 用 view tag 把 6 个输入框挂到 card 上，供切换 / 保存 / 测试使用
+        card.setTag(new EditText[]{name, base, key, model, pin, pout});
+        loadModelToForm(models.get(curTab[0]), fieldsOf(card));
+
+        TextView testBtn = Ui.ghostBtn(this, "测试当前槽位模型连通性");
+        testBtn.setTextSize(13);
+        testBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final int tab = curTab[0];
+                final LlmClient.LlmConfig cfg = readModel(fieldsOf(card));
+                models.set(tab, cfg);
+                if (!cfg.ok()) {
+                    Ui.toast(AdvancedDeveloperActivity.this, "模型 " + (tab + 1) + " 配置不完整");
+                    return;
+                }
+                testStates[tab] = "测试中…";
+                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+                Ui.toast(AdvancedDeveloperActivity.this, "正在测试模型 " + (tab + 1) + "…");
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final boolean ok = LlmClient.test(cfg);
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (tab == curTab[0]) {
+                                    testStates[tab] = ok ? "可用" : "不可用";
+                                }
+                                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+                                Ui.toast(AdvancedDeveloperActivity.this, ok ? "模型 " + (tab + 1) + " 可用" : "模型 " + (tab + 1) + " 当前不可用");
+                            }
+                        });
+                    }
+                }, "nomi-llm-test").start();
+            }
+        });
+        LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
+        tlp.topMargin = Ui.dp(this, 4);
+        card.addView(testBtn, tlp);
+
+        // ---- 自检与故障自动切换
+        LinearLayout opts = Ui.col(this);
+        opts.setPadding(0, Ui.dp(this, 6), 0, 0);
+        opts.addView(Ui.toggleRow(this, "调用前自检", "首次使用某个模型前先发一条极短的连通性检查；失败自动尝试下一个备用模型", Prefs.llmSelfCheck(this), new Ui.OnToggle() {
+            @Override
+            public void onChange(boolean on) {
+                Prefs.setLlmSelfCheck(AdvancedDeveloperActivity.this, on);
+                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+            }
+        }));
+        opts.addView(Ui.toggleRow(this, "API 故障自动切换", "当前 API 不可用 / 报错时自动切换到下一个备用模型继续播放", Prefs.llmAutoFailover(this), new Ui.OnToggle() {
+            @Override
+            public void onChange(boolean on) {
+                Prefs.setLlmAutoFailover(AdvancedDeveloperActivity.this, on);
+                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+            }
+        }));
+        card.addView(opts, Ui.lpMatchWrap());
+
+        // ---- 用量与预估花销（合计集中展示）
+        LinearLayout usageBox = Ui.col(this);
+        usageBox.setBackground(Ui.bg(Ui.FILL, 12, this));
+        usageBox.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        LinearLayout.LayoutParams ulp = Ui.lpMatchWrap();
+        ulp.topMargin = Ui.dp(this, 10);
+        usageBox.setLayoutParams(ulp);
+        usageBox.addView(Ui.tv(this, "Token 消耗与预估花销合计", 12.5f, Ui.TEXT, true));
+        final TextView usageTv = Ui.tv(this, LlmClient.usageSummary(this), 11.5f, Ui.TEXT2, false);
+        usageTv.setLineSpacing(Ui.dp(this, 2), 1.4f);
+        usageTv.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+        usageBox.addView(usageTv);
+        TextView resetUsage = Ui.textBtn(this, "清零用量统计", Ui.TEXT2);
+        resetUsage.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Prefs.resetLlmUsage(AdvancedDeveloperActivity.this);
+                usageTv.setText(LlmClient.usageSummary(AdvancedDeveloperActivity.this));
+                Ui.toast(AdvancedDeveloperActivity.this, "已清零本机用量统计");
+            }
+        });
+        usageBox.addView(resetUsage);
+        card.addView(usageBox, ulp);
+
+        TextView saveLlm = Ui.primaryBtn(this, "保存全部 AI 模型");
         saveLlm.setTextSize(14);
         saveLlm.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Prefs.setLlm(AdvancedDeveloperActivity.this, text(llmBase), text(llmKey), text(llmModel));
-                Prefs.setLlmPrices(AdvancedDeveloperActivity.this, parsePrice(llmPriceIn), parsePrice(llmPriceOut));
-                Ui.toast(AdvancedDeveloperActivity.this, "AI 设置已保存到本机");
+                boolean proNow = MeTab.isProActive(AdvancedDeveloperActivity.this);
+                models.set(curTab[0], readModel(fieldsOf(card)));
+                List<LlmClient.LlmConfig> out = new ArrayList<>();
+                int maxAllowed = proNow ? count : 1;
+                for (int i = 0; i < count; i++) {
+                    out.add(i < maxAllowed ? models.get(i) : new LlmClient.LlmConfig());
+                }
+                int saveActive = proNow ? activeIdx[0] : 0;
+                activeIdx[0] = saveActive;
+                Prefs.saveLlmModels(AdvancedDeveloperActivity.this, out);
+                Prefs.setLlmActiveIndex(AdvancedDeveloperActivity.this, saveActive);
+                LlmClient.bind(AdvancedDeveloperActivity.this);
+                refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
+                Ui.toast(AdvancedDeveloperActivity.this, proNow
+                        ? ("已保存 " + count + " 个模型位（当前使用模型 " + (saveActive + 1) + "）")
+                        : "已保存模型 1（开通 PRO 解锁多槽位切换）");
             }
         });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = Ui.dp(this, 4);
-        llmBox.addView(saveLlm, slp);
-        card.addView(llmBox);
+        slp.topMargin = Ui.dp(this, 10);
+        card.addView(saveLlm, slp);
+
+        refreshLlmUi(card, models, tabViews, activeIdx, curTab, testStates);
         page.addView(card, cardLp());
+    }
+
+    /** 统一 AI 模型模块的视图刷新：顶部标签状态、当前槽位状态行与「当前使用」按钮。 */
+    private void refreshLlmUi(LinearLayout card, List<LlmClient.LlmConfig> models, TextView[] tabViews,
+                              int[] activeIdx, int[] curTab, String[] testStates) {
+        if (card == null || tabViews == null) {
+            return;
+        }
+        EditText[] fields = fieldsOf(card);
+        boolean selfCheck = Prefs.llmSelfCheck(this);
+        boolean failover = Prefs.llmAutoFailover(this);
+        boolean isPro = MeTab.isProActive(this);
+        for (int i = 0; i < tabViews.length; i++) {
+            boolean locked = i > 0 && !isPro;
+            LlmClient.LlmConfig cfg = i == curTab[0] ? readModel(fields) : models.get(i);
+            boolean configured = !locked && cfg != null && cfg.ok();
+            boolean active = activeIdx[0] == i;
+            boolean sel = curTab[0] == i;
+            // 两行极简：第一行「圆点 + 模型 N」，第二行「使用中 / 备用 / 未配置 / PRO 解锁」
+            String title = "模型 " + (i + 1);
+            String shortState = locked ? "PRO 解锁" : (active ? "使用中" : (configured ? "备用" : "未配置"));
+            tabViews[i].setText(title + "\n" + shortState);
+            int dotColor = locked ? Ui.GOLD : (configured ? (active ? Ui.OK : Ui.GOLD) : Ui.TEXT3);
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(dotColor);
+            int ds = Ui.dp(this, 8);
+            dot.setBounds(0, 0, ds, ds);
+            tabViews[i].setCompoundDrawables(dot, null, null, null);
+            tabViews[i].setCompoundDrawablePadding(Ui.dp(this, 5));
+            tabViews[i].setTextColor(locked ? Ui.TEXT3 : (sel ? Ui.BRAND : (configured ? Ui.TEXT2 : Ui.TEXT3)));
+            tabViews[i].setAlpha(locked ? 0.72f : 1f);
+            tabViews[i].setTypeface(sel ? Ui.SANS_BOLD : Ui.SANS);
+            tabViews[i].setBackground(sel ? Ui.bgStroke(Ui.CARD, 12, Ui.BRAND, 1.5f, this) : Ui.bg(Ui.FILL, 12, this));
+        }
+        TextView slotStatus = card.findViewWithTag("slotStatus");
+        TextView activeBtn = card.findViewWithTag("activeBtn");
+        int tab = curTab[0];
+        LlmClient.LlmConfig cur = readModel(fields);
+        boolean configured = cur.ok();
+        String test = testStates != null && testStates[tab] != null && testStates[tab].length() > 0 ? testStates[tab] : "未测试";
+        if (slotStatus != null) {
+            slotStatus.setText("槽位 " + (tab + 1) + " · " + (configured ? "已配置" : "未配置") + " · 自检 " + test);
+        }
+        if (activeBtn != null) {
+            boolean on = activeIdx[0] == tab;
+            activeBtn.setText(on ? "当前使用" : "设为当前");
+            activeBtn.setTextColor(on ? Ui.BRAND_INK : Ui.TEXT2);
+            activeBtn.setBackground(on ? Ui.bg(Ui.BRAND, 999, this) : Ui.bg(Ui.CARD, 999, this));
+        }
+    }
+
+    private static EditText[] fieldsOf(LinearLayout card) {
+        Object t = card == null ? null : card.getTag();
+        return t instanceof EditText[] ? (EditText[]) t : new EditText[0];
+    }
+
+    private static void loadModelToForm(LlmClient.LlmConfig cfg, EditText[] es) {
+        if (cfg == null || es == null || es.length < 6) {
+            return;
+        }
+        es[0].setText(cfg.name == null ? "" : cfg.name);
+        es[1].setText(cfg.baseUrl == null ? "" : cfg.baseUrl);
+        es[2].setText(cfg.apiKey == null ? "" : cfg.apiKey);
+        es[3].setText(cfg.model == null ? "" : cfg.model);
+        es[4].setText(priceText(cfg.priceIn));
+        es[5].setText(priceText(cfg.priceOut));
+    }
+
+    /** 在线曲库（Jamendo 官方 API v3）配置：Client ID 抽离为可选项；未配置时自动降级为内置 CC0 精选 + Internet Archive 古典公版曲库。 */
+    private void buildOnlineMusicSection(LinearLayout page) {
+        page.addView(moduleSub("Jamendo 官方 API · 留空自动降级"));
+        LinearLayout card = cardBox();
+        final EditText cid = Ui.edit(this, "Jamendo Client ID（可选）", Prefs.jamendoClientId(this), false);
+        card.addView(Ui.field(this, "Client ID", cid));
+        TextView save = Ui.primaryBtn(this, "保存在线曲库配置", 42);
+        save.setTextSize(13.5f);
+        LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
+        slp.topMargin = Ui.dp(this, 10);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Prefs.setJamendoClientId(AdvancedDeveloperActivity.this, text(cid));
+                Ui.toast(AdvancedDeveloperActivity.this, text(cid).length() > 0
+                        ? "已保存 Jamendo Client ID：发现页在线曲库将接入 Jamendo 官方 API"
+                        : "已清空 Jamendo Client ID：在线曲库将只使用内置 CC0 精选与 Internet Archive 古典公版");
+            }
+        });
+        card.addView(save, slp);
+        page.addView(card, cardLp());
+    }
+
+    private static LlmClient.LlmConfig readModel(EditText[] es) {
+        LlmClient.LlmConfig cfg = new LlmClient.LlmConfig();
+        cfg.name = text(es[0]);
+        cfg.baseUrl = text(es[1]);
+        cfg.apiKey = text(es[2]);
+        cfg.model = text(es[3]);
+        cfg.priceIn = parsePrice(es[4]);
+        cfg.priceOut = parsePrice(es[5]);
+        return cfg;
     }
 
     private static String priceText(float v) {
@@ -439,30 +804,131 @@ public class AdvancedDeveloperActivity extends Activity {
     // ------------------------------------------------------------ Book AI (cleanup + characters)
 
     private void buildBookAiSection(LinearLayout page) {
-        page.addView(sectionHeader("书稿整理与人物识别（AI）"));
-        LinearLayout card = cardBox();
-        TextView hint = Ui.tv(this, "自己上传的 TXT / EPUB 与发现页下载的书，都可以在这里一键做排版/段落整理与人物识别。排版清洗是人物识别、人物形象、扮演读书与三人解说能用起来的前提：整理稿单独保存为 ai_clean.json（不改原文件），播放/阅读/角色识别会自动优先使用它；识别出的角色写入角色表。执行前会先按字数预估 token 与费用，确认后再调用上面配置的 AI 接口；也可随时恢复原文。", 12, Ui.MUTED, false);
-        hint.setLineSpacing(Ui.dp(this, 3), 1.4f);
-        card.addView(hint);
+        page.addView(moduleSub("全书一次性 AI 整理 · 支持后台运行与随时暂停 / 停止"));
 
-        TextView pick = Ui.primaryBtn(this, "选择书籍并一键整理");
+        // 1. 清晰的风险与耗时/Token 费用说明卡
+        LinearLayout notice = Ui.col(this);
+        notice.setBackground(Ui.bgStroke(Ui.WARN_SOFT, 14, Ui.alpha(Ui.WARN, 0.35f), 0.9f, this));
+        notice.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        notice.addView(Ui.tv(this, "使用前必读：日常听书可以不用全书整理", 13.5f, Ui.WARN, true));
+        TextView desc = Ui.tv(this,
+                "• 诺眠的朗读基本功能（通读 / 扮演读书 / 说书 / 哄睡故事 / 翻译听）均建立在「实时小范围预读整理」之上——直接播放就能边听边整理、省时又省 Token，完全可以不用全书整理；\n"
+                        + "• 本功能仅用于把整本书一次性逐章调用 AI 提前预处理完，篇幅越长耗时越久，消耗的 AI Token 与费用也越多；\n"
+                        + "• 整理结果只写入本机缓存，绝不覆盖原书；开始后可随时退出本页，任务会在后台继续运行，随时回来查看进度或暂停、继续、停止。",
+                11.5f, Ui.TEXT2, false);
+        desc.setLineSpacing(Ui.dp(this, 2), 1.45f);
+        desc.setPadding(0, Ui.dp(this, 6), 0, 0);
+        notice.addView(desc, Ui.lpMatchWrap());
+        page.addView(notice, cardLp());
+
+        // 2. 后台整理实时进度卡（空闲时自动隐藏，运行/暂停/完成/停止时显示）
+        orgStatusCard = cardBox();
+        page.addView(orgStatusCard, cardLp());
+        refreshOrganizeCard();
+
+        // 3. 选择书籍主按钮卡
+        LinearLayout card = cardBox();
+        TextView pick = Ui.primaryBtn(this, "选择书籍并整理全书", 44);
         pick.setTextSize(14);
         pick.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (orgRunning) {
+                    Ui.toast(AdvancedDeveloperActivity.this, "已有全书整理任务在后台运行，请先停止后再选择新书");
+                    return;
+                }
                 openBookAiPicker();
             }
         });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = Ui.dp(this, 12);
-        card.addView(pick, plp);
-
-        TextView note = Ui.tv(this, "费用说明：按你填写的「输入/输出费率」估算，实际以你的 API 账单为准；不填费率时只显示 token 估算。整理过程中的分块结果会保存断点，可继续；单块失败自动回退本地排版规则。", 11, Ui.TEXT3, false);
-        note.setLineSpacing(Ui.dp(this, 2), 1.4f);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = Ui.dp(this, 8);
-        card.addView(note, nlp);
+        card.addView(pick, Ui.lpMatchWrap());
         page.addView(card, cardLp());
+    }
+
+    private void refreshOrganizeCard() {
+        if (orgStatusCard == null) {
+            return;
+        }
+        if (orgState == 0) {
+            orgStatusCard.setVisibility(View.GONE);
+            return;
+        }
+        orgStatusCard.setVisibility(View.VISIBLE);
+        orgStatusCard.removeAllViews();
+
+        LinearLayout head = Ui.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bt = Ui.tv(this, "《" + orgBookTitle + "》 · " + orgModeLabel, 14, Ui.TEXT, true);
+        bt.setSingleLine(true);
+        bt.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(bt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String pillTxt = orgState == 1 ? "后台整理中"
+                : (orgState == 2 ? "已暂停" : (orgState == 3 ? "已完成" : (orgState == 4 ? "已停止" : "失败")));
+        int pillFg = orgState == 1 || orgState == 3 ? Ui.OK : (orgState == 2 ? Ui.GOLD : Ui.WARN);
+        int pillBg = orgState == 1 || orgState == 3 ? Ui.OK_SOFT : (orgState == 2 ? Ui.GOLD_SOFT : Ui.WARN_SOFT);
+        TextView pill = Ui.tv(this, pillTxt, 10.5f, pillFg, true);
+        pill.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+        pill.setBackground(Ui.bg(pillBg, 999, this));
+        head.addView(pill);
+        orgStatusCard.addView(head, Ui.lpMatchWrap());
+
+        int pct = orgTotal > 0 ? Math.max(0, Math.min(100, Math.round(orgDone * 100f / orgTotal))) : (orgState == 3 ? 100 : 0);
+        String line = orgState == 3 || orgState == 4 || orgState == 5
+                ? orgFinalMsg
+                : (orgStageText + (orgTotal > 0 ? "（" + pct + "%）" : ""));
+        TextView st = Ui.tv(this, line, 12, Ui.TEXT2, false);
+        st.setLineSpacing(Ui.dp(this, 2), 1.4f);
+        st.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 8));
+        orgStatusCard.addView(st, Ui.lpMatchWrap());
+
+        View bar = UiKit.progress(this, pct / 100f, 4);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 4));
+        blp.bottomMargin = Ui.dp(this, 10);
+        orgStatusCard.addView(bar, blp);
+
+        if (orgRunning) {
+            TextView bgTip = Ui.tv(this, "可安全返回或退出本页，任务会在后台继续整理；已完成章节会自动保留在缓存中。", 11, Ui.TEXT3, false);
+            bgTip.setPadding(0, 0, 0, Ui.dp(this, 10));
+            orgStatusCard.addView(bgTip, Ui.lpMatchWrap());
+
+            LinearLayout btns = Ui.row(this);
+            TextView pauseBtn = orgPaused ? Ui.primaryBtn(this, "继续整理", 40) : Ui.ghostBtn(this, "暂停", 40);
+            pauseBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    orgPaused = !orgPaused;
+                    orgState = orgPaused ? 2 : 1;
+                    Ui.toast(AdvancedDeveloperActivity.this, orgPaused ? "已暂停全书整理（当前块完成后生效）" : "已继续全书整理");
+                    refreshOrganizeCard();
+                }
+            });
+            btns.addView(pauseBtn, new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f));
+
+            TextView stopBtn = Ui.dangerBtn(this, "停止");
+            stopBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    orgStopRequested = true;
+                    orgPaused = false;
+                    Ui.toast(AdvancedDeveloperActivity.this, "正在停止全书整理，已完成的章节会保留…");
+                    refreshOrganizeCard();
+                }
+            });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f);
+            slp.leftMargin = Ui.dp(this, 10);
+            btns.addView(stopBtn, slp);
+            orgStatusCard.addView(btns, Ui.lpMatchWrap());
+        } else {
+            TextView clearBtn = Ui.ghostBtn(this, "关闭此状态提示", 38);
+            clearBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    orgState = 0;
+                    refreshOrganizeCard();
+                }
+            });
+            orgStatusCard.addView(clearBtn, Ui.lpMatchWrap());
+        }
     }
 
     private void openBookAiPicker() {
@@ -497,7 +963,7 @@ public class AdvancedDeveloperActivity extends Activity {
                             }
                         } catch (Throwable ignored) {
                         }
-                        openBookAiConfirm(b.id);
+                        openModePickForOrganize(b.id);
                     }
                 });
                 box.addView(opt);
@@ -517,7 +983,68 @@ public class AdvancedDeveloperActivity extends Activity {
         sheet = holder[0];
     }
 
-    private void openBookAiConfirm(final String bookId) {
+    /**
+     * 「选择书籍并整理全书」第二步：必须明确声明这是对全书进行整理，并先询问用户要按哪一种朗读模式整理。
+     * 整理会遵循所选模式的规则（通读=整理排版/断句，扮演读书=分轨旁白与人物，说书=说书文，哄睡=哄睡故事）。
+     */
+    private void openModePickForOrganize(final String bookId) {
+        dismissSheet();
+        final Library.Book b = Library.get(this, bookId);
+        if (b == null) {
+            Ui.toast(this, "找不到这本书，可能已被移除");
+            return;
+        }
+        LinearLayout box = Ui.col(this);
+        TextView head = Ui.tv(this, "全书整理 · 选择朗读模式", 17, Ui.TEXT, true);
+        head.setPadding(0, 0, 0, Ui.dp(this, 4));
+        box.addView(head);
+        TextView sub = Ui.tv(this, "注意：接下来将对《" + b.title + "》进行全书整理（不是只整理当前章）。请选择要按哪一种朗读模式整理全书，整理规则会与播放时的实时改编保持一致：", 12, Ui.MUTED, false);
+        sub.setLineSpacing(Ui.dp(this, 2), 1.4f);
+        sub.setPadding(0, 0, 0, Ui.dp(this, 10));
+        box.addView(sub);
+        final String[] labels = new String[ScriptBuilder.MODES.length];
+        for (int i = 0; i < ScriptBuilder.MODES.length; i++) {
+            labels[i] = ScriptBuilder.MODE_LABELS[i];
+        }
+        for (int i = 0; i < ScriptBuilder.MODES.length; i++) {
+            final String mode = ScriptBuilder.MODES[i];
+            String desc;
+            if (ScriptBuilder.MODE_READ.equals(mode)) {
+                desc = "全书统一声线通读：AI 整理乱码、语序与断句，不改变原文情节";
+            } else if (ScriptBuilder.MODE_ROLE.equals(mode)) {
+                desc = "仅限于小说 / 史诗等叙事作品：AI 分轨旁白与人物对白，按人物形象与故事阶段推断声音";
+            } else if (ScriptBuilder.MODE_THREE.equals(mode)) {
+                desc = "全书改编为说书文：单一说书人，节奏鲜明、抑扬顿挫";
+            } else if (ScriptBuilder.MODE_TRANSLATE.equals(mode)) {
+                desc = "全书实时翻译为自然流畅的中文：按预读窗口缓存译文，并自动匹配中文 TTS 声线朗读";
+            } else {
+                desc = "全书改编为哄睡故事：融入磨耳朵韵律与睡前心理引导";
+            }
+            String label = ScriptBuilder.MODE_LABELS[i] + "\n" + desc;
+            TextView opt = Ui.optionRow(this, label, false, false);
+            opt.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dismissSheet();
+                    openBookAiConfirm(bookId, mode);
+                }
+            });
+            box.addView(opt);
+        }
+        TextView close = Ui.ghostBtn(this, "取消");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissSheet();
+            }
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = Ui.dp(this, 8);
+        box.addView(close, clp);
+        sheet = Ui.bottomSheet(this, "全书整理（按朗读模式）", box);
+    }
+
+    private void openBookAiConfirm(final String bookId, final String mode) {
         final Library.Book b = Library.get(this, bookId);
         if (b == null) {
             Ui.toast(this, "找不到这本书，可能已被移除");
@@ -564,7 +1091,7 @@ public class AdvancedDeveloperActivity extends Activity {
                         } catch (Throwable ignored) {
                         }
                         if (!isFinishing()) {
-                            showBookAiConfirmSheet(b, fEst);
+                            showBookAiConfirmSheet(b, fEst, mode);
                         }
                     }
                 });
@@ -572,13 +1099,13 @@ public class AdvancedDeveloperActivity extends Activity {
         }, "nomi-bookai-estimate").start();
     }
 
-    private void showBookAiConfirmSheet(final Library.Book b, final BookAi.Estimate est) {
+    private void showBookAiConfirmSheet(final Library.Book b, final BookAi.Estimate est, final String mode) {
         dismissSheet();
         LinearLayout box = Ui.col(this);
-        TextView msg = Ui.tv(this, est.summary(b.title), 13, Ui.TEXT_SOFT, false);
+        TextView msg = Ui.tv(this, "全书整理 · 朗读模式：「" + ScriptBuilder.modeLabel(mode) + "」\n" + ScriptBuilder.modeHint(mode) + "\n\n" + est.summary(b.title), 13, Ui.TEXT_SOFT, false);
         msg.setLineSpacing(Ui.dp(this, 3), 1.45f);
         box.addView(msg);
-        if (!Prefs.llm(this).ok()) {
+        if (!NarrationGenerator.aiAvailable(this)) {
             TextView warn = Ui.tv(this, "尚未配置可用的 AI 接口（Base URL / API Key / 模型）：本次只会执行本地规则排版与本地角色提取，不会产生 API 费用。配置 AI 后可重新整理（会覆盖当前整理稿）。", 12, Ui.WARN, false);
             warn.setLineSpacing(Ui.dp(this, 3), 1.4f);
             LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -610,99 +1137,117 @@ public class AdvancedDeveloperActivity extends Activity {
             @Override
             public void onClick(View v) {
                 dismissSheet();
-                runBookAi(b.id);
+                runBookAi(b.id, mode);
             }
         });
         box.addView(Ui.sheetActions(this, cancel, go));
-        sheet = Ui.bottomSheet(this, "确认整理《" + b.title + "》", box);
+        sheet = Ui.bottomSheet(this, "确认整理全书《" + b.title + "》", box);
     }
 
-    private void runBookAi(final String bookId) {
+    private void runBookAi(final String bookId, final String mode) {
         final Library.Book b = Library.get(this, bookId);
         if (b == null) {
             Ui.toast(this, "找不到这本书，可能已被移除");
             return;
         }
+        if (orgRunning) {
+            Ui.toast(this, "已有全书整理任务正在后台运行");
+            return;
+        }
         final Context app = getApplicationContext();
-        final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage("正在整理书稿…");
-        pd.setCancelable(false);
+        orgRunning = true;
+        orgPaused = false;
+        orgStopRequested = false;
+        orgBookTitle = b.title == null ? "未命名" : b.title;
+        orgModeLabel = ScriptBuilder.modeLabel(mode);
+        orgStageText = "正在初始化书稿与人物识别…";
+        orgDone = 0;
+        orgTotal = Math.max(1, b.totalChapters);
+        orgState = 1;
+        orgFinalMsg = "";
+
         try {
-            pd.show();
+            switchModule(3);
         } catch (Throwable ignored) {
         }
-        new Thread(new Runnable() {
+        refreshOrganizeCard();
+        orgUiHandler.removeCallbacks(orgPoll);
+        orgUiHandler.postDelayed(orgPoll, 500L);
+        Ui.toast(this, "已开始后台整理《" + orgBookTitle + "》，可随时退出本页，任务会继续运行");
+
+        final NarrationGenerator.OrganizeControl ctrl = new NarrationGenerator.OrganizeControl() {
+            @Override
+            public boolean isPaused() {
+                return orgPaused;
+            }
+
+            @Override
+            public boolean isStopped() {
+                return orgStopRequested;
+            }
+        };
+
+        Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                final BookAi.CleanResult[] resBox = new BookAi.CleanResult[1];
-                final String[] errBox = new String[]{""};
                 try {
-                    resBox[0] = BookAi.cleanAndRecognize(app, b, Prefs.llm(app), Prefs.llmPriceIn(app), Prefs.llmPriceOut(app), new BookAi.Progress() {
+                    LlmClient.bind(app);
+                    LlmClient.LlmConfig primary = Prefs.llmPrimary(app);
+                    BookAi.CleanResult res = BookAi.cleanAndRecognize(app, b, primary, primary.priceIn, primary.priceOut, new BookAi.Progress() {
                         @Override
                         public void onProgress(final String stage, final int done, final int total) {
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (isFinishing() || !pd.isShowing()) {
-                                        return;
-                                    }
-                                    if ("characters".equals(stage)) {
-                                        pd.setMessage("正在识别角色与人物形象…");
-                                    } else if ("clean".equals(stage)) {
-                                        pd.setMessage("正在整理排版与段落… " + done + " / " + total + " 章");
-                                    } else if ("done".equals(stage)) {
-                                        pd.setMessage("整理完成，正在写入…");
-                                    }
-                                }
-                            });
+                            orgTotal = Math.max(1, total);
+                            orgDone = done;
+                            if ("characters".equals(stage)) {
+                                orgStageText = "正在识别书中角色与人物形象…";
+                            } else if ("clean".equals(stage)) {
+                                orgStageText = "正在整理排版与段落 · 第 " + done + " / " + total + " 章";
+                            } else if ("done".equals(stage)) {
+                                orgStageText = "角色识别完成，准备按「" + orgModeLabel + "」逐章整理…";
+                            }
                         }
                     });
-                } catch (Throwable t) {
-                    errBox[0] = t.getMessage() == null ? t.toString() : t.getMessage();
-                }
-                final BookAi.CleanResult res = resBox[0];
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            pd.dismiss();
-                        } catch (Throwable ignored) {
-                        }
-                        if (isFinishing()) {
-                            return;
-                        }
-                        if (res == null) {
-                            Ui.toast(AdvancedDeveloperActivity.this, "整理失败：" + errBox[0]);
-                            return;
-                        }
-                        Ui.toast(AdvancedDeveloperActivity.this, res.summary());
-                        final Dialog[] holder = new Dialog[1];
-                        LinearLayout box = Ui.col(AdvancedDeveloperActivity.this);
-                        TextView msg = Ui.tv(AdvancedDeveloperActivity.this, "《" + b.title + "》\n" + res.summary()
-                                + "\n\n之后在阅读器、播放页和角色识别中会自动优先使用整理稿；重新整理会覆盖当前整理稿。", 13, Ui.TEXT_SOFT, false);
-                        msg.setLineSpacing(Ui.dp(AdvancedDeveloperActivity.this, 3), 1.45f);
-                        box.addView(msg);
-                        TextView ok = Ui.primaryBtn(AdvancedDeveloperActivity.this, "知道了", 46);
-                        ok.setOnClickListener(new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                try {
-                                    if (holder[0] != null) {
-                                        holder[0].dismiss();
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                            }
-                        });
-                        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        okLp.topMargin = Ui.dp(AdvancedDeveloperActivity.this, 12);
-                        box.addView(ok, okLp);
-                        holder[0] = Ui.bottomSheet(AdvancedDeveloperActivity.this, "书稿整理完成", box);
-                        sheet = holder[0];
+                    if (orgStopRequested) {
+                        orgState = 4;
+                        orgFinalMsg = "已手动停止；已完成的部分已保存在本机缓存。";
+                        return;
                     }
-                });
+                    final Library.Book b2 = Library.get(app, bookId);
+                    if (b2 != null) {
+                        BookParser.BookContent bc2 = Library.parseBook(app, b2);
+                        final List<Characters.CharacterInfo> chars2 = Characters.load(app, bookId);
+                        orgDone = 0;
+                        orgTotal = Math.max(1, bc2.chapters.size());
+                        orgStageText = "正在按「" + orgModeLabel + "」整理全书 · 第 0 / " + orgTotal + " 章";
+                        NarrationGenerator.organizeBook(app, b2, bc2, mode, chars2, new NarrationGenerator.OrganizeProgress() {
+                            @Override
+                            public void onProgress(final int chapter, final int total) {
+                                orgDone = chapter;
+                                orgTotal = Math.max(1, total);
+                                orgStageText = "正在按「" + orgModeLabel + "」整理全书 · 第 " + chapter + " / " + total + " 章";
+                            }
+                        }, ctrl);
+                    }
+                    if (orgStopRequested) {
+                        orgState = 4;
+                        orgFinalMsg = "已停止（已完成 " + orgDone + " / " + orgTotal + " 章，已生成缓存保留在本机）。";
+                    } else {
+                        orgDone = orgTotal;
+                        orgState = 3;
+                        orgFinalMsg = (res != null ? res.summary() : "整理完成")
+                                + " · 已按「" + orgModeLabel + "」写入本机缓存，播放时直接命中。";
+                    }
+                } catch (Throwable err) {
+                    orgState = 5;
+                    orgFinalMsg = "整理失败：" + (err.getMessage() == null ? err.toString() : err.getMessage());
+                } finally {
+                    orgRunning = false;
+                    orgPaused = false;
+                }
             }
-        }, "nomi-bookai-run").start();
+        }, "nomi-bookai-bg");
+        t.setDaemon(true);
+        t.start();
     }
 
     // ------------------------------------------------------------ helpers
@@ -771,9 +1316,19 @@ public class AdvancedDeveloperActivity extends Activity {
                 }
             });
 
-            TextView mark = Ui.tv(this, isActive ? "●" : "○", 16, isActive ? Ui.ACCENT : Ui.MUTED, false);
-            mark.setPadding(0, 0, Ui.dp(this, 10), 0);
-            row.addView(mark);
+            View mark = new View(this);
+            GradientDrawable md = new GradientDrawable();
+            md.setShape(GradientDrawable.OVAL);
+            if (isActive) {
+                md.setColor(Ui.ACCENT);
+            } else {
+                md.setColor(0x00000000);
+                md.setStroke(Math.max(1, Ui.dp(this, 1.5f)), Ui.MUTED);
+            }
+            mark.setBackground(md);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(Ui.dp(this, 11), Ui.dp(this, 11));
+            mlp.rightMargin = Ui.dp(this, 10);
+            row.addView(mark, mlp);
 
             LinearLayout col = Ui.col(this);
             col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

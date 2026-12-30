@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -67,29 +68,41 @@ public final class CollectionsActivity extends Activity {
         // 1. 顶部栏
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView title = Ui.tv(this, "集锦", 15, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView add = Ui.iconCircle(this, "＋");
-        add.setTextSize(19);
+        FrameLayout add = new FrameLayout(this);
+        add.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        add.setElevation(dp(2));
         add.setContentDescription("新建集锦");
+        add.setClickable(true);
+        add.setFocusable(true);
         add.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showNew();
             }
         });
-        top.addView(add);
+        FrameLayout.LayoutParams alpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        alpic.gravity = Gravity.CENTER;
+        add.addView(Ui.icon(this, "plus", Ui.BRAND, 18), alpic);
+        top.addView(add, new LinearLayout.LayoutParams(dp(36), dp(36)));
         root.addView(top, Ui.lpMatchWrap());
 
         // 2. 类型分段
@@ -222,7 +235,7 @@ public final class CollectionsActivity extends Activity {
 
         // 动作行
         LinearLayout actions = Ui.row(this);
-        TextView listen = Ui.tv(this, "▶ 试听", 11.5f, Ui.BRAND, true);
+        TextView listen = Ui.tv(this, "试听", 11.5f, Ui.BRAND, true);
         listen.setPadding(dp(2), dp(8), dp(10), dp(8));
         listen.setClickable(true);
         listen.setFocusable(true);
@@ -239,7 +252,7 @@ public final class CollectionsActivity extends Activity {
             listen.setVisibility(View.GONE);
         }
         actions.addView(listen);
-        final TextView like = Ui.tv(this, (it.liked ? "♥ " : "♡ ") + it.likes, 11.5f, it.liked ? Ui.BRAND : Ui.TEXT3, false);
+        final TextView like = Ui.tv(this, (it.liked ? "已赞 " : "赞 ") + it.likes, 11.5f, it.liked ? Ui.BRAND : Ui.TEXT3, false);
         like.setPadding(dp(6), dp(8), dp(12), dp(8));
         like.setClickable(true);
         like.setFocusable(true);

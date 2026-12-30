@@ -105,7 +105,9 @@ public final class LrcFinder {
                                 }
                             } catch (Throwable ignored) {
                             }
-                            if (lrc == null || lrc.trim().length() == 0) {
+                            // v1.2: 网易云音乐等第三方兜底来源默认关闭，仅当用户在「歌词匹配与第三方来源说明」中主动启用后才使用。
+                            boolean thirdParty = Prefs.thirdPartyLyricsEnabled(app);
+                            if ((lrc == null || lrc.trim().length() == 0) && thirdParty) {
                                 try {
                                     lrc = searchNetease(queries);
                                     if (lrc != null && lrc.trim().length() > 0) {
@@ -116,6 +118,8 @@ public final class LrcFinder {
                             }
                             if (lrc != null && lrc.trim().length() > 0) {
                                 saved = MusicMeta.saveLrcText(app, audioFileName, lrc);
+                            } else if (!thirdParty) {
+                                msg = "未找到匹配的歌词（第三方兜底来源默认关闭，可在「歌词匹配与第三方来源说明」中主动启用）";
                             } else {
                                 msg = "未找到匹配的歌词";
                             }

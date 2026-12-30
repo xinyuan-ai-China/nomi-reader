@@ -358,21 +358,41 @@ public final class Community {
                         addIfAbsent(out, r);
                     }
                 }
-                // 3) online: multiple free public sources in parallel (books + music).
-                // v1.1.0: added Gutendex (Gutenberg mirror), iTunes Search (free previews) and
-                // Internet Archive audio, because gutenberg.org / Openverse / Commons are often
-                // unreachable or slow on mainland China networks. Every source reports its own status.
+                // 2.5) v1.3 内置 CC0 / 公版精选助眠歌单（保底层，打开即播，不依赖外网搜索波动）
+                if (q.length() == 0 || "all".equalsIgnoreCase(opts.type) || "audio".equalsIgnoreCase(opts.type)) {
+                    String ql2 = q.toLowerCase(Locale.ROOT);
+                    String mq = mapQueryMusic(q).toLowerCase(Locale.ROOT);
+                    for (Resource r : OnlineMusic.curated(c)) {
+                        String hay = (r.title + " " + r.author + " " + r.desc + " " + (r.metaLine == null ? "" : r.metaLine)).toLowerCase(Locale.ROOT);
+                        boolean hit = ql2.length() == 0 || hay.contains(ql2);
+                        if (!hit) {
+                            for (String kw : mq.split("\\s+")) {
+                                if (kw.length() > 2 && hay.contains(kw)) {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (hit) {
+                            addIfAbsent(out, r);
+                        }
+                    }
+                }
+                // 3) online: public sources in parallel (books + compliant full-length music library).
+                // v1.3: removed iTunes 30s previews entirely; music comes from Jamendo official API v3
+                // (configurable Client ID, CC BY-NC filtered), built-in CC0 playlist and Internet Archive classical.
                 final String bookQ = q.length() == 0 ? "classic literature" : mapQuery(q);
                 final String zhQ = mapQueryZh(q);
                 final String musicQ = mapQueryMusic(q);
+                final String sceneTag = sceneTagFor(q);
                 final Map<String, String> status = new java.util.concurrent.ConcurrentHashMap<>();
                 final List<Resource> guten = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> gutendex = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> wiki = Collections.synchronizedList(new ArrayList<Resource>());
-                final List<Resource> itunes = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> jamendo = Collections.synchronizedList(new ArrayList<Resource>());
+                final List<Resource> archiveCls = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> openverse = Collections.synchronizedList(new ArrayList<Resource>());
                 final List<Resource> commons = Collections.synchronizedList(new ArrayList<Resource>());
-                final List<Resource> archive = Collections.synchronizedList(new ArrayList<Resource>());
                 Thread[] workers = new Thread[]{
                         sourceThread("gutenberg", new Runnable() {
                             @Override
@@ -395,11 +415,12 @@ public final class Community {
                                 status.put("维基文库", r ? "✓" + wiki.size() : "不可达");
                             }
                         }),
-                        sourceThread("itunes", new Runnable() {
+                        sourceThread("jamendo", new Runnable() {
                             @Override
                             public void run() {
-                                boolean r = searchItunes(musicQ, itunes);
-                                status.put("iTunes试听", r ? "✓" + itunes.size() : "不可达");
+                                boolean r = OnlineMusic.searchJamendo(c, musicQ, sceneTag, jamendo);
+                                boolean hasKey = Prefs.jamendoClientId(c).length() > 0;
+                                status.put("Jamendo", r ? "✓" + jamendo.size() : (hasKey ? "不可达" : "未配置 Client ID"));
                             }
                         }),
                         sourceThread("openverse", new Runnable() {
@@ -416,11 +437,11 @@ public final class Community {
                                 status.put("维基共享", r ? "✓" + commons.size() : "不可达");
                             }
                         }),
-                        sourceThread("archive", new Runnable() {
+                        sourceThread("archive-classical", new Runnable() {
                             @Override
                             public void run() {
-                                boolean r = searchArchiveAudio(musicQ, archive);
-                                status.put("Internet Archive", r ? "✓" + archive.size() : "不可达");
+                                boolean r = OnlineMusic.searchArchiveClassical(musicQ, archiveCls);
+                                status.put("Internet Archive古典", r ? "✓" + archiveCls.size() : "不可达");
                             }
                         })
                 };
@@ -444,10 +465,10 @@ public final class Community {
                 groups.add(guten);
                 groups.add(gutendex);
                 groups.add(wiki);
-                groups.add(itunes);
+                groups.add(jamendo);
+                groups.add(archiveCls);
                 groups.add(openverse);
                 groups.add(commons);
-                groups.add(archive);
                 int okCount = 0;
                 for (List<Resource> g : groups) {
                     List<Resource> copy;
@@ -462,7 +483,7 @@ public final class Community {
                     }
                 }
                 // Any source without a status finished after the deadline (still running) or threw.
-                String[] sourceNames = {"古腾堡", "Gutendex镜像", "维基文库", "iTunes试听", "Openverse", "维基共享", "Internet Archive"};
+                String[] sourceNames = {"古腾堡", "Gutendex镜像", "维基文库", "Jamendo", "Internet Archive古典", "Openverse", "维基共享"};
                 for (String sn : sourceNames) {
                     if (!status.containsKey(sn)) {
                         status.put(sn, "超时");
@@ -624,14 +645,16 @@ public final class Community {
                     aliases += " gutenberg 古腾堡 gutendex";
                 } else if (id.startsWith("wsbook-")) {
                     aliases += " wikisource 维基文库";
-                } else if (id.startsWith("it-")) {
-                    aliases += " itunes apple 试听";
                 } else if (id.startsWith("ov-")) {
                     aliases += " openverse";
                 } else if (id.startsWith("wc-")) {
                     aliases += " wikimedia commons 维基共享";
+                } else if (id.startsWith("jm-")) {
+                    aliases += " jamendo 在线曲库 独立音乐";
+                } else if (id.startsWith("om-")) {
+                    aliases += " onlinemusic 内置 cc0 精选 助眠 钢琴 古典 雨声 白噪音";
                 } else if (id.startsWith("ia-")) {
-                    aliases += " archive internet archive";
+                    aliases += " archive internet archive 古典 公版 musopen";
                 }
                 if (!aliases.contains(want)) {
                     return false;
@@ -652,7 +675,10 @@ public final class Community {
         StringBuilder sb = new StringBuilder();
         sb.append("资源：").append(r.title == null ? "" : r.title).append("\n");
         if (r.author != null && r.author.trim().length() > 0) {
-            sb.append("作者 / 上传者：").append(r.author.trim()).append("\n");
+            sb.append("作者 / 上传者（署名）：").append(r.author.trim()).append("\n");
+        }
+        if (r.id != null && r.id.startsWith("jm-")) {
+            sb.append("许可要求：Jamendo 独立音乐使用 CC 协议（CC BY / CC BY-SA 等），使用时必须保留作者署名、许可名称与来源链接，不得删除权利声明；CC BY-NC 非商用曲目已在检索阶段自动过滤。\n");
         }
         sb.append("类型：").append(r.type == null ? "" : r.type).append("\n");
         sb.append("来源：").append(r.source == null || r.source.length() == 0 ? "未标注" : r.source).append("\n");
@@ -997,6 +1023,30 @@ public final class Community {
     }
 
     /** 中文关键词 / 热搜标签 → 音乐来源（Openverse / 维基共享资源）可命中的关键词。 */
+    /** v1.3: 场景分类关键词 → Jamendo fuzzytags（空表示用搜索词）。 */
+    public static String sceneTagFor(String q) {
+        String t = q == null ? "" : q.trim();
+        if (t.length() == 0) {
+            return "";
+        }
+        if (t.contains("\u94a2\u7434") || t.toLowerCase(Locale.ROOT).contains("piano")) {
+            return "piano";
+        }
+        if (t.contains("\u53e4\u5178") || t.toLowerCase(Locale.ROOT).contains("classical")) {
+            return "classical";
+        }
+        if (t.toLowerCase(Locale.ROOT).contains("lofi") || t.toLowerCase(Locale.ROOT).contains("lo-fi") || t.contains("\u4f34\u8bfb")) {
+            return "lofi";
+        }
+        if (t.contains("\u767d\u566a") || t.contains("\u96e8") || t.toLowerCase(Locale.ROOT).contains("rain")) {
+            return "relaxing";
+        }
+        if (t.contains("\u52a9\u7720") || t.contains("\u7761") || t.toLowerCase(Locale.ROOT).contains("sleep")) {
+            return "sleep";
+        }
+        return "";
+    }
+
     public static String mapQueryMusic(String q) {
         String t = q == null ? "" : q.trim();
         if (t.length() == 0) {
@@ -1031,6 +1081,12 @@ public final class Community {
         }
         if (t.contains("助眠") || t.contains("睡眠") || t.contains("哄睡")) {
             return "sleep";
+        }
+        if (t.toLowerCase(Locale.ROOT).contains("lo-fi") || t.toLowerCase(Locale.ROOT).contains("lofi") || t.contains("伴读")) {
+            return "lofi";
+        }
+        if (t.contains("白噪")) {
+            return "rain";
         }
         if (t.contains("吉他")) {
             return "guitar";
@@ -1622,86 +1678,6 @@ public final class Community {
         }
     }
 
-    // ---- source 7: iTunes Search API (free ~30s music previews, usually reachable on mainland networks)
-    private static boolean searchItunes(String q, List<Resource> out) {
-        // US storefront has the largest catalogue of free previews; CN storefront often returns 0 songs.
-        String body = httpGet("https://itunes.apple.com/search?media=music&entity=song&limit=12&country=US&term=" + enc(q), 6000);
-        if (body == null) {
-            return false;
-        }
-        try {
-            JSONObject json = new JSONObject(body);
-            JSONArray results = json.optJSONArray("results");
-            if (results == null) {
-                return true;
-            }
-            int added = 0;
-            for (int i = 0; i < results.length() && added < 8; i++) {
-                JSONObject o = results.optJSONObject(i);
-                if (o == null) {
-                    continue;
-                }
-                String preview = o.optString("previewUrl", "").trim();
-                if (preview.length() == 0 || !(preview.startsWith("http://") || preview.startsWith("https://"))) {
-                    continue;
-                }
-                String title = o.optString("trackName", "").trim();
-                if (title.length() == 0) {
-                    title = "免费音乐";
-                }
-                String artist = o.optString("artistName", "").trim();
-                String album = o.optString("collectionName", "").trim();
-                String genre = o.optString("primaryGenreName", "").trim();
-                long durMs = o.optLong("trackTimeMillis", 0L);
-                Resource r = new Resource();
-                r.id = "it-" + o.optString("trackId", String.valueOf(i));
-                r.title = title;
-                r.author = artist;
-                r.type = "音频";
-                r.source = "iTunes Search API · Apple 音乐试听";
-                r.license = "免费试听片段（约 30 秒）";
-                String year = o.optString("releaseDate", "");
-                if (year.length() >= 4) {
-                    year = year.substring(0, 4);
-                }
-                String meta = "";
-                if (artist.length() > 0) {
-                    meta += "歌手 " + clip(artist, 30);
-                }
-                if (album.length() > 0) {
-                    meta += (meta.length() > 0 ? " · " : "") + "专辑《" + clip(album, 30) + "》";
-                }
-                if (genre.length() > 0) {
-                    meta += (meta.length() > 0 ? " · " : "") + "流派 " + genre;
-                }
-                if (year.length() == 4) {
-                    meta += (meta.length() > 0 ? " · " : "") + "发行 " + year;
-                }
-                if (durMs > 0) {
-                    meta += (meta.length() > 0 ? " · " : "") + "原曲时长 " + fmtAudioDuration((int) Math.round(durMs / 1000.0));
-                }
-                r.metaLine = meta;
-                r.desc = "Apple 音乐提供的免费试听片段（约 30 秒，非完整歌曲）"
-                        + (album.length() > 0 ? " · 专辑《" + clip(album, 30) + "》" : "")
-                        + (genre.length() > 0 ? " · " + genre : "")
-                        + (durMs > 0 ? " · 原曲 " + fmtAudioDuration((int) Math.round(durMs / 1000.0)) : "")
-                        + "，加入音频资产后可在音乐页 / 混音中播放。";
-                r.downloadUrl = preview;
-                r.previewUrl = o.optString("trackViewUrl", "").trim();
-                String art = o.optString("artworkUrl100", "").trim();
-                if (art.length() > 0) {
-                    // Ask Apple for a sharper 400x400 artwork instead of the 100x100 thumbnail.
-                    r.coverUrl = art.replace("100x100bb", "400x400bb");
-                }
-                out.add(r);
-                added++;
-            }
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     // ---- source 8: Internet Archive audio (public-domain / CC recordings and live concerts)
     private static boolean searchArchiveAudio(String q, List<Resource> out) {
         String safe = q == null ? "" : q.replace("\"", " ").replace("\\", " ").trim();
@@ -1906,6 +1882,70 @@ public final class Community {
         return body;
     }
 
+    // ---------------------------------------------------------------- v1.3 在线曲目来源 / 许可记录（音乐信息页展示）
+
+    private static synchronized JSONObject musicSources(Context c) {
+        try {
+            File f = new File(c.getApplicationContext().getFilesDir(), "music_sources.json");
+            if (f.exists()) {
+                String raw = Library.readText(f);
+                if (raw != null && raw.trim().length() > 0) {
+                    return new JSONObject(raw);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new JSONObject();
+    }
+
+    /** 把在线曲目的来源站点 / 作者署名 / 许可协议记录到本机，加入音乐库后在「音乐 → 信息」中展示。 */
+    public static void recordTrackSource(Context c, String fileName, Resource r) {
+        if (c == null || fileName == null || fileName.length() == 0 || r == null) {
+            return;
+        }
+        try {
+            JSONObject root = musicSources(c);
+            JSONObject o = new JSONObject();
+            o.put("title", r.title == null ? "" : r.title);
+            o.put("source", r.source == null ? "" : r.source);
+            o.put("author", r.author == null ? "" : r.author);
+            o.put("license", r.license == null ? "" : r.license);
+            o.put("page", r.previewUrl == null ? "" : r.previewUrl);
+            root.put(fileName, o);
+            Library.writeText(new File(c.getApplicationContext().getFilesDir(), "music_sources.json"), root.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 返回该音频的来源 / 署名 / 许可说明；本机导入音频或旧记录返回空字符串。 */
+    public static String trackSourceLine(Context c, String fileName) {
+        if (c == null || fileName == null || fileName.length() == 0) {
+            return "";
+        }
+        try {
+            JSONObject o = musicSources(c).optJSONObject(fileName);
+            if (o == null) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder();
+            String source = o.optString("source", "").trim();
+            String author = o.optString("author", "").trim();
+            String license = o.optString("license", "").trim();
+            if (source.length() > 0) {
+                sb.append("来源：").append(source);
+            }
+            if (author.length() > 0) {
+                sb.append(sb.length() > 0 ? "\n" : "").append("作者 / 署名：").append(author);
+            }
+            if (license.length() > 0) {
+                sb.append(sb.length() > 0 ? "\n" : "").append("许可协议：").append(license);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /** Download plain text for a discovered book and import into the local shelf (blocking). */
     public static Library.Book addToLibrary(Context c, Resource r, String text) throws Exception {
         if (r == null) {
@@ -1943,6 +1983,7 @@ public final class Community {
                 }
                 Library.copyFile(tmp, out);
                 Prefs.setMusicTrack(c, out.getName());
+                recordTrackSource(c, out.getName(), r);
                 Library.Book fake = new Library.Book();
                 fake.id = out.getName();
                 fake.title = out.getName();

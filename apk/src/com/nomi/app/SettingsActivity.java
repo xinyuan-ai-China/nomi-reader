@@ -30,6 +30,7 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
     private TextView valComments;
     private TextView valAdvanced;
     private TextView valLevels;
+    private TextView valCache;
     private boolean built = false;
 
     private int dp(float v) {
@@ -66,16 +67,22 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         // ---------------- 顶部栏：返回 36 + 标题
         LinearLayout top = Ui.row(this);
         top.setPadding(dp(16), dp(10), dp(16), dp(8));
-        TextView back = Ui.iconCircle(this, "‹");
-        back.setTextSize(22);
+        FrameLayout back = new FrameLayout(this);
+        back.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        back.setElevation(dp(2));
         back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setFocusable(true);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        top.addView(back);
+        FrameLayout.LayoutParams blpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        blpic.gravity = Gravity.CENTER;
+        back.addView(Ui.icon(this, "back", Ui.TEXT2, 18), blpic);
+        top.addView(back, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView title = Ui.tv(this, "设置", 15, Ui.TEXT, true);
         title.setPadding(dp(10), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -96,17 +103,10 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         // ======================================================== 组 1：账户与数据
         page.addView(Ui.sectionTitle(this, "账户与数据"));
         LinearLayout gAccount = Ui.listGroup(this);
-        valAccount = rowItem(gAccount, "◉", "账号与同步", "登录、注册、资料与账号同步", "", new View.OnClickListener() {
+        valAccount = rowItem(gAccount, "me", "账号与同步", "登录、资料、云同步与备份恢复", "", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 MeTab.openAccountManage(SettingsActivity.this, SettingsActivity.this);
-            }
-        });
-        Ui.listDivider(this, gAccount, 56);
-        valSync = rowItem(gAccount, "☁", "同步与备份", "WebDAV / 账号云同步 / 导出恢复", "", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                MeTab.openSync(SettingsActivity.this, SettingsActivity.this);
             }
         });
         Ui.listDivider(this, gAccount, 56);
@@ -117,17 +117,10 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
             }
         });
         Ui.listDivider(this, gAccount, 56);
-        valBookmarks = rowItem(gAccount, "❑", "记忆书签", "所有书籍的书签，可定位收听或打开阅读", "", new View.OnClickListener() {
+        valCache = rowItem(gAccount, "cache", "缓存管理", "AI 改编与翻译听译文缓存 · 云端语音缓存 · 清理不影响原书与本地音频", "", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                MeTab.openBookmarks(SettingsActivity.this, SettingsActivity.this);
-            }
-        });
-        Ui.listDivider(this, gAccount, 56);
-        valComments = rowItem(gAccount, "✎", "评论与回复", "资源详情页里的评论、回复与点赞", "", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showCommentsSheet();
+                showCacheSheet();
             }
         });
         page.addView(gAccount, Ui.lpMatchWrap());
@@ -135,7 +128,7 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         // ======================================================== 组 2：通用
         page.addView(Ui.sectionTitle(this, "通用"));
         LinearLayout gCommon = Ui.listGroup(this);
-        final TextView appearance = rowItem(gCommon, "◐", "外观", "跟随系统 / 日间 / 夜间", Ui.themeModeLabel(this), new View.OnClickListener() {
+        final TextView appearance = rowItem(gCommon, "◐", "外观", "日间 / 夜间 / 新年 / 圣诞", Ui.themeModeLabel(this), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showThemeSheet();
@@ -164,28 +157,6 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
                 }
             }
         }), Ui.lpMatchWrap());
-        Ui.listDivider(this, gCommon, 56);
-        gCommon.addView(Ui.toggleRow(this, "平衡音量", "开启后检测本应用各音频层音量（朗读 / 纯音乐 / 白噪声），为自动平衡音量做准备；关闭不检测，更省电", Prefs.balanceVolume(this), new Ui.OnToggle() {
-            @Override
-            public void onChange(boolean checked) {
-                Prefs.setBalanceVolume(SettingsActivity.this, checked);
-                if (checked) {
-                    VolumeGuard.onBalanceEnabled(SettingsActivity.this);
-                    Ui.toast(SettingsActivity.this, "已开启平衡音量：将检测系统与本应用音频音量");
-                } else {
-                    VolumeGuard.onBalanceDisabled();
-                    Ui.toast(SettingsActivity.this, "已关闭平衡音量：不再检测本应用音频音量，更省电");
-                }
-                refreshRows();
-            }
-        }), Ui.lpMatchWrap());
-        Ui.listDivider(this, gCommon, 56);
-        valLevels = rowItem(gCommon, "≋", "当前音频音量", "平衡音量开启后检测系统与本应用音频音量；系统音量超过 60% 会弹出声音保护提醒", "未开启", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showLevelsSheet();
-            }
-        });
         page.addView(gCommon, Ui.lpMatchWrap());
 
         // ======================================================== 组 3：关于
@@ -198,7 +169,7 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
             }
         });
         Ui.listDivider(this, gAbout, 56);
-        rowItem(gAbout, "☾", "关于诺眠", "版本信息、检查更新、源码仓库与赞助", "v" + BuildInfo.VERSION, new View.OnClickListener() {
+        rowItem(gAbout, "lullaby", "关于诺眠", "前往官网 / 帮助文档", "v" + BuildInfo.VERSION, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 MeTab.openAbout(SettingsActivity.this);
@@ -207,7 +178,7 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         page.addView(gAbout, Ui.lpMatchWrap());
 
         // ---------------- 页底迁移说明
-        TextView foot = Ui.tv(this, "播放相关设置（声线、混音、定时、朗读方式等）已全部收进播放页。", 11, Ui.TEXT3, false);
+        TextView foot = Ui.tv(this, "播放相关设置已收进播放页。", 11, Ui.TEXT3, false);
         foot.setGravity(Gravity.CENTER);
         foot.setLineSpacing(dp(2), 1.45f);
         foot.setPadding(dp(8), dp(18), dp(8), dp(10));
@@ -228,13 +199,16 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         row.setFocusable(true);
         row.setContentDescription(title);
         row.setOnClickListener(click);
-        TextView ic = new TextView(this);
-        ic.setText(glyph);
-        ic.setTextSize(15);
-        ic.setTextColor(Ui.BRAND);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        String key = Ui.iconKeyFor(glyph);
+        if (key == null) {
+            key = "more";
+        }
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(15), dp(15));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, key, Ui.BRAND, 15), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(30), dp(30)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(12);
@@ -249,9 +223,9 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         TextView vt = Ui.tnum(this, initialValue == null ? "" : initialValue, 12.5f, Ui.TEXT3, false);
         vt.setPadding(dp(8), 0, 0, 0);
         row.addView(vt);
-        TextView ch = Ui.tv(this, "›", 18, Ui.TEXT3, false);
-        ch.setPadding(dp(6), 0, 0, 0);
-        row.addView(ch);
+        LinearLayout.LayoutParams chlp = Ui.lpWrap();
+        chlp.leftMargin = dp(6);
+        row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15), chlp);
         group.addView(row, Ui.lpMatchWrap());
         return vt;
     }
@@ -263,7 +237,8 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         }
         String n = p.nickname != null && p.nickname.trim().length() > 0 ? p.nickname.trim()
                 : (p.email != null && p.email.trim().length() > 0 ? p.email.trim() : "已登录");
-        return "已登录 · " + n;
+        String sl = syncLabel();
+        return "未开启".equals(sl) ? ("已登录 · " + n) : (n + " · " + sl);
     }
 
     private String syncLabel() {
@@ -332,6 +307,137 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         if (valLevels != null) {
             valLevels.setText(VolumeGuard.compactLevels(this));
         }
+        if (valCache != null) {
+            valCache.setText("译文 " + CacheManager.sizeLabel(CacheManager.aiBytes(this))
+                    + " · 共 " + CacheManager.sizeLabel(CacheManager.totalBytes(this)));
+        }
+    }
+
+    /** v1.2 缓存管理：AI 改编缓存 / 云端语音缓存统计、定期清理天数、容量上限、立即清理。 */
+    private void showCacheSheet() {
+        final Dialog[] holder = new Dialog[1];
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "缓存管理", 16, Ui.TEXT, true));
+        TextView sum = Ui.tv(this, CacheManager.summary(this), 12.5f, Ui.TEXT2, false);
+        sum.setLineSpacing(dp(3), 1.4f);
+        sum.setPadding(0, dp(8), 0, dp(4));
+        box.addView(sum);
+        TextView privacy = Ui.tv(this, "除通读外的 AI 整理朗读文本属于隐私内容，仅保存在本机缓存中，不会写回原书；任何模式界面都只显示当前正在朗读的那一句。清理缓存只删除 AI 整理结果与云端语音文件，不影响书籍、角色、书签与进度。", 11, Ui.TEXT3, false);
+        privacy.setLineSpacing(dp(2), 1.4f);
+        privacy.setPadding(0, 0, 0, dp(10));
+        box.addView(privacy);
+
+        box.addView(Ui.tv(this, "定期清理（自动清理早于所选天数的缓存）", 12, Ui.TEXT, true));
+        int curDays = Prefs.cacheAutoCleanDays(this);
+        int[] dayOpts = {0, 3, 7, 14, 30};
+        String[] dayLabels = {"关闭定期清理", "保留 3 天", "保留 7 天（默认）", "保留 14 天", "保留 30 天"};
+        for (int i = 0; i < dayOpts.length; i++) {
+            final int d = dayOpts[i];
+            TextView opt = Ui.optionRow(this, dayLabels[i], curDays == d, false);
+            opt.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Prefs.setCacheAutoCleanDays(SettingsActivity.this, d);
+                    try {
+                        if (holder[0] != null) {
+                            holder[0].dismiss();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    refreshRows();
+                    Ui.toast(SettingsActivity.this, d <= 0 ? "已关闭定期清理" : "将自动清理超过 " + d + " 天的缓存");
+                    showCacheSheet();
+                }
+            });
+            box.addView(opt);
+        }
+
+        box.addView(Ui.tv(this, "单书 AI 缓存容量上限", 12, Ui.TEXT, true));
+        int curMb = Prefs.cacheMaxMb(this);
+        int[] mbOpts = {0, 60, 120, 300};
+        String[] mbLabels = {"不限制", "60 MB", "120 MB（默认）", "300 MB"};
+        for (int i = 0; i < mbOpts.length; i++) {
+            final int mb = mbOpts[i];
+            TextView opt = Ui.optionRow(this, mbLabels[i], curMb == mb, false);
+            opt.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Prefs.setCacheMaxMb(SettingsActivity.this, mb);
+                    try {
+                        if (holder[0] != null) {
+                            holder[0].dismiss();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    refreshRows();
+                    Ui.toast(SettingsActivity.this, mb <= 0 ? "已取消单书缓存上限" : "单书 AI 缓存上限设为 " + mb + " MB");
+                    showCacheSheet();
+                }
+            });
+            box.addView(opt);
+        }
+
+        TextView cleanOld = Ui.ghostBtn(this, "立即清理过期缓存", 44);
+        cleanOld.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int d = Prefs.cacheAutoCleanDays(SettingsActivity.this);
+                if (d <= 0) {
+                    d = 7;
+                }
+                long freed = CacheManager.cleanOlderThan(SettingsActivity.this, d);
+                refreshRows();
+                Ui.toast(SettingsActivity.this, "已清理超过 " + d + " 天的缓存，释放 " + CacheManager.sizeLabel(freed));
+                try {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+                showCacheSheet();
+            }
+        });
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.topMargin = dp(10);
+        box.addView(cleanOld, clp);
+
+        TextView clear = Ui.dangerBtn(this, "清空全部缓存");
+        clear.setTextSize(14);
+        clear.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                long freed = CacheManager.clearAll(SettingsActivity.this);
+                refreshRows();
+                Ui.toast(SettingsActivity.this, "已清空缓存，释放 " + CacheManager.sizeLabel(freed));
+                try {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+                showCacheSheet();
+            }
+        });
+        LinearLayout.LayoutParams xlp = Ui.lpMatchWrap();
+        xlp.topMargin = dp(8);
+        box.addView(clear, xlp);
+
+        TextView close = Ui.ghostBtn(this, "关闭", 44);
+        LinearLayout.LayoutParams zlp = Ui.lpMatchWrap();
+        zlp.topMargin = dp(8);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        box.addView(close, zlp);
+        holder[0] = Ui.bottomSheet(this, "缓存管理", box);
     }
 
     private void showLevelsSheet() {
@@ -381,12 +487,46 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
         final Dialog[] holder = new Dialog[1];
         final String cur = Ui.themeMode();
         LinearLayout box = Ui.col(this);
-        final String[] labels = {"跟随系统", "日间", "夜间"};
-        final String[] modes = {Ui.THEME_SYSTEM, Ui.THEME_LIGHT, Ui.THEME_DARK};
+        final String[] labels = {
+                "跟随系统",
+                "暖纸日间",
+                "深夜枕书",
+                "中国新年 · 岁朝朱金",
+                "圣诞冬夜 · 松杉壁炉"
+        };
+        final String[] modes = {
+                Ui.THEME_SYSTEM,
+                Ui.THEME_LIGHT,
+                Ui.THEME_DARK,
+                Ui.THEME_CNY,
+                Ui.THEME_XMAS
+        };
+        final int[] swBg = {0xFF595D6F, 0xFFF7F4EC, 0xFF0B0D16, 0xFF2A1216, 0xFF142620};
+        final int[] swAccent = {0xFF8A8EFF, 0xFF4E52E6, 0xFFE6B86E, 0xFFE54D42, 0xFFD94A52};
         for (int i = 0; i < labels.length; i++) {
             final String m = modes[i];
-            TextView opt = Ui.optionRow(this, labels[i], m.equals(cur), false);
-            opt.setOnClickListener(new View.OnClickListener() {
+            boolean selected = m.equals(cur);
+            LinearLayout row = Ui.row(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(selected ? Ui.bgStroke(Ui.BRAND_SOFT, 14, Ui.BRAND, 1.2f, this) : Ui.bg(Ui.CARD, 14, this));
+            row.setPadding(dp(12), dp(12), dp(14), dp(12));
+            LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
+            rlp.bottomMargin = dp(8);
+            row.setLayoutParams(rlp);
+            // 双色主题预览圆点（底色 + 强调色环）
+            View dot = new View(this);
+            dot.setBackground(Ui.bgStroke(swBg[i], 999, swAccent[i], 2.5f, this));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(20), dp(20));
+            dlp.rightMargin = dp(10);
+            row.addView(dot, dlp);
+            TextView tv = Ui.tv(this, labels[i], 14, selected ? Ui.BRAND : Ui.TEXT, selected);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (selected) {
+                row.addView(Ui.icon(this, "check", Ui.BRAND, 16));
+            }
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     try {
@@ -400,7 +540,7 @@ public final class SettingsActivity extends Activity implements MeTab.Host {
                     recreate();
                 }
             });
-            box.addView(opt);
+            box.addView(row);
         }
         TextView note = Ui.tv(this, "外观会同时作用于全部页面、播放控制与底部玻璃 Tab。", 11, Ui.TEXT3, false);
         note.setPadding(dp(2), dp(4), dp(2), 0);

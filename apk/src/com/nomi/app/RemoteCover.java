@@ -55,6 +55,30 @@ public final class RemoteCover {
             return t;
         }
     });
+    /** v2.0.0 官方封面转发缓存接口：直连源站失败时经服务端白名单代理拉取（防 SSRF + 服务端磁盘缓存）。 */
+    private static final String COVER_PROXY = "https://nomi-reader.duckdns.org/api/cover?url=";
+
+    private static Bitmap loadCoverWithProxy(Context app, String url, int targetPx) {
+        if (url == null || url.length() == 0) {
+            return null;
+        }
+        Bitmap bm = loadFromDiskOrNet(app, url, targetPx);
+        if (bm != null && !bm.isRecycled()) {
+            return bm;
+        }
+        if (url.startsWith("https://")) {
+            try {
+                String proxy = COVER_PROXY + java.net.URLEncoder.encode(url, "UTF-8");
+                bm = loadFromDiskOrNet(app, proxy, targetPx);
+                if (bm != null && !bm.isRecycled()) {
+                    return bm;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
     private static final int[][] MUSIC_GRADS = {
             {0xFF2C3E7A, 0xFF161C36},
             {0xFF3A2E6E, 0xFF1B1733},
@@ -116,11 +140,13 @@ public final class RemoteCover {
                 return holder;
             }
         }
+        final String qTitle = title == null ? "" : title;
+        final String qAuthor = author == null ? "" : author;
         POOL.execute(new Runnable() {
             @Override
             public void run() {
                 for (String u : arr) {
-                    Bitmap bm = loadFromDiskOrNet(app, u, targetPx);
+                    Bitmap bm = loadCoverWithProxy(app, u, targetPx);
                     if (bm != null && !bm.isRecycled()) {
                         MEM.put(u, bm);
                         final Bitmap fb = bm;
@@ -133,9 +159,82 @@ public final class RemoteCover {
                         return;
                     }
                 }
+                // v1.2.x 修复「发现页搜索没有封面」：源站封面直链失败时，用 Open Library 搜索 API 按书名/作者查封面 ID。
+                if (!music) {
+                    Bitmap bm = searchOpenLibraryCover(app, qTitle, qAuthor, targetPx);
+                    if (bm != null && !bm.isRecycled()) {
+                        MEM.put("ol-search:" + qTitle + "|" + qAuthor, bm);
+                        final Bitmap fb = bm;
+                        MAIN.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                apply(app, holder, tag, fb);
+                            }
+                        });
+                    }
+                }
             }
         });
         return holder;
+    }
+
+    /** Search Open Library by title/author and load the matched cover (cover_i / isbn). */
+    private static Bitmap searchOpenLibraryCover(Context app, String title, String author, int targetPx) {
+        String t = title == null ? "" : title.trim();
+        if (t.length() == 0) {
+            return null;
+        }
+        Bitmap cached = MEM.get("ol-search:" + title + "|" + author);
+        if (cached != null && !cached.isRecycled()) {
+            return cached;
+        }
+        try {
+            // 去掉书名末尾的版本括注后再搜
+            String clean = t.replaceAll("\\s*[（(][^（()）]*[)）]\\s*$", "").trim();
+            if (clean.length() == 0) {
+                clean = t;
+            }
+            StringBuilder url = new StringBuilder("https://openlibrary.org/search.json?limit=1&fields=cover_i,isbn&title=");
+            url.append(java.net.URLEncoder.encode(clean, "UTF-8"));
+            if (author != null && author.trim().length() > 0) {
+                url.append("&author=").append(java.net.URLEncoder.encode(author.trim(), "UTF-8"));
+            }
+            byte[] data = httpGet(url.toString(), 7000, 512 * 1024);
+            if (data == null || data.length == 0) {
+                return null;
+            }
+            org.json.JSONObject root = new org.json.JSONObject(new String(data, "UTF-8"));
+            org.json.JSONArray docs = root.optJSONArray("docs");
+            if (docs == null || docs.length() == 0) {
+                return null;
+            }
+            org.json.JSONObject doc = docs.optJSONObject(0);
+            if (doc == null) {
+                return null;
+            }
+            java.util.List<String> tries = new ArrayList<>();
+            int coverId = doc.optInt("cover_i", 0);
+            if (coverId > 0) {
+                tries.add("https://covers.openlibrary.org/b/id/" + coverId + "-M.jpg?default=false");
+            }
+            org.json.JSONArray isbns = doc.optJSONArray("isbn");
+            if (isbns != null) {
+                for (int i = 0; i < isbns.length() && i < 3; i++) {
+                    String isbn = isbns.optString(i, "").trim();
+                    if (isbn.length() >= 10) {
+                        tries.add("https://covers.openlibrary.org/b/isbn/" + isbn + "-M.jpg?default=false");
+                    }
+                }
+            }
+            for (String cu : tries) {
+                Bitmap bm = loadCoverWithProxy(app, cu, targetPx);
+                if (bm != null && !bm.isRecycled()) {
+                    return bm;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static String joinUrls(List<String> urls) {
@@ -274,35 +373,53 @@ public final class RemoteCover {
         HttpURLConnection conn = null;
         InputStream in = null;
         try {
-            URL u = new URL(urlStr);
-            conn = (HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(timeoutMs);
-            conn.setReadTimeout(timeoutMs);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "NomiReader/" + BuildInfo.VERSION + " (Android)");
-            conn.setRequestProperty("Accept", "image/*,*/*;q=0.8");
-            int code = conn.getResponseCode();
-            if (code / 100 != 2) {
-                return null;
-            }
-            String ct = conn.getContentType();
-            if (ct != null) {
-                String l = ct.toLowerCase();
-                if (l.contains("text/html") || l.contains("application/json")) {
+            String current = urlStr;
+            for (int hop = 0; hop < 4; hop++) {
+                URL u = new URL(current);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                // 手动跟随 3xx：Android 的 HttpURLConnection 不会自动跟随 http↔https 或跨域跳转
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) NomiReader/" + BuildInfo.VERSION);
+                conn.setRequestProperty("Accept", "image/*,application/json,*/*;q=0.8");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                    conn = null;
+                    if (loc == null || loc.length() == 0) {
+                        return null;
+                    }
+                    current = new URL(u, loc).toString();
+                    continue;
+                }
+                if (code / 100 != 2) {
                     return null;
                 }
-            }
-            in = conn.getInputStream();
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                bos.write(buf, 0, n);
-                if (bos.size() > maxBytes) {
-                    return null;
+                String ct = conn.getContentType();
+                if (ct != null) {
+                    String l = ct.toLowerCase();
+                    if (l.contains("text/html")) {
+                        return null;
+                    }
                 }
+                in = conn.getInputStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > maxBytes) {
+                        return null;
+                    }
+                }
+                return bos.toByteArray();
             }
-            return bos.toByteArray();
+            return null;
         } catch (Throwable t) {
             return null;
         } finally {

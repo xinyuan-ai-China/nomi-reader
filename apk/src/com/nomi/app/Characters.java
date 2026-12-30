@@ -107,12 +107,17 @@ public final class Characters {
 
     private static final String[] PREFIX = {
             "只见", "这时", "此时", "突然", "忽然", "于是", "但是", "可是", "然后", "接着", "随后", "最后", "终于", "已经",
-            "还是", "就是", "不是", "只是", "还有", "没有", "那个", "这个", "一个", "两位", "几人"
+            "还是", "就是", "不是", "只是", "还有", "没有", "那个", "这个", "一个", "两位", "几人",
+            "被", "把", "对", "向", "跟", "让", "叫", "给"
     };
     private static final String[] SUFFIX = {
             "冷笑道", "淡淡道", "缓缓道", "轻声道", "低声道", "沉声道", "冷声道", "开口道", "回答道", "解释道",
-            "冷笑", "淡淡", "缓缓", "慢慢", "轻轻", "低声", "轻声", "沉声", "冷声", "大声", "小声", "笑着", "哭着",
+            "忍不住", "想了想", "看了看", "也不知", "没再", "不再", "还没", "并未", "不知", "终于", "忽然", "突然",
+            "冷笑", "微笑", "淡淡", "缓缓", "慢慢", "轻轻", "低声", "轻声", "沉声", "冷声", "大声", "小声", "笑着", "哭着",
             "连忙", "急忙", "赶紧", "开口", "继续", "点头", "摇头", "皱眉", "抬头", "低头", "转身", "回头", "闻言",
+            "只是", "还是", "已经", "似乎", "仿佛", "好像", "竟然", "居然", "顿时", "立刻", "马上",
+            "一下", "一声", "一笑", "一愣", "一怔", "一顿", "不禁", "不由",
+            "没", "也", "又", "才", "就", "都", "却", "便", "还", "正", "只", "在", "不", "着", "了", "地", "得", "的",
             "说完", "说着", "听后", "一面", "一边", "咬牙", "顿了", "想了", "看了", "望了", "沉声", "沉着脸"
     };
 
@@ -365,14 +370,30 @@ public final class Characters {
         return defaultVoiceId(id);
     }
 
+    private static final String BAD_LEAD = "她他它我你您谁这那却便又也还只就才都没不别很太正刚已曾将";
+    private static final String BAD_INNER = "没很了着的得吗呢吧啊呀哦嗯";
+
     private static String cleanCandidate(String raw) {
         if (raw == null) {
             return null;
         }
         String n = raw.trim();
-        for (String p : PREFIX) {
-            if (n.startsWith(p) && n.length() - p.length() >= 2) {
-                n = n.substring(p.length());
+        if (n.length() < 2) {
+            return null;
+        }
+        // Reject leading pronouns / adverbs before stripping (so "她慢慢" / "她也不知" never survive)
+        char first0 = n.charAt(0);
+        if (first0 == '她' || first0 == '他' || first0 == '它' || first0 == '我' || first0 == '你' || first0 == '您') {
+            return null;
+        }
+        boolean pChanged = true;
+        while (pChanged) {
+            pChanged = false;
+            for (String p : PREFIX) {
+                if (n.startsWith(p) && n.length() - p.length() >= 2) {
+                    n = n.substring(p.length());
+                    pChanged = true;
+                }
             }
         }
         boolean changed = true;
@@ -388,6 +409,9 @@ public final class Characters {
         if (n.length() < 2 || n.length() > 4) {
             return null;
         }
+        if (BAD_LEAD.indexOf(n.charAt(0)) >= 0) {
+            return null;
+        }
         if (STOP.contains(n)) {
             return null;
         }
@@ -396,7 +420,7 @@ public final class Characters {
         }
         for (int i = 0; i < n.length(); i++) {
             char ch = n.charAt(i);
-            if (Character.isDigit(ch)) {
+            if (Character.isDigit(ch) || BAD_INNER.indexOf(ch) >= 0) {
                 return null;
             }
         }

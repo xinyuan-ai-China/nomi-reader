@@ -48,11 +48,11 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
     private static final int TAB_LISTEN = 2;
     private static final int TAB_ME = 3;
 
-    private static final String[] NAV_GLYPHS = {"▤", "◎", "▶", "◉"};
+    private static final String[] NAV_ICONS = {"assets", "discover", "listen", "me"};
     private static final String[] NAV_TEXTS = {"资产", "发现", "聆听", "我的"};
 
     private final LinearLayout[] navItems = new LinearLayout[4];
-    private final TextView[] navIcons = new TextView[4];
+    private final android.widget.ImageView[] navIcons = new android.widget.ImageView[4];
     private final TextView[] navLabels = new TextView[4];
     private static final Map<String, String> DURATION_CACHE = new HashMap<>();
 
@@ -123,7 +123,6 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         setContentView(buildRoot());
         Ui.syncBars(this);
         switchTab(wanted);
-        UpdateUi.autoCheck(this);
         if (getIntent() != null && getIntent().getBooleanExtra("openMusic", false)) {
             getIntent().removeExtra("openMusic");
             container.post(new Runnable() {
@@ -181,6 +180,8 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         Ui.syncBars(this);
         TimerUi.onResume(this);
         UpdateUi.onResume(this);
+        // v1.2.0+: 每次启动 / 回到前台检查一次（内部按 24 小时节流，每天自动检测一次新版本）
+        UpdateUi.autoCheck(this);
         if (tab == TAB_ASSETS || tab == TAB_DISCOVER || tab == TAB_ME) {
             switchTab(tab);
         } else {
@@ -284,11 +285,11 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         LinearLayout dock = Ui.col(this);
         dock.setPadding(dp(12), 0, dp(12), dp(10));
 
-        // ---- glass mini player (floats above the capsule tab)
+        // ---- glass mini player (floats above the capsule tab) · v5 圆角 17 / 高约 51
         miniBar = Ui.row(this);
-        miniBar.setBackground(Ui.glass(this, 20));
-        miniBar.setElevation(dp(8));
-        miniBar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        miniBar.setBackground(Ui.glass(this, 17));
+        miniBar.setElevation(dp(10));
+        miniBar.setPadding(dp(10), dp(7), dp(10), dp(7));
         LinearLayout.LayoutParams mblp = Ui.lpMatchWrap();
         mblp.bottomMargin = dp(8);
         miniBar.setLayoutParams(mblp);
@@ -320,13 +321,12 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         mtxt.addView(miniSub);
         miniBar.addView(mtxt);
         miniPlay = new TextView(this);
-        miniPlay.setText("▶");
-        miniPlay.setTextSize(13);
-        miniPlay.setTypeface(Ui.SANS_BOLD);
-        miniPlay.setTextColor(Ui.BRAND_INK);
+        miniPlay.setText("");
+        miniPlay.setTextColor(Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF);
         miniPlay.setGravity(Gravity.CENTER);
-        miniPlay.setBackground(Ui.bg(Ui.BRAND, 999, this));
+        miniPlay.setBackground(Ui.brandGrad(this, 999));
         miniPlay.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        setMiniPlayIcon("play");
         miniPlay.setContentDescription("播放或暂停");
         miniPlay.setClickable(true);
         miniPlay.setFocusable(true);
@@ -338,30 +338,28 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             }
         });
         miniBar.addView(miniPlay);
-        TextView miniClose = new TextView(this);
-        miniClose.setText("✕");
-        miniClose.setTextSize(12);
-        miniClose.setTextColor(Ui.TEXT3);
-        miniClose.setGravity(Gravity.CENTER);
-        miniClose.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(34)));
+        FrameLayout miniClose = new FrameLayout(this);
         miniClose.setContentDescription("停止播放");
         miniClose.setClickable(true);
         miniClose.setFocusable(true);
+        FrameLayout.LayoutParams mclp = new FrameLayout.LayoutParams(dp(15), dp(15));
+        mclp.gravity = Gravity.CENTER;
+        miniClose.addView(Ui.icon(this, "close", Ui.TEXT3, 15), mclp);
         miniClose.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 stopEverything();
             }
         });
-        miniBar.addView(miniClose);
+        miniBar.addView(miniClose, new LinearLayout.LayoutParams(dp(30), dp(34)));
         miniBar.setVisibility(View.GONE);
         dock.addView(miniBar);
 
-        // ---- floating glass capsule tab: height 60, radius 30
+        // ---- floating glass capsule tab: v5 高 56、圆角 28、选中项为 brand-soft 药丸
         LinearLayout nav = Ui.row(this);
-        nav.setBackground(Ui.glass(this, 30));
-        nav.setElevation(dp(12));
-        nav.setPadding(dp(5), dp(5), dp(5), dp(5));
+        nav.setBackground(Ui.glass(this, 28));
+        nav.setElevation(dp(14));
+        nav.setPadding(dp(5), dp(4), dp(5), dp(4));
         for (int i = 0; i < 4; i++) {
             final int which = i;
             LinearLayout item = Ui.col(this);
@@ -381,10 +379,9 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                     }
                 }
             });
-            TextView ic = Ui.tv(this, NAV_GLYPHS[i], 15, Ui.TEXT3, false);
-            ic.setGravity(Gravity.CENTER);
+            android.widget.ImageView ic = Ui.icon(this, NAV_ICONS[i], Ui.TEXT3, 20);
             item.addView(ic);
-            TextView lb = Ui.tv(this, NAV_TEXTS[i], 10.5f, Ui.TEXT3, false);
+            TextView lb = Ui.tv(this, NAV_TEXTS[i], 10, Ui.TEXT3, false);
             lb.setGravity(Gravity.CENTER);
             lb.setPadding(0, dp(1), 0, 0);
             item.addView(lb);
@@ -393,7 +390,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             navLabels[i] = lb;
             nav.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
-        LinearLayout.LayoutParams navlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60));
+        LinearLayout.LayoutParams navlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
         dock.addView(nav, navlp);
         root.addView(dock, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return root;
@@ -404,11 +401,11 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             boolean sel = i == tab;
             navItems[i].setSelected(sel);
             if (sel) {
-                navItems[i].setBackground(Ui.bg(Ui.BRAND_SOFT, 24, this));
+                navItems[i].setBackground(Ui.bg(Ui.BRAND_SOFT, 999, this));
             } else {
-                navItems[i].setBackground(Ui.bg(0x00000000, 24, this));
+                navItems[i].setBackground(Ui.bg(0x00000000, 999, this));
             }
-            navIcons[i].setTextColor(sel ? Ui.BRAND : Ui.TEXT3);
+            Ui.tintIcon(navIcons[i], sel ? Ui.BRAND : Ui.TEXT3);
             navLabels[i].setTextColor(sel ? Ui.BRAND : Ui.TEXT3);
             navLabels[i].setTypeface(sel ? Ui.SANS_BOLD : Ui.SANS);
         }
@@ -515,22 +512,43 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         }
         miniTitle.setText(title);
         miniSub.setText(sub);
-        if (!glyph.equals(miniPlay.getText().toString())) {
-            miniPlay.setText(glyph);
+        String iconName = ("Ⅱ".equals(glyph) || "■".equals(glyph)) ? "pause" : "play";
+        if (!iconName.equals(miniPlay.getTag())) {
+            setMiniPlayIcon(iconName);
         }
         if (!coverTitle.equals(miniCoverKey)) {
             miniCoverKey = coverTitle;
             miniCoverBox.removeAllViews();
             if ("♪".equals(coverTitle) || "≈".equals(coverTitle)) {
-                TextView ic = Ui.tv(this, coverTitle, 16, Ui.BRAND_INK, true);
-                ic.setGravity(Gravity.CENTER);
-                ic.setBackground(Ui.creamGrad(this, 9));
-                miniCoverBox.addView(ic, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                FrameLayout icBox = new FrameLayout(this);
+                icBox.setBackground(Ui.creamGrad(this, 9));
+                FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(18), dp(18));
+                ilp.gravity = Gravity.CENTER;
+                icBox.addView(Ui.icon(this, "♪".equals(coverTitle) ? "music" : "whitenoise", Ui.BRAND_INK, 18), ilp);
+                miniCoverBox.addView(icBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             } else {
                 View cv = Ui.bookCover(this, coverTitle, "", 36, 36, 9);
                 miniCoverBox.addView(cv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
         }
+    }
+
+    private void setMiniPlayIcon(String name) {
+        if (miniPlay == null) {
+            return;
+        }
+        miniPlay.setTag(name);
+        miniPlay.setText("");
+        android.graphics.drawable.Drawable d = getDrawable(NomiRes.id(name));
+        if (d != null) {
+            d = d.mutate();
+            d.setTint(Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF);
+            int px = dp(15);
+            d.setBounds(0, 0, px, px);
+            int pad = Math.max(0, (dp(34) - px) / 2);
+            miniPlay.setPadding(pad, 0, pad, 0);
+        }
+        miniPlay.setCompoundDrawables(d, null, null, null);
     }
 
     private void toggleMiniPlay() {
@@ -608,9 +626,35 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         return nm;
     }
 
+    private void styleMiniPlayBtn(TextView b, boolean playing) {
+        if (b == null) {
+            return;
+        }
+        if (playing) {
+            b.setText("暂停");
+            b.setTextColor(Ui.BRAND);
+            b.setTypeface(Ui.SANS_BOLD);
+            b.setBackground(Ui.bgStroke(Ui.CARD, 12, Ui.BRAND, 1.2f, this));
+        } else {
+            b.setText("继续播放");
+            b.setTextColor(Ui.BRAND_INK);
+            b.setTypeface(Ui.SANS_BOLD);
+            b.setBackground(Ui.brandGrad(this, 12));
+        }
+    }
+
+    private void styleMiniStatePill(TextView pill, boolean playing, String playingLabel, String pausedLabel) {
+        if (pill == null) {
+            return;
+        }
+        pill.setText(playing ? playingLabel : pausedLabel);
+        pill.setTextColor(playing ? Ui.OK : Ui.TEXT3);
+        pill.setBackground(Ui.bg(playing ? Ui.OK_SOFT : Ui.FILL, 999, this));
+    }
+
     /**
      * Tapping the floating mini player opens this sheet: one card for book narration, one for music.
-     * Each card can play/pause, skip, and jump to the matching page of the 聆听 tab.
+     * Each card updates in place (no dismiss/reopen bounce) and shows unmistakable playing vs paused state.
      */
     private void showMiniControls() {
         if (isFinishing()) {
@@ -650,6 +694,48 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             box.addView(t, Ui.lpMatchWrap());
         }
 
+        final TextView[] bookSubRef = new TextView[1];
+        final TextView[] bookPillRef = new TextView[1];
+        final TextView[] bookPlayRef = new TextView[1];
+        final TextView[] musicTitleRef = new TextView[1];
+        final TextView[] musicSubRef = new TextView[1];
+        final TextView[] musicPillRef = new TextView[1];
+        final TextView[] musicPlayRef = new TextView[1];
+
+        final Runnable refreshInPlace = new Runnable() {
+            @Override
+            public void run() {
+                if (bookSubRef[0] != null) {
+                    boolean bp = PlaybackService.statePlaying;
+                    String bState = bp ? "正在朗读"
+                            : (PlaybackService.statePreparing ? "正在准备" : (PlaybackService.statePaused ? "已暂停" : "已停止"));
+                    bookSubRef[0].setText("书籍朗读 · 第 " + (PlaybackService.stateChapter + 1) + " 章 · "
+                            + ScriptBuilder.modeLabel(PlaybackService.stateMode) + " · " + bState);
+                    styleMiniStatePill(bookPillRef[0], bp, "正在朗读", PlaybackService.statePreparing ? "准备中" : "已暂停");
+                    styleMiniPlayBtn(bookPlayRef[0], bp);
+                }
+                if (musicSubRef[0] != null) {
+                    boolean mp = Ambience.musicPlaying();
+                    boolean ma = mp || Ambience.isMusicPaused();
+                    if (musicTitleRef[0] != null) {
+                        musicTitleRef[0].setText(miniMusicTitle());
+                    }
+                    String mState = ma ? (mp ? "正在播放" : "已暂停") : "未在播放";
+                    musicSubRef[0].setText("音乐播放 · " + Ambience.musicPlayModeLabel(MainActivity.this) + " · " + mState);
+                    styleMiniStatePill(musicPillRef[0], mp, "正在播放", ma ? "已暂停" : "未播放");
+                    styleMiniPlayBtn(musicPlayRef[0], mp);
+                }
+                updateMiniBar();
+            }
+        };
+        final Runnable scheduleRefresh = new Runnable() {
+            @Override
+            public void run() {
+                refreshInPlace.run();
+                ticker.postDelayed(refreshInPlace, 140L);
+            }
+        };
+
         // ---- book narration card
         if (reading) {
             String title = PlaybackService.stateBookTitle != null && PlaybackService.stateBookTitle.length() > 0
@@ -661,20 +747,27 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             LinearLayout card = Ui.cardBox(this, 16, 14, 12);
             LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
             clp.bottomMargin = dp(10);
+            LinearLayout headRow = Ui.row(this);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView tvTitle = Ui.tv(this, title, 15, Ui.TEXT, true);
             tvTitle.setSingleLine(true);
             tvTitle.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(tvTitle, Ui.lpMatchWrap());
-            String bState = PlaybackService.statePlaying ? "正在朗读"
-                    : (PlaybackService.statePreparing ? "正在准备" : (PlaybackService.statePaused ? "已暂停" : "已停止"));
-            String sub = "书籍朗读 · 第 " + (PlaybackService.stateChapter + 1) + " 章 · "
-                    + ScriptBuilder.modeLabel(PlaybackService.stateMode) + " · " + bState;
-            TextView tvSub = Ui.tv(this, sub, 11.5f, Ui.TEXT3, false);
+            headRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView bPill = Ui.tv(this, "", 10.5f, Ui.OK, true);
+            bPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            LinearLayout.LayoutParams bpLp = Ui.lpWrap();
+            bpLp.leftMargin = dp(8);
+            headRow.addView(bPill, bpLp);
+            card.addView(headRow, Ui.lpMatchWrap());
+            bookPillRef[0] = bPill;
+
+            TextView tvSub = Ui.tv(this, "", 11.5f, Ui.TEXT3, false);
             tvSub.setSingleLine(true);
             tvSub.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
             slp.topMargin = dp(3);
             card.addView(tvSub, slp);
+            bookSubRef[0] = tvSub;
 
             LinearLayout row = Ui.row(this);
             LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
@@ -688,18 +781,17 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                     if (svc != null) {
                         svc.prevSeg();
                     }
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(bPrev, btnLp(0));
-            TextView bPlay = miniBtn(PlaybackService.statePlaying ? "暂停" : "播放", true);
+            TextView bPlay = miniBtn("暂停", true);
+            bookPlayRef[0] = bPlay;
             bPlay.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     toggleBookFromMini();
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(bPlay, btnLp(1));
@@ -711,8 +803,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                     if (svc != null) {
                         svc.nextSeg();
                     }
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(bNext, btnLp(2));
@@ -735,18 +826,28 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             LinearLayout card = Ui.cardBox(this, 16, 14, 12);
             LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
             clp.bottomMargin = dp(10);
+            LinearLayout headRow = Ui.row(this);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView tvTitle = Ui.tv(this, miniMusicTitle(), 15, Ui.TEXT, true);
             tvTitle.setSingleLine(true);
             tvTitle.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(tvTitle, Ui.lpMatchWrap());
-            String mState = musicActive ? (Ambience.musicPlaying() ? "正在播放" : "已暂停") : "未在播放";
-            String sub = "音乐播放 · " + Ambience.musicPlayModeLabel(this) + " · " + mState;
-            TextView tvSub = Ui.tv(this, sub, 11.5f, Ui.TEXT3, false);
+            headRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            musicTitleRef[0] = tvTitle;
+            TextView mPill = Ui.tv(this, "", 10.5f, Ui.OK, true);
+            mPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            LinearLayout.LayoutParams mpLp = Ui.lpWrap();
+            mpLp.leftMargin = dp(8);
+            headRow.addView(mPill, mpLp);
+            card.addView(headRow, Ui.lpMatchWrap());
+            musicPillRef[0] = mPill;
+
+            TextView tvSub = Ui.tv(this, "", 11.5f, Ui.TEXT3, false);
             tvSub.setSingleLine(true);
             tvSub.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
             slp.topMargin = dp(3);
             card.addView(tvSub, slp);
+            musicSubRef[0] = tvSub;
 
             LinearLayout row = Ui.row(this);
             LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
@@ -760,12 +861,12 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                         Ambience.prevMusic(MainActivity.this);
                         MusicService.send(MainActivity.this, MusicService.ACTION_SYNC);
                     }
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(mPrev, btnLp(0));
-            TextView mPlay = miniBtn(Ambience.musicPlaying() ? "暂停" : "播放", true);
+            TextView mPlay = miniBtn("暂停", true);
+            musicPlayRef[0] = mPlay;
             mPlay.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -775,8 +876,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                         Ambience.toggleMusic(MainActivity.this);
                         MusicService.send(MainActivity.this, MusicService.ACTION_SYNC);
                     }
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(mPlay, btnLp(1));
@@ -788,8 +888,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                         Ambience.nextMusic(MainActivity.this);
                         MusicService.send(MainActivity.this, MusicService.ACTION_SYNC);
                     }
-                    close.run();
-                    reopenMiniSheetSoon();
+                    scheduleRefresh.run();
                 }
             });
             row.addView(mNext, btnLp(2));
@@ -806,6 +905,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             row.addView(mOpen, btnLp(3));
             box.addView(card, clp);
         }
+        refreshInPlace.run();
 
         // ---- white noise row
         if (noise) {
@@ -1016,10 +1116,29 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
         lp.bottomMargin = dp(8);
         row.setLayoutParams(lp);
-        TextView ic = Ui.tv(this, glyph, 15, danger ? Ui.WARN : Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(danger ? Ui.bgSoft(Ui.WARN) : Ui.BRAND_SOFT, 11, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        // 旧字符 glyph 统一映射为 ic_nomi_* 双色图标（仅作为内部映射键，绝不再直接绘制字符）
+        String icName;
+        if ("▶".equals(glyph)) {
+            icName = "play";
+        } else if ("Ⅱ".equals(glyph)) {
+            icName = "pause";
+        } else if ("✦".equals(glyph)) {
+            icName = "sparkle";
+        } else if ("❑".equals(glyph)) {
+            icName = "bookmark";
+        } else if ("♪".equals(glyph)) {
+            icName = "music";
+        } else if ("≈".equals(glyph)) {
+            icName = "whitenoise";
+        } else {
+            icName = "more";
+        }
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(danger ? Ui.bgSoft(Ui.WARN) : Ui.BRAND_SOFT, 11, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(16), dp(16));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, icName, danger ? Ui.WARN : Ui.BRAND, 16), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(11);
@@ -1031,7 +1150,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             col.addView(st);
         }
         row.addView(col);
-        row.addView(Ui.tv(this, "›", 18, Ui.TEXT3, false));
+        row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15));
         row.setClickable(true);
         row.setFocusable(true);
         row.setContentDescription(title);
@@ -1075,9 +1194,10 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         av.setText(ch.toUpperCase(Locale.ROOT));
         av.setTextSize(14);
         av.setTypeface(Ui.SANS_BOLD);
-        av.setTextColor(Ui.BRAND);
+        av.setTextColor(0xFFFFFFFF);
         av.setGravity(Gravity.CENTER);
-        av.setBackground(Ui.bg(Ui.BRAND_SOFT, 999, this));
+        av.setBackground(Ui.brandGrad(this, 999));
+        av.setElevation(dp(2));
         av.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
         av.setClickable(true);
         av.setFocusable(true);
@@ -1091,6 +1211,108 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         return av;
     }
 
+    /** 三枚迷你音柱（继续聆听眉题前的 eq 律动标记）。 */
+    private LinearLayout eqBars() {
+        LinearLayout eq = Ui.row(this);
+        eq.setGravity(Gravity.BOTTOM);
+        int[] hs = {5, 9, 6};
+        for (int i = 0; i < hs.length; i++) {
+            View bar = new View(this);
+            bar.setBackground(Ui.bg(Ui.BRAND, 1.5f, this));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(2), dp(hs[i]));
+            if (i > 0) {
+                lp.leftMargin = dp(1.5f);
+            }
+            eq.addView(bar, lp);
+        }
+        return eq;
+    }
+
+    /** v5 资产页「继续聆听」主卡：封面 52×68 + 眉题 + 书名 / 进度 / 声线 + 进度条 + 渐变播放圆钮。 */
+    private View buildContinueCard() {
+        String bid = Prefs.lastBookId(this);
+        if (bid == null || bid.length() == 0) {
+            return null;
+        }
+        final Library.Book lb = Library.get(this, bid);
+        if (lb == null) {
+            return null;
+        }
+        final int ch = Math.max(0, PlaybackSheets.currentChapter(this, bid));
+        final int seg = Math.max(0, PlaybackSheets.currentSeg(this, bid));
+        final String mode = ScriptBuilder.modeLabel(PlaybackSheets.currentMode(this, bid));
+        final String voice = PlaybackSheets.currentVoiceLabel(this);
+        int total = Math.max(1, lb.totalChapters);
+        int pct = Math.max(0, Math.min(100, Math.round(ch * 100f / total)));
+
+        LinearLayout card = Ui.row(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(Ui.tintCard(this, 18));
+        card.setElevation(dp(2));
+        card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        card.addView(Ui.bookCover(this, lb.title, Library.isChatBook(lb) ? "锁定哄睡" : lb.author, 52, 68, 11, Library.coverFile(this, bid)));
+        LinearLayout info = Ui.col(this);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.leftMargin = dp(11);
+        info.setLayoutParams(ilp);
+        // 眉题：三枚迷你跳动音柱（eq）+ 继续聆听
+        LinearLayout eyRow = Ui.row(this);
+        eyRow.setGravity(Gravity.CENTER_VERTICAL);
+        eyRow.addView(eqBars());
+        TextView ey = Ui.tv(this, "继续聆听 · " + mode + (PlaybackService.statePlaying ? " · 正在播放" : ""), 10, Ui.BRAND, true);
+        LinearLayout.LayoutParams eylp = Ui.lpWrap();
+        eylp.leftMargin = dp(5);
+        eyRow.addView(ey, eylp);
+        info.addView(eyRow);
+        TextView title = Ui.tv(this, lb.title, 13.5f, Ui.TEXT, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setPadding(0, dp(3), 0, 0);
+        info.addView(title);
+        TextView sub = Ui.tv(this, "第 " + (ch + 1) + " 章 · 第 " + (seg + 1) + " 段 · " + voice + " · " + pct + "%", 10.5f, Ui.TEXT3, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(0, dp(2), 0, 0);
+        info.addView(sub);
+        LinearLayout bar = UiKit.progress(this, pct / 100f, 3);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        blp.topMargin = dp(7);
+        info.addView(bar, blp);
+        card.addView(info);
+        // 渐变播放圆钮（双色矢量 play 图标）
+        FrameLayout orb = new FrameLayout(this);
+        orb.setBackground(Ui.brandGrad(this, 999));
+        orb.setElevation(dp(4));
+        orb.setContentDescription("继续播放 " + lb.title);
+        FrameLayout.LayoutParams plpic = new FrameLayout.LayoutParams(dp(16), dp(16));
+        plpic.gravity = Gravity.CENTER;
+        orb.addView(Ui.icon(this, "play", Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF, 16), plpic);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        olp.leftMargin = dp(10);
+        orb.setLayoutParams(olp);
+        orb.setClickable(true);
+        orb.setFocusable(true);
+        orb.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String m = PlaybackSheets.currentMode(MainActivity.this, bid);
+                int c = PlaybackSheets.currentChapter(MainActivity.this, bid);
+                int s = PlaybackSheets.currentSeg(MainActivity.this, bid);
+                PlaybackService.play(MainActivity.this, bid, Math.max(0, c), m, Math.max(0, s));
+                Ui.toast(MainActivity.this, "继续播放：" + lb.title);
+                switchTab(TAB_LISTEN);
+            }
+        });
+        card.addView(orb);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_LISTEN);
+            }
+        });
+        return card;
+    }
+
     private View buildAssets() {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
@@ -1099,22 +1321,31 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         LinearLayout content = Ui.col(this);
         content.setPadding(dp(20), dp(14), dp(20), dp(14));
 
-        // ---- 1. header: 大标题「资产」 + 搜索圆钮 36（头像按钮已移除，个人主页仍在底部「我的」Tab）
+        // ---- 1. header: v5 眉题 + 大标题「资产」 + 搜索圆钮 36
         LinearLayout head = Ui.row(this);
-        head.addView(Ui.h1(this, "资产"));
-        head.addView(Ui.flex(this));
-        TextView search = Ui.iconCircle(this, "⌕");
-        search.setTextSize(20);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headTitle = Ui.titleStack(this, "MY SANCTUARY", "资产");
+        head.addView(headTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout search = new FrameLayout(this);
+        search.setBackground(Ui.bgStroke(Ui.CARD, 999, Ui.LINE, 0.7f, this));
+        search.setElevation(dp(2));
         search.setContentDescription("搜索资产");
+        search.setClickable(true);
+        search.setFocusable(true);
         search.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showAssetSearch();
             }
         });
+        FrameLayout.LayoutParams slpic = new FrameLayout.LayoutParams(dp(18), dp(18));
+        slpic.gravity = Gravity.CENTER;
+        search.addView(Ui.icon(this, "search", Ui.TEXT2, 18), slpic);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(36), dp(36));
         slp.rightMargin = dp(8);
         head.addView(search, slp);
+        // v5 头像入口（36dp 圆纽 → 我的）
+        head.addView(avatarButton());
         content.addView(head, Ui.lpMatchWrap());
 
         // ---- 2. 分段切换（全部 / 书籍 / 音频 / 书签）
@@ -1131,29 +1362,37 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         seg.setLayoutParams(seglp);
         content.addView(seg);
 
+        // ---- 2.5 v5「继续聆听」主卡（有最近在听的书时显示）
+        View continueCard = buildContinueCard();
+        if (continueCard != null) {
+            LinearLayout.LayoutParams cclp = Ui.lpMatchWrap();
+            cclp.bottomMargin = dp(14);
+            content.addView(continueCard, cclp);
+        }
+
         // ---- 3. 金刚区 4 项：导入书籍、导入音频、白噪声、记忆书签（不得出现睡眠定时）
         LinearLayout kk = Ui.row(this);
         kk.setGravity(Gravity.TOP);
-        LinearLayout k1 = kingItem("↥", "导入书籍", new View.OnClickListener() {
+        LinearLayout k1 = kingItem("book-plus", "导入书籍", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickBook();
             }
         });
-        LinearLayout k2 = kingItem("♪", "导入音频", new View.OnClickListener() {
+        LinearLayout k2 = kingItem("audio-in", "导入音频", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 musicImportFromConsole = false;
                 pickMusic();
             }
         });
-        LinearLayout k3 = kingItem("≈", "白噪声", new View.OnClickListener() {
+        LinearLayout k3 = kingItem("whitenoise", "白噪声", true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 PlaybackSheets.showNoisePicker(MainActivity.this, MainActivity.this);
             }
         });
-        LinearLayout k4 = kingItem("❑", "记忆书签", new View.OnClickListener() {
+        LinearLayout k4 = kingItem("bookmark", "记忆书签", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 MeTab.openBookmarks(MainActivity.this, MainActivity.this);
@@ -1164,7 +1403,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         kk.addView(k3, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         kk.addView(k4, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         content.addView(kk, Ui.lpMatchWrap());
-        content.addView(cloudDriveCard(), Ui.lpMatchWrap());
+        addCloudDriveCard(content);
 
         List<Library.Book> books = Library.list(this);
         List<String> audios = Ambience.musicNames(this);
@@ -1186,7 +1425,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 content.addView(head, Ui.lpMatchWrap());
                 content.addView(seg);
                 content.addView(kk, Ui.lpMatchWrap());
-                content.addView(cloudDriveCard(), Ui.lpMatchWrap());
+                addCloudDriveCard(content);
                 buildEmptyAssets(content);
             }
         }
@@ -1195,25 +1434,35 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         return sv;
     }
 
+    /**
+     * 把「云盘 · NAS 导入」卡片与上方金刚区拉开间距。
+     * v1.2 修复：此前直接 addView(card, Ui.lpMatchWrap()) 会覆盖卡片自带的 topMargin，
+     * 导致云盘卡片紧贴上方图标区；统一由这里设置外边距，保证与下方书籍区的分组留白一致。
+     */
+    private void addCloudDriveCard(LinearLayout content) {
+        LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
+        lp.topMargin = dp(18);
+        lp.bottomMargin = dp(2);
+        content.addView(cloudDriveCard(), lp);
+    }
+
     /** v1.1.0: 资产页「导入书籍 / 导入音频 / 白噪声 / 记忆书签」下方的云盘 · NAS 模块（PRO）。 */
     private View cloudDriveCard() {
         LinearLayout card = Ui.row(this);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setBackground(Ui.bg(Ui.CARD, 14, this));
         card.setElevation(dp(2));
-        card.setPadding(dp(14), dp(11), dp(12), dp(11));
-        LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
-        lp.topMargin = dp(10);
-        lp.bottomMargin = dp(4);
-        card.setLayoutParams(lp);
+        card.setPadding(dp(14), dp(12), dp(12), dp(12));
         card.setClickable(true);
         card.setFocusable(true);
         card.setContentDescription("云盘与 NAS 导入");
 
-        TextView ic = Ui.tv(this, "☁", 18, Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 12, this));
-        card.addView(ic, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(Ui.BRAND_SOFT, 12, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(19), dp(19));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, "cloud-nas", Ui.BRAND, 19), iclp);
+        card.addView(icBox, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1222,20 +1471,24 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         LinearLayout tRow = Ui.row(this);
         tRow.setGravity(Gravity.CENTER_VERTICAL);
         tRow.addView(Ui.tv(this, "云盘 · NAS 导入", 13.5f, Ui.TEXT, true));
-        TextView pro = Ui.tv(this, "PRO", 9, 0xFFB8863B, true);
+        TextView pro = Ui.tv(this, "PRO", 9, Ui.GOLD, true);
         pro.setPadding(dp(5), dp(1), dp(5), dp(1));
-        pro.setBackground(Ui.bg(Ui.BRAND_SOFT, 6, this));
+        pro.setBackground(Ui.bg(Ui.GOLD_SOFT, 6, this));
         LinearLayout.LayoutParams plp = Ui.lpWrap();
         plp.leftMargin = dp(6);
         tRow.addView(pro, plp);
         col.addView(tRow);
-        TextView sub = Ui.tv(this, "WebDAV / NAS / HTTP 目录直接下载：EPUB、TXT、音频；PDF / Word 需配置 AI API 转阅读版", 10.5f, Ui.TEXT3, false);
-        sub.setLineSpacing(dp(2), 1.35f);
+        TextView sub = Ui.tv(this, "WebDAV / HTTP 目录 / JSON 列表，文件留在本机", 10.5f, Ui.TEXT3, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
         slp.topMargin = dp(2);
         col.addView(sub, slp);
         card.addView(col);
-        card.addView(Ui.tv(this, "›", 18, Ui.TEXT3, false));
+        TextView go = Ui.tv(this, "连接 ›", 11.5f, Ui.TEXT3, false);
+        LinearLayout.LayoutParams glp = Ui.lpWrap();
+        glp.leftMargin = dp(6);
+        card.addView(go, glp);
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1251,73 +1504,118 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         return card;
     }
 
-    private LinearLayout kingItem(String glyph, String label, View.OnClickListener l) {
+    /** v5 金刚区：45×45 卡片图标盒 + 69 枚双色矢量图标 ic_nomi_*（白噪声为床头琥珀金强调色）。 */
+    private LinearLayout kingItem(String iconName, String label, boolean gold, View.OnClickListener l) {
         LinearLayout item = Ui.col(this);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setClickable(true);
         item.setFocusable(true);
         item.setContentDescription(label);
         item.setOnClickListener(l);
-        TextView ic = Ui.tv(this, glyph, 19, Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.CARD, 16, this));
-        ic.setElevation(dp(2));
-        item.addView(ic, new LinearLayout.LayoutParams(dp(46), dp(46)));
-        TextView lb = Ui.tv(this, label, 11.5f, Ui.TEXT, false);
+        FrameLayout box = new FrameLayout(this);
+        if (gold) {
+            box.setBackground(Ui.bgStroke(Ui.mix(Ui.CARD, Ui.GOLD, 0.12f), 15, Ui.alpha(Ui.GOLD, 0.38f), 1f, this));
+        } else {
+            box.setBackground(Ui.bg(Ui.CARD, 15, this));
+        }
+        box.setElevation(dp(2));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(21), dp(21));
+        ilp.gravity = Gravity.CENTER;
+        box.addView(Ui.icon(this, iconName, gold ? Ui.GOLD : Ui.BRAND, 20), ilp);
+        item.addView(box, new LinearLayout.LayoutParams(dp(45), dp(45)));
+        TextView lb = Ui.tv(this, label, 10.5f, Ui.TEXT2, false);
         lb.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams lbp = Ui.lpWrap();
-        lbp.topMargin = dp(6);
+        lbp.topMargin = dp(5.5f);
         item.addView(lb, lbp);
         return item;
     }
 
+    /** v5 屏 05 资产空态：原创双色「弯月与展开书卷」插画 + 衬线引导语 + 主/次按钮。 */
     private void buildEmptyAssets(LinearLayout content) {
-        LinearLayout card = Ui.cardBox(this, 16, 18, 22);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{Ui.mix(Ui.CARD, Ui.BRAND, Ui.isNight() ? 0.10f : 0.06f), Ui.CARD});
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(Math.max(1, dp(0.6f)), Ui.alpha(Ui.LINE, 0.9f));
+        LinearLayout card = Ui.col(this);
+        card.setBackground(bg);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(16), dp(22), dp(16), dp(20));
+        card.setElevation(dp(2));
         LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
-        clp.topMargin = dp(18);
+        clp.topMargin = dp(16);
         card.setLayoutParams(clp);
-        TextView ic = Ui.tv(this, "☾", 24, Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 16, this));
-        card.addView(ic, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        TextView t = Ui.tv(this, "资产还是空的", 16, Ui.TEXT, true);
+
+        EmptyShelfView art = new EmptyShelfView(this);
+        art.setContentDescription("弯月与展开的书卷");
+        card.addView(art, new LinearLayout.LayoutParams(dp(78), dp(66)));
+
+        TextView t = Ui.serif(this, "书架空空，今晚想枕哪一页？", 17, Ui.TEXT, true);
         t.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
-        tlp.topMargin = dp(12);
+        tlp.topMargin = dp(10);
         card.addView(t, tlp);
-        TextView d = Ui.tv(this, "导入 EPUB / TXT 书籍或本地音频，听书进度与书签只保存在本机；也可以到「发现」把公版书加入资产。", 12, Ui.TEXT3, false);
+
+        TextView d = Ui.tv(this, "导入 EPUB / TXT 书籍或本地音频，进度与书签只存在本机；也可去「发现」拾取公版书与助眠乐库。", 11.5f, Ui.TEXT3, false);
         d.setGravity(Gravity.CENTER);
-        d.setLineSpacing(dp(2), 1.5f);
+        d.setLineSpacing(dp(2), 1.45f);
         LinearLayout.LayoutParams dlp = Ui.lpMatchWrap();
         dlp.topMargin = dp(6);
         card.addView(d, dlp);
+
         LinearLayout btns = Ui.row(this);
         btns.setGravity(Gravity.CENTER);
-        TextView imp = Ui.textBtn(this, "＋ 导入书籍", Ui.BRAND);
+        LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
+        blp.topMargin = dp(14);
+        card.addView(btns, blp);
+
+        // 主按钮：导入本地书籍（plus 图标 + 品牌渐变）
+        TextView imp = new TextView(this);
+        imp.setText("导入本地书籍");
+        imp.setTextSize(12.5f);
+        imp.setTypeface(Ui.SANS_BOLD);
+        imp.setTextColor(Ui.isNight() ? 0xFF090B14 : 0xFFFFFFFF);
+        imp.setGravity(Gravity.CENTER);
+        imp.setBackground(Ui.creamGrad(this, 11));
+        imp.setElevation(dp(2));
+        imp.setContentDescription("导入本地书籍");
         imp.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickBook();
             }
         });
-        TextView go = Ui.textBtn(this, "去发现看看", Ui.BRAND);
+        btns.addView(imp, new LinearLayout.LayoutParams(0, dp(40), 1f));
+
+        TextView go = Ui.tv(this, "去发现页逛逛", 12.5f, Ui.TEXT, true);
+        go.setGravity(Gravity.CENTER);
+        go.setBackground(Ui.bgStroke(Ui.CARD2, 11, Ui.LINE, 0.7f, this));
+        go.setElevation(dp(1));
+        go.setContentDescription("去发现页逛逛");
         go.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openDiscover();
             }
         });
-        btns.addView(imp);
-        btns.addView(go);
-        LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
-        blp.topMargin = dp(6);
-        card.addView(btns, blp);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        glp.leftMargin = dp(8);
+        btns.addView(go, glp);
+
         content.addView(card);
     }
 
     private void buildBooksGroup(final LinearLayout content, List<Library.Book> books) {
-        content.addView(Ui.sectionHead(this, "书籍 · " + books.size(), "管理", new View.OnClickListener() {
+        boolean hasChat = false;
+        for (Library.Book b : books) {
+            if (Library.isChatBook(b)) {
+                hasChat = true;
+                break;
+            }
+        }
+        String bookTitle = "书籍 · " + books.size() + (hasChat ? "（含 AI 对话资产）" : "");
+        content.addView(Ui.sectionHead(this, bookTitle, "管理", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showBooksManage();
@@ -1405,9 +1703,11 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         LinearLayout cell = Ui.col(this);
         cell.setClickable(true);
         cell.setFocusable(true);
+        final boolean chat = Library.isChatBook(b);
         cell.setContentDescription(b.title + "，" + progressText(b));
-        cell.addView(Ui.bookCover(this, b.title, b.author, Math.round(wDp), Math.round(hDp), 10, Library.coverFile(this, b.id)));
-        TextView t = Ui.tv(this, b.title == null || b.title.length() == 0 ? "未命名" : b.title, 11.5f, Ui.TEXT, false);
+        // AI 哄睡对话资产：封面副标题统一「锁定哄睡」，与普通书籍清晰区分
+        cell.addView(Ui.bookCover(this, b.title, chat ? "锁定哄睡" : b.author, Math.round(wDp), Math.round(hDp), 10, Library.coverFile(this, b.id)));
+        TextView t = Ui.tv(this, b.title == null || b.title.length() == 0 ? "未命名" : b.title, 11.5f, Ui.TEXT, true);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
@@ -1434,6 +1734,9 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
     }
 
     private String progressText(Library.Book b) {
+        if (Library.isChatBook(b)) {
+            return "哄睡专享";
+        }
         boolean listened = b.lastChapter > 0 || b.lastSeg > 0;
         if (!listened) {
             return "未开始";
@@ -1553,10 +1856,12 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             rlp.bottomMargin = dp(8);
             row.setLayoutParams(rlp);
 
-            TextView ic = Ui.tv(this, "✦", 15, Ui.GOLD, true);
-            ic.setGravity(Gravity.CENTER);
-            ic.setBackground(Ui.goldCard(this, 10));
-            row.addView(ic, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            FrameLayout icBox = new FrameLayout(this);
+            icBox.setBackground(Ui.goldCard(this, 10));
+            FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(15), dp(15));
+            iclp.gravity = Gravity.CENTER;
+            icBox.addView(Ui.icon(this, "sparkle", Ui.GOLD, 15), iclp);
+            row.addView(icBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
             File tf = AiMusicSheet.trackFile(tr);
             String type = tr.instrument != null && tr.instrument.trim().length() > 0 ? tr.instrument.trim() : "AI 生成";
@@ -1612,7 +1917,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         slp.bottomMargin = dp(12);
         box.addView(sub, slp);
 
-        box.addView(sheetAction("▶", tr.inMix ? "播放这首 AI 音乐" : "加入曲库并播放", "复制到音乐库（filesDir/music）并在后台播放，可像本地音乐一样在播放页查看歌词与导入 LRC", false, new View.OnClickListener() {
+        box.addView(sheetAction("▶", tr.inMix ? "播放这首 AI 音乐" : "加入曲库并播放", "复制到本机音乐库并在后台播放，可像本地音乐一样在播放页查看歌词与导入 LRC", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 closeSheets();
@@ -1838,7 +2143,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 }
             }));
         }
-        box.addView(sheetAction("⌕", "联网匹配歌词", "按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取音频内嵌标签），来源 LRCLIB / 网易云音乐，匹配后自动保存为同名 .lrc", false, new View.OnClickListener() {
+        box.addView(sheetAction("⌕", "联网匹配歌词", "仅在你点击后触发：按「歌名 - 歌手」或「歌手 - 歌名」双向检索（并读取音频内嵌标签），默认优先 LRCLIB 等开放歌词库，匹配后保存为同名 .lrc 仅用于本机个人显示；网易云等第三方兜底来源默认关闭，可在音乐页「歌词匹配与第三方来源说明」中主动启用", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 closeSheets();
@@ -2214,7 +2519,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 continue;
             }
             hits++;
-            LinearLayout row = searchRow("▤", b.title, "书籍 · " + progressText(b));
+            LinearLayout row = searchRow("assets", b.title, "书籍 · " + progressText(b));
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -2230,7 +2535,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
                 continue;
             }
             hits++;
-            LinearLayout row = searchRow("♪", nm, "本地音频 · " + durationOf(nm));
+            LinearLayout row = searchRow("music", nm, "本地音频 · " + durationOf(nm));
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -2251,7 +2556,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
             if (sn.length() > 26) {
                 sn = sn.substring(0, 26) + "…";
             }
-            LinearLayout row = searchRow("❑", sn.length() == 0 ? "书签" : sn,
+            LinearLayout row = searchRow("bookmark", sn.length() == 0 ? "书签" : sn,
                     "书签 · " + (bm.bookTitle == null ? "" : bm.bookTitle) + " · 第 " + (bm.chapter + 1) + " 章");
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -2269,17 +2574,21 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         }
     }
 
-    private LinearLayout searchRow(String glyph, String title, String sub) {
+    private LinearLayout searchRow(String iconName, String title, String sub) {
         LinearLayout row = Ui.row(this);
-        row.setBackground(Ui.bg(Ui.FILL, 12, this));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Ui.bg(Ui.CARD, 12, this));
+        row.setElevation(dp(1));
         row.setPadding(dp(10), dp(9), dp(10), dp(9));
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
         lp.bottomMargin = dp(7);
         row.setLayoutParams(lp);
-        TextView ic = Ui.tv(this, glyph, 14, Ui.BRAND, true);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
-        row.addView(ic, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        FrameLayout icBox = new FrameLayout(this);
+        icBox.setBackground(Ui.bg(Ui.BRAND_SOFT, 9, this));
+        FrameLayout.LayoutParams iclp = new FrameLayout.LayoutParams(dp(15), dp(15));
+        iclp.gravity = Gravity.CENTER;
+        icBox.addView(Ui.icon(this, iconName, Ui.BRAND, 15), iclp);
+        row.addView(icBox, new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout col = Ui.col(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = dp(10);
@@ -2293,7 +2602,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         s.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(s);
         row.addView(col);
-        row.addView(Ui.tv(this, "›", 18, Ui.TEXT3, false));
+        row.addView(Ui.icon(this, "chev", Ui.TEXT3, 15));
         row.setClickable(true);
         row.setFocusable(true);
         return row;
@@ -2317,7 +2626,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "application/epub+zip", "text/plain", "text/*", "application/octet-stream"
+                "application/epub+zip", "text/plain"
         });
         try {
             startActivityForResult(i, REQ_IMPORT);
@@ -2337,10 +2646,7 @@ public class MainActivity extends Activity implements PlaybackConsole.Host, MeTa
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("audio/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "application/octet-stream"});
-        if (Build.VERSION.SDK_INT >= 33) {
-            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*"});
-        }
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*"});
         try {
             startActivityForResult(i, REQ_MUSIC);
         } catch (Throwable t) {
