@@ -4204,7 +4204,6 @@ footer{
     <div class="nav-links">
       <a href="#features">核心特性</a>
       <a href="#scenes">使用场景</a>
-      <a href="docs.html">帮助文档 / FAQ</a>
       <a href="#download">下载与支持</a>
     </div>
     <div class="nav-acts">
@@ -4225,7 +4224,6 @@ footer{
       <p class="hero-desc">诺眠 NOMI 是一款为深夜聆听与纯粹阅读打造的安卓应用。内置离线高自然度 11 声线、4 大朗读模式与 AI「翻译听」开关、三路独立混音与 YouTube 级平衡音量，让每一本书都成为床头最温柔的陪伴。</p>
       <div class="hero-cta">
         <a href="#download" class="btn-main"><svg class="ic"><use href="#ni-download"/></svg>免费下载 Android 版</a>
-        <a href="docs.html" class="btn-sec"><svg class="ic"><use href="#ni-reader"/></svg>查看帮助文档 / FAQ</a>
       </div>
       <div class="hero-pills">
         <span><svg class="ic"><use href="#ni-shield"/></svg>本地优先 · 隐私零上传</span>
@@ -4442,130 +4440,6 @@ footer{
   </div>
 </section>
 
-<!-- HELP CENTER & FAQ (#faq) -->
-<section id="faq">
-  <div class="wrap">
-    <div class="sec-head">
-      <div class="tag-cap">HELP CENTER · FAQ</div>
-      <h2>帮助文档与常见问题</h2>
-      <p>从本地导入、AI 模型 3 合 1 配置，到翻译听、歌词合规与自动更新，你需要的使用指引都在这里。</p>
-    </div>
-
-    <div class="faq-shell">
-      <div class="faq-controls">
-        <label class="faq-search">
-          <svg class="ic ic-sm"><use href="#ni-search"/></svg>
-          <input type="search" id="faqInput" placeholder="搜索问题关键词，例如：翻译听、API、声线、歌词、WebDAV、更新…" />
-        </label>
-      </div>
-
-      <div class="faq-cats" id="faqCats">
-        <button class="faq-cat on" data-cat="all">全部问题</button>
-        <button class="faq-cat" data-cat="start">快速上手</button>
-        <button class="faq-cat" data-cat="tts">朗读与声线</button>
-        <button class="faq-cat" data-cat="ai">AI 与模型配置</button>
-        <button class="faq-cat" data-cat="music">音乐与歌词合规</button>
-        <button class="faq-cat" data-cat="data">同步、缓存与更新</button>
-      </div>
-
-      <div class="faq-list" id="faqList">
-        <div class="faq-item open" data-cat="start">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">快速上手</span>支持导入哪些格式的电子书与音频？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            在「资产」页点击金刚区「导入书籍」或「导入音频」，即可直接导入本机文件：书籍支持 <code>EPUB</code>、<code>TXT</code> 及 <code>PDF</code>（支持通过 AI 整理转为舒适的阅读版）；音频支持常见 <code>MP3 / FLAC / M4A / WAV / OGG</code> 等格式。你也可以在「资产 → 云盘 · NAS」中通过 WebDAV 或 HTTP 目录一键拉取。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="start">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">快速上手</span>不登录账号可以正常离线使用吗？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            完全可以。诺眠坚持<strong>本地优先</strong>原则，在启动页点击「暂不登录，直接体验」即可使用全部离线导入、Kokoro 本地 11 声线朗读、纯阅读器、三路混音与睡眠定时功能。邮箱验证码登录仅用于多端进度同步与 PRO 权益绑定；新邮箱在验证通过后才会弹出设置昵称，老账号验证后直接进入。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="tts">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">朗读与声线</span>为什么选择「系统 TTS」时看不到内置声线列表，也无法选「扮演读书」？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            内置的 11 条高自然度声线（8 中 + 3 英）及多角色分声演绎依赖诺眠内置的离线 <code>Kokoro v1.1</code> 或 <code>nomi_tts</code> PRO 引擎。当你切换为「系统朗读（System TTS）」时，为避免声线冲突，界面会自动隐藏内置声线并保留「语速」与「音高」调节，同时「扮演读书」模式不可用。切回「诺眠离线语音」即可恢复全部声线与多角色扮演。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="tts">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge gold">朗读与声线</span>「翻译听」怎么开启？会消耗很多 Token 吗？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            打开外文公开读物或外文书籍后，在朗读模式面板中开启琥珀金<strong>「翻译听」小开关</strong>即可（可叠加在任意朗读模式上）。诺眠采用「小范围预缓存 + 随进度动态预读」策略，仅实时翻译当前正在听的窗口内容并匹配中文声线，不会一次性翻译整本书，大幅降低等待延迟与 Token 消耗。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="tts">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">朗读与声线</span>为什么非通读模式下，播放页只显示当前正在读的那一句？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            扮演读书、说书、哄睡故事及翻译听均会由 AI 实时生成新的朗读文本。出于隐私与阅读专注考量，播放页会自动进入<strong>「隐私单句」模式</strong>，仅聚光高亮当前正在朗读的那一句，不提供整篇 AI 改编文稿的全文浏览；相关缓存安全保存在本机，可随时在「设置 → 缓存管理」中查看或清理。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="tts">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">朗读与声线</span>三路混音里的「平衡音量」有什么作用？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            「平衡音量」是类似 YouTube 的<strong>响度稳定（Loudness Normalization）</strong>功能，而非左右声道平衡。开启后，系统会自动拉平朗读语音、背景音乐与白噪声之间的动态响度差，防止深夜听书时突然出现刺耳的高音量或声音过小听不清。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="ai">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge gold">AI 与模型配置</span>如何配置「AI 模型 3 合 1」与故障自动切换？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            进入「我的 → 设置 → 高级与开发者 → AI 模型」：顶部有 <code>模型 1 / 模型 2 / 模型 3</code> 三个槽位 Tab，点击切换即可在同一份紧凑表单中填写各槽位的 Base URL、API Key 与 Model ID（切换自动保存草稿）。勾选下方<strong>「调用前自检」</strong>与<strong>「API 故障自动切换」</strong>后，当主槽位超时或额度不足时，系统会自动无缝切换到下一个可用模型，并实时统计累计 Token 与预估花销。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="ai">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge gold">AI 与模型配置</span>「AI 哄睡对话」在哪里进入？有什么使用规则？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            在「发现」页最下方点击「AI 哄睡对话」长条入口即可进入。该功能调用你在高级页自配的 AI 模型陪你睡前聊天并生成哄睡故事：<strong>1 个对话自动对应资产库中的 1 个独立资产</strong>，非会员最多创建 1 个对话，且该资产在朗读时严格锁定为「哄睡故事」模式。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="music">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">音乐与歌词合规</span>发现页的在线音乐为什么主打助眠与轻音乐？流行歌怎么听？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            为了彻底告别 30 秒试听并严守版权合规，诺眠移除了试听接口，将在线曲库定位为<strong>「助眠 · 轻音乐 · 古典乐库」</strong>：内置免署名 CC0 助眠精选歌单（打开即播），并支持在「高级 → 在线曲库」填入免费申请的 <code>Jamendo Client ID</code> 扩展 60 万+ CC 完整曲目，以及免 Key 的 Internet Archive 古典公版录音。日常华语/海外商业流行歌，建议通过「导入音频」导入本地曲库，配合联网匹配 <code>.lrc</code> 歌词获得完整无损体验。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="music">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">音乐与歌词合规</span>「联网匹配歌词」的来源是什么？匹配错了能手动改吗？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            联网匹配仅在你主动点击时，为本机音频查找并保存同名 <code>.lrc</code> 歌词供个人播放显示。默认优先使用开放授权的 <strong>LRCLIB</strong>；网易云音乐等第三方兜底来源在「歌词来源说明」中<strong>默认关闭</strong>，仅由你主动开启。如果匹配有误，可在「音乐页 → 歌词·曲库」直接点击「编辑歌词」手动修改时间轴，或点击「导入本地 LRC」替换，所有修改仅保存在本机，绝不上传。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="data">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">同步、缓存与更新</span>清理缓存会把我的电子书和本地音频删掉吗？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            <strong>绝对不会。</strong>「设置 → 缓存管理」仅清理 AI 改编文本、翻译听译文与云端语音合成产生的临时缓存文件，不会触碰你导入的原始电子书、本地音频、书签与阅读进度。你还可以设置 7 天 / 30 天自动定期清理，轻松控制存储占用。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="data">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge">同步、缓存与更新</span>软件如何更新？下载失败怎么办？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            诺眠每 24 小时自动静默检测一次 GitHub Releases 新版本（也可以在「设置 → 关于诺眠 → 检查更新」手动触发）。发现新版本后可直接在应用内下载覆盖安装；若直连 GitHub 较慢，应用内置自动镜像兜底，并同时提供「浏览器下载」按钮作为备用通道。
-          </div>
-        </div>
-
-        <div class="faq-item" data-cat="data">
-          <button class="faq-q"><span class="faq-q-left"><span class="faq-badge gold">同步、缓存与更新</span>诺眠收费吗？PRO 赞助权益包含什么？</span><svg class="ic chev"><use href="#ni-chev"/></svg></button>
-          <div class="faq-a">
-            <strong>放心，不搞“白嫖三天就弹窗逼氪”那套。</strong>核心的离线听书（Kokoro 11 声线）、纯阅读器、本地音乐与歌词、三路混音、睡眠定时与 WebDAV 同步<strong>永久免费且以 AGPL-3.0 开源</strong>。如果你用得顺手、实在过意不去，可以花 <strong>¥6.6/月（半杯奶茶都买不到）或 ¥60/年（给独立开发者续一杯冰美式和几根头发）</strong>赞助一下，顺手解锁 PRO 声线自定义调音、不限额 AI 哄睡对话资产与专属云端权益；就算哪天断续了，你的本地书签和进度也纹丝不动，绝不绑架。
-          </div>
-        </div>
-      </div>
-
-      <div class="faq-empty" id="faqEmpty">未找到匹配的问题，试试换个关键词，或前往 GitHub Issues 提交反馈。</div>
-    </div>
-  </div>
-</section>
-
 <!-- DOWNLOAD & SPONSOR (#download) -->
 <section id="download">
   <div class="wrap dl-grid">
@@ -4603,7 +4477,6 @@ footer{
     <div class="ft-links">
       <a href="#features">核心特性</a>
       <a href="#scenes">使用场景</a>
-      <a href="docs.html">帮助文档 / FAQ</a>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader/issues" target="_blank" rel="noopener">问题反馈</a>
     </div>
@@ -4687,155 +4560,6 @@ footer{
     });
   });
 
-  /* 4. Help Center / FAQ accordion + live search + category filter */
-  var activeCat = 'all';
-  var faqItems = Array.prototype.slice.call(document.querySelectorAll('.faq-item'));
-  var faqInput = document.getElementById('faqInput');
-  var faqEmpty = document.getElementById('faqEmpty');
-
-  faqItems.forEach(function(item){
-    item.querySelector('.faq-q').addEventListener('click', function(){
-      item.classList.toggle('open');
-    });
-  });
-
-  function filterFaq(){
-    var q = (faqInput.value || '').trim().toLowerCase();
-    var visible = 0;
-    faqItems.forEach(function(item){
-      var catOk = activeCat === 'all' || item.dataset.cat === activeCat;
-      var textOk = !q || item.textContent.toLowerCase().indexOf(q) !== -1;
-      var show = catOk && textOk;
-      item.classList.toggle('hidden', !show);
-      if (show) visible++;
-    });
-    faqEmpty.style.display = visible === 0 ? 'block' : 'none';
-  }
-  faqInput.addEventListener('input', filterFaq);
-  document.querySelectorAll('.faq-cat').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      document.querySelectorAll('.faq-cat').forEach(function(b){ b.classList.remove('on'); });
-      btn.classList.add('on');
-      activeCat = btn.dataset.cat;
-      filterFaq();
-    });
-  });
-  /* 5. Top scroll progress bar + Scroll-reveal entrance */
-  var scrollBar = document.getElementById('scrollProgress');
-  window.addEventListener('scroll', function(){
-    var h = document.documentElement.scrollHeight - window.innerHeight;
-    scrollBar.style.width = (h > 0 ? Math.min(100, (window.scrollY / h) * 100) : 0) + '%';
-  }, { passive: true });
-
-  var revealTargets = document.querySelectorAll('.sec-head, .b-card, .scene-panel, .faq-shell, .dl-card, .pro-card');
-  revealTargets.forEach(function(el, i){
-    el.classList.add('reveal');
-    if (el.classList.contains('b-card')) el.style.transitionDelay = ((i % 3) * 70) + 'ms';
-  });
-  if ('IntersectionObserver' in window) {
-    var io = new IntersectionObserver(function(entries){
-      entries.forEach(function(e){ if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
-    }, { threshold: 0.12 });
-    revealTargets.forEach(function(el){ io.observe(el); });
-  } else {
-    revealTargets.forEach(function(el){ el.classList.add('in'); });
-  }
-
-  /* 6. Bento card cursor spotlight */
-  document.querySelectorAll('.b-card').forEach(function(card){
-    card.addEventListener('mousemove', function(e){
-      var r = card.getBoundingClientRect();
-      card.style.setProperty('--mx', (e.clientX - r.left) + 'px');
-      card.style.setProperty('--my', (e.clientY - r.top) + 'px');
-    });
-  });
-
-  /* 7. Hero phone 3D tilt + live interactive mini-player */
-  var stage = document.getElementById('heroStage');
-  var phone = document.getElementById('mockPhone');
-  if (stage && phone) {
-    stage.addEventListener('mousemove', function(e){
-      var r = stage.getBoundingClientRect();
-      var dx = ((e.clientX - r.left) / r.width - 0.5) * 10;
-      var dy = ((e.clientY - r.top) / r.height - 0.5) * -10;
-      phone.style.animation = 'none';
-      phone.style.transform = 'rotateY(' + dx.toFixed(1) + 'deg) rotateX(' + dy.toFixed(1) + 'deg)';
-    });
-    stage.addEventListener('mouseleave', function(){
-      phone.style.transform = '';
-      phone.style.animation = '';
-    });
-  }
-
-  var LINES = [
-    '“窗外的雨轻轻落着，把整条旧街洗得像一页刚翻开的暖纸。”',
-    '“台灯调暗一格，把今天没说完的心事，都交给温柔的声线。”',
-    '“雨声与钢琴保持着恰好的平衡，连翻页的风都轻了下来。”',
-    '“闭上眼吧，剩下的章节，由诺眠陪你慢慢听完。”'
-  ];
-  var playing = true, lineIdx = 0, sec = 768;
-  var mpLyric = document.getElementById('mpLyric');
-  var mpBar = document.getElementById('mpBar');
-  var mpCur = document.getElementById('mpCur');
-  var mpWave = document.getElementById('mpWave');
-  var mpPlay = document.getElementById('mpPlay');
-
-  function showLine(nextIdx){
-    lineIdx = (nextIdx + LINES.length) % LINES.length;
-    mpLyric.classList.add('swap');
-    setTimeout(function(){
-      mpLyric.textContent = LINES[lineIdx];
-      mpLyric.classList.remove('swap');
-    }, 260);
-  }
-  function fmt(s){
-    var m = Math.floor(s / 60), r = s % 60;
-    return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
-  }
-  if (mpPlay) {
-    mpPlay.addEventListener('click', function(){
-      playing = !playing;
-      mpWave.classList.toggle('paused', !playing);
-    });
-    document.getElementById('mpPrev').addEventListener('click', function(){ showLine(lineIdx - 1); });
-    document.getElementById('mpNext').addEventListener('click', function(){ showLine(lineIdx + 1); });
-    setInterval(function(){
-      if (!playing) return;
-      sec = sec >= 1710 ? 720 : sec + 1;
-      mpCur.textContent = fmt(sec);
-      mpBar.style.width = ((sec / 1710) * 100).toFixed(1) + '%';
-      if (sec % 5 === 0) showLine(lineIdx + 1);
-    }, 1000);
-  }
-  /* 8. Widescreen Feature Carousel (auto-play 5s + pause on hover + swipe) */
-  var fcWrap = document.getElementById('fcWrap');
-  var fcTrack = document.getElementById('fcTrack');
-  var fcDots = Array.prototype.slice.call(document.querySelectorAll('.fc-dot'));
-  var fcIdx = 0, fcTimer = null, fcPaused = false;
-  function goSlide(n){
-    fcIdx = (n + fcDots.length) % fcDots.length;
-    fcTrack.style.transform = 'translateX(-' + (fcIdx * 100) + '%)';
-    fcDots.forEach(function(d, i){
-      d.classList.remove('on');
-      if (i === fcIdx) { void d.offsetWidth; d.classList.add('on'); }
-    });
-    clearInterval(fcTimer);
-    fcTimer = setInterval(function(){ if (!fcPaused) goSlide(fcIdx + 1); }, 5000);
-  }
-  if (fcWrap && fcTrack) {
-    fcDots.forEach(function(d){ d.addEventListener('click', function(){ goSlide(Number(d.dataset.idx)); }); });
-    document.getElementById('fcPrev').addEventListener('click', function(){ goSlide(fcIdx - 1); });
-    document.getElementById('fcNext').addEventListener('click', function(){ goSlide(fcIdx + 1); });
-    fcWrap.addEventListener('mouseenter', function(){ fcPaused = true; fcWrap.classList.add('paused'); });
-    fcWrap.addEventListener('mouseleave', function(){ fcPaused = false; fcWrap.classList.remove('paused'); });
-    var startX = 0;
-    fcTrack.addEventListener('touchstart', function(e){ startX = e.touches[0].clientX; }, { passive: true });
-    fcTrack.addEventListener('touchend', function(e){
-      var dx = e.changedTouches[0].clientX - startX;
-      if (Math.abs(dx) > 40) goSlide(dx < 0 ? fcIdx + 1 : fcIdx - 1);
-    }, { passive: true });
-    goSlide(0);
-  }
 })();
 </script>
 </body>

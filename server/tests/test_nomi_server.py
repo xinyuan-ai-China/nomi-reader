@@ -885,10 +885,10 @@ class SponsorClaimTests(ServerTestCase):
         self.assertIn("script-src 'sha256-", csp)
         html = landing.raw.decode("utf-8")
         self.assertIn('id="scenes"', html)
-        self.assertIn('id="faq"', html)
-        self.assertIn('href="docs.html"', html)
+        self.assertNotIn('href="docs.html"', html)
+        self.assertNotIn("帮助文档", html)
         for text in ("诺眠 NOMI", "本地优先", "Kokoro v1.1", "翻译听", "AI 哄睡对话",
-                     "三路混音", "平衡音量", "Jamendo", "LRCLIB", "帮助文档", "下载 APK"):
+                     "三路混音", "平衡音量", "Jamendo", "LRCLIB", "下载 APK"):
             self.assertIn(text, html)
         for retired in ("iTunes 试听", "免费试听片段", "约 30 秒"):
             self.assertNotIn(retired, html)
