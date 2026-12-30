@@ -4204,6 +4204,7 @@ footer{
     <div class="nav-links">
       <a href="#features">核心特性</a>
       <a href="#scenes">使用场景</a>
+      <a href="docs.html">帮助文档</a>
       <a href="#download">下载与支持</a>
     </div>
     <div class="nav-acts">
@@ -4477,6 +4478,8 @@ footer{
     <div class="ft-links">
       <a href="#features">核心特性</a>
       <a href="#scenes">使用场景</a>
+      <a href="docs.html">帮助文档</a>
+      <a href="#download">下载与支持</a>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/xinyuan-ai-China/nomi-reader/issues" target="_blank" rel="noopener">问题反馈</a>
     </div>
