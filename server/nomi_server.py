@@ -4220,7 +4220,7 @@ footer{
 <header class="hero">
   <div class="wrap hero-grid">
     <div>
-      <div class="eyebrow">ANDROID · v1.2.0 · AGPL-3.0 开源</div>
+      <div class="eyebrow">ANDROID · v2.0.0 · AGPL-3.0 开源</div>
       <h1>枕一页好书，<br/><em>伴月光入眠</em></h1>
       <p class="hero-desc">诺眠 NOMI 是一款为深夜聆听与纯粹阅读打造的安卓应用。内置离线高自然度 11 声线、4 大朗读模式与 AI「翻译听」开关、三路独立混音与 YouTube 级平衡音量，让每一本书都成为床头最温柔的陪伴。</p>
       <div class="hero-cta">
@@ -4445,7 +4445,7 @@ footer{
 <section id="download">
   <div class="wrap dl-grid">
     <div class="dl-card">
-      <div class="eyebrow" style="margin-bottom:14px">LATEST RELEASE · v1.2.0</div>
+      <div class="eyebrow" style="margin-bottom:14px">LATEST RELEASE · v2.0.0</div>
       <h3>立即在 Android 上开启月光聆听</h3>
       <p>安装包托管于 GitHub Releases，纯正开源构建，无冗余权限。应用内自带每 24 小时自动更新检测与镜像兜底下载。</p>
       <div class="dl-acts">
@@ -4862,7 +4862,7 @@ button{font-family:inherit;color:inherit;border:none;background:none;cursor:poin
         <h2 id="requirements">运行环境与版本</h2>
         <table>
           <tr><th>项目</th><th>说明</th></tr>
-          <tr><td>当前版本</td><td><code>v1.2.0</code>（内置每 24 小时自动检测 GitHub Releases 更新）</td></tr>
+          <tr><td>当前版本</td><td><code>v2.0.0</code>（内置每 24 小时自动检测 GitHub Releases 更新）</td></tr>
           <tr><td>支持平台</td><td>Android（支持高版本液态玻璃材质与低版本平滑降级）</td></tr>
           <tr><td>开源协议</td><td><code>AGPL-3.0</code>，源码公开于 GitHub <code>xinyuan-ai-China/nomi-reader</code></td></tr>
         </table>
