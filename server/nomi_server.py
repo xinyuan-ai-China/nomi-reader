@@ -4968,6 +4968,18 @@ button{font-family:inherit;color:inherit;border:none;background:none;cursor:poin
 
 /* Cards Grid inside Docs */
 .doc-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.op-guide{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0 22px}
+.op-step{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 14px 13px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:8px}
+.op-step .op-no{font-family:var(--mono);font-size:11px;color:var(--brand);font-weight:700;letter-spacing:.06em}
+.op-step h3{margin:0;font-size:15px}
+.op-step p{margin:0;font-size:12.5px;color:var(--text-2);line-height:1.7}
+.op-step small{font-size:11px;color:var(--text-3)}
+.op-fig{width:100%;height:auto;border-radius:12px;background:var(--fill);display:block}
+.op-flow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0 2px}
+.op-pill{font-size:11px;padding:4px 9px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-weight:600}
+.op-pill.gold{background:var(--gold-soft);color:var(--gold)}
+.op-arrow{color:var(--text-3);font-size:12px}
+@media (max-width:760px){.op-guide{grid-template-columns:1fr}}
 .doc-card{
   background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;
   transition:.2s var(--ease);cursor:pointer;
@@ -5057,6 +5069,7 @@ button{font-family:inherit;color:inherit;border:none;background:none;cursor:poin
       <div class="sb-group-title">开始使用</div>
       <button class="sb-item on" data-id="overview">诺眠 NOMI 简介</button>
       <button class="sb-item" data-id="quickstart">5 分钟快速上手</button>
+      <button class="sb-item" data-id="v2-guide">2.0 图示操作指南<i class="dot"></i></button>
       <button class="sb-item" data-id="import-cloud">导入书籍、音频与云盘 NAS</button>
     </div>
     <div class="sb-group" data-group="朗读与 AI 能力">
@@ -5123,6 +5136,274 @@ button{font-family:inherit;color:inherit;border:none;background:none;cursor:poin
           <tr><td>当前版本</td><td><code>v2.0.0</code>（内置每 24 小时自动检测 GitHub Releases 更新）</td></tr>
           <tr><td>支持平台</td><td>Android（支持高版本液态玻璃材质与低版本平滑降级）</td></tr>
           <tr><td>开源协议</td><td><code>AGPL-3.0</code>，源码公开于 GitHub <code>xinyuan-ai-China/nomi-reader</code></td></tr>
+        </table>
+      `
+    },
+    {
+      id:'v2-guide', group:'开始使用', title:'v2.0.0 图示操作指南',
+      lead:'以 2.0.0 界面为例，一图一步看懂从登录、配置 AI、导入资源到播放、发现与后台整理的核心操作。',
+      html:`
+        <h2 id="g-start">图 1 · 首次启动与登录</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>选择进入方式</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="16" y="16" width="84" height="138" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="58" cy="52" r="18" style="fill:var(--brand-soft)"/><circle cx="58" cy="52" r="8" style="fill:var(--brand)"/>
+<rect x="30" y="80" width="56" height="7" rx="3" style="fill:var(--text)"/>
+<rect x="34" y="94" width="48" height="5" rx="2" style="fill:var(--text-3)"/>
+<rect x="26" y="112" width="64" height="18" rx="9" style="fill:url(#g1)"/>
+<text x="58" y="124" text-anchor="middle" font-size="7" fill="#fff">验证并进入</text>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#8A8EFF"/><stop offset="1" stop-color="#E6B86E"/></linearGradient></defs>
+<path d="M112 84h30" stroke="var(--text-3)" stroke-width="2" stroke-dasharray="4 4"/><path d="M138 78l8 6-8 6" stroke="var(--text-3)" stroke-width="2"/>
+<rect x="154" y="16" width="150" height="138" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="168" y="30" width="122" height="24" rx="12" style="fill:var(--brand-soft)"/><text x="229" y="45" text-anchor="middle" font-size="8" style="fill:var(--brand)">游客 · 先随便听听</text>
+<rect x="168" y="64" width="122" height="24" rx="12" style="fill:var(--fill)"/><text x="229" y="79" text-anchor="middle" font-size="8" style="fill:var(--text-2)">邮箱 + 6 位验证码</text>
+<rect x="168" y="98" width="122" height="24" rx="12" style="fill:var(--gold-soft)"/><text x="229" y="113" text-anchor="middle" font-size="8" style="fill:var(--gold)">新邮箱 → 设置昵称</text>
+<text x="168" y="140" font-size="7" style="fill:var(--text-3)">已有账号验证后直接进入首页</text>
+</svg>
+            <div class="op-flow"><span class="op-pill">启动页</span><span class="op-arrow">→</span><span class="op-pill">邮箱登录</span><span class="op-arrow">→</span><span class="op-pill gold">设置昵称</span></div>
+            <p>不想登录就点「先随便听听（游客）」；登录仅需邮箱 + 6 位验证码，已有账号直接进入，新邮箱才会弹出「给自己取个名字吧」（0/30 字，可先跳过）。</p>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>登录失败时看哪里</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="16" y="16" width="84" height="138" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="58" cy="52" r="18" style="fill:var(--brand-soft)"/><circle cx="58" cy="52" r="8" style="fill:var(--brand)"/>
+<rect x="30" y="80" width="56" height="7" rx="3" style="fill:var(--text)"/>
+<rect x="34" y="94" width="48" height="5" rx="2" style="fill:var(--text-3)"/>
+<rect x="26" y="112" width="64" height="18" rx="9" style="fill:url(#g1)"/>
+<text x="58" y="124" text-anchor="middle" font-size="7" fill="#fff">验证并进入</text>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#8A8EFF"/><stop offset="1" stop-color="#E6B86E"/></linearGradient></defs>
+<path d="M112 84h30" stroke="var(--text-3)" stroke-width="2" stroke-dasharray="4 4"/><path d="M138 78l8 6-8 6" stroke="var(--text-3)" stroke-width="2"/>
+<rect x="154" y="16" width="150" height="138" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="168" y="30" width="122" height="24" rx="12" style="fill:var(--brand-soft)"/><text x="229" y="45" text-anchor="middle" font-size="8" style="fill:var(--brand)">游客 · 先随便听听</text>
+<rect x="168" y="64" width="122" height="24" rx="12" style="fill:var(--fill)"/><text x="229" y="79" text-anchor="middle" font-size="8" style="fill:var(--text-2)">邮箱 + 6 位验证码</text>
+<rect x="168" y="98" width="122" height="24" rx="12" style="fill:var(--gold-soft)"/><text x="229" y="113" text-anchor="middle" font-size="8" style="fill:var(--gold)">新邮箱 → 设置昵称</text>
+<text x="168" y="140" font-size="7" style="fill:var(--text-3)">已有账号验证后直接进入首页</text>
+</svg>
+            <p>只有真实失败时表单下方才出现 <strong>warn-soft 轻提示条</strong>；正常状态页面保持干净。验证码发送冷却 60 秒，验证码 10 分钟内有效。</p>
+            <small>邮箱错误、验证码格式错误、网络超时/解析失败/安全连接中断都会用自然短句提示。</small>
+          </div>
+        </div>
+
+        <h2 id="g-ai">图 2 · 配置 AI API Key 与 3 槽位</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>进入高级与开发者</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="290" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="28" y="36" font-size="9" style="fill:var(--text-3)">我的 → 设置 → 高级与开发者</text>
+<rect x="28" y="46" width="68" height="24" rx="8" style="fill:var(--brand-soft)"/><text x="62" y="61" text-anchor="middle" font-size="8" style="fill:var(--brand)">AI 模型</text>
+<rect x="102" y="46" width="68" height="24" rx="8" style="fill:var(--fill)"/><text x="136" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">朗读引擎</text>
+<rect x="176" y="46" width="50" height="24" rx="8" style="fill:var(--fill)"/><text x="201" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">在线曲库</text>
+<rect x="232" y="46" width="56" height="24" rx="8" style="fill:var(--fill)"/><text x="260" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">书稿整理</text>
+<rect x="28" y="80" width="122" height="30" rx="8" style="fill:var(--brand-soft)"/><circle cx="42" cy="95" r="4" fill="#43CA93"/><text x="52" y="98" font-size="8" style="fill:var(--text)">模型 1 · 使用中</text>
+<rect x="158" y="80" width="122" height="30" rx="8" style="fill:var(--fill)"/><circle cx="172" cy="95" r="4" fill="#E6B86E"/><text x="182" y="98" font-size="8" style="fill:var(--text-2)">模型 2 · 备用</text>
+<rect x="28" y="118" width="130" height="24" rx="8" style="fill:var(--gold-soft)"/><text x="93" y="133" text-anchor="middle" font-size="8" style="fill:var(--gold)">未配置 Key → 一键前往配置</text>
+<text x="166" y="134" font-size="7" style="fill:var(--text-3)">非会员仅 1 个模型槽位可用</text>
+</svg>
+            <div class="op-flow"><span class="op-pill">我的</span><span class="op-arrow">→</span><span class="op-pill">设置</span><span class="op-arrow">→</span><span class="op-pill">高级与开发者</span><span class="op-arrow">→</span><span class="op-pill gold">AI 模型</span></div>
+            <p>顶部 4 个分段 Tab 分别为<strong>朗读引擎 / AI 模型 / 在线曲库 / 书稿整理</strong>，每次只展示一个模块。模型 1 / 2 / 3 槽位第二行显示「使用中 / 备用 / 未配置」，点开切换表单，底部可开关「调用前自检」与「API 故障自动切换」。</p>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>未配置 Key 会被统一拦截</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="290" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="28" y="36" font-size="9" style="fill:var(--text-3)">我的 → 设置 → 高级与开发者</text>
+<rect x="28" y="46" width="68" height="24" rx="8" style="fill:var(--brand-soft)"/><text x="62" y="61" text-anchor="middle" font-size="8" style="fill:var(--brand)">AI 模型</text>
+<rect x="102" y="46" width="68" height="24" rx="8" style="fill:var(--fill)"/><text x="136" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">朗读引擎</text>
+<rect x="176" y="46" width="50" height="24" rx="8" style="fill:var(--fill)"/><text x="201" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">在线曲库</text>
+<rect x="232" y="46" width="56" height="24" rx="8" style="fill:var(--fill)"/><text x="260" y="61" text-anchor="middle" font-size="8" style="fill:var(--text-2)">书稿整理</text>
+<rect x="28" y="80" width="122" height="30" rx="8" style="fill:var(--brand-soft)"/><circle cx="42" cy="95" r="4" fill="#43CA93"/><text x="52" y="98" font-size="8" style="fill:var(--text)">模型 1 · 使用中</text>
+<rect x="158" y="80" width="122" height="30" rx="8" style="fill:var(--fill)"/><circle cx="172" cy="95" r="4" fill="#E6B86E"/><text x="182" y="98" font-size="8" style="fill:var(--text-2)">模型 2 · 备用</text>
+<rect x="28" y="118" width="130" height="24" rx="8" style="fill:var(--gold-soft)"/><text x="93" y="133" text-anchor="middle" font-size="8" style="fill:var(--gold)">未配置 Key → 一键前往配置</text>
+<text x="166" y="134" font-size="7" style="fill:var(--text-3)">非会员仅 1 个模型槽位可用</text>
+</svg>
+            <p>选择<strong>扮演读书 / 说书 / 哄睡故事 / 翻译听</strong>前必须先配置 API Key；未配置时会弹窗拦截并提供一键<strong>「前往配置 AI API Key」</strong>。非会员仅可使用 1 个模型槽位，PRO 可解锁全部 3 个槽位。</p>
+            <small>切换槽位前表单草稿自动保留，保存后点击「测试当前槽位模型连通性」验证。</small>
+          </div>
+        </div>
+
+        <h2 id="g-import">图 3 · 导入书籍、音频与继续聆听</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>资产页四个入口</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="92" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="24" y="34" font-size="8" style="fill:var(--text)">资产</text>
+<rect x="24" y="46" width="30" height="34" rx="6" style="fill:#4654C9"/><rect x="60" y="46" width="34" height="34" rx="6" style="fill:#B85478"/>
+<text x="24" y="92" font-size="6" style="fill:var(--text-3)">导入书籍</text><text x="60" y="92" font-size="6" style="fill:var(--gold)">白噪声</text>
+<rect x="24" y="104" width="72" height="20" rx="7" style="fill:var(--fill)"/><text x="60" y="117" text-anchor="middle" font-size="7" style="fill:var(--text-2)">云盘 · NAS</text>
+<text x="24" y="142" font-size="6" style="fill:var(--text-3)">支持 EPUB / TXT / 音频</text>
+<path d="M116 84h24" stroke="var(--text-3)" stroke-width="2"/><path d="M136 78l8 6-8 6" stroke="var(--text-3)" stroke-width="2"/>
+<rect x="150" y="14" width="154" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="162" y="26" width="130" height="44" rx="10" style="fill:var(--brand-soft)"/>
+<text x="174" y="43" font-size="8" style="fill:var(--brand)">继续聆听</text><text x="174" y="56" font-size="7" style="fill:var(--text-2)">继续上一章 · 自动续播</text>
+<rect x="162" y="80" width="130" height="20" rx="7" style="fill:var(--fill)"/><text x="227" y="93" text-anchor="middle" font-size="7" style="fill:var(--text-2)">音频 · 音乐库</text>
+<rect x="162" y="108" width="130" height="20" rx="7" style="fill:var(--fill)"/><text x="227" y="121" text-anchor="middle" font-size="7" style="fill:var(--text-2)">AI 哄睡对话资产 · 哄睡专享</text>
+<text x="162" y="144" font-size="6" style="fill:var(--text-3)">导入同时校验 MIME 与扩展名</text>
+</svg>
+            <div class="op-flow"><span class="op-pill">资产</span><span class="op-arrow">→</span><span class="op-pill">导入书籍</span><span class="op-pill">导入音频</span><span class="op-pill gold">白噪声</span><span class="op-pill">记忆书签</span></div>
+            <p>「继续聆听」主卡会记住上一本书与章节；AI 哄睡对话会以「哄睡专享」资产出现在书架，云盘 · NAS 入口支持 WebDAV / HTTP 目录 / JSON 列表。</p>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>导入校验与音频资产</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="92" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="24" y="34" font-size="8" style="fill:var(--text)">资产</text>
+<rect x="24" y="46" width="30" height="34" rx="6" style="fill:#4654C9"/><rect x="60" y="46" width="34" height="34" rx="6" style="fill:#B85478"/>
+<text x="24" y="92" font-size="6" style="fill:var(--text-3)">导入书籍</text><text x="60" y="92" font-size="6" style="fill:var(--gold)">白噪声</text>
+<rect x="24" y="104" width="72" height="20" rx="7" style="fill:var(--fill)"/><text x="60" y="117" text-anchor="middle" font-size="7" style="fill:var(--text-2)">云盘 · NAS</text>
+<text x="24" y="142" font-size="6" style="fill:var(--text-3)">支持 EPUB / TXT / 音频</text>
+<path d="M116 84h24" stroke="var(--text-3)" stroke-width="2"/><path d="M136 78l8 6-8 6" stroke="var(--text-3)" stroke-width="2"/>
+<rect x="150" y="14" width="154" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="162" y="26" width="130" height="44" rx="10" style="fill:var(--brand-soft)"/>
+<text x="174" y="43" font-size="8" style="fill:var(--brand)">继续聆听</text><text x="174" y="56" font-size="7" style="fill:var(--text-2)">继续上一章 · 自动续播</text>
+<rect x="162" y="80" width="130" height="20" rx="7" style="fill:var(--fill)"/><text x="227" y="93" text-anchor="middle" font-size="7" style="fill:var(--text-2)">音频 · 音乐库</text>
+<rect x="162" y="108" width="130" height="20" rx="7" style="fill:var(--fill)"/><text x="227" y="121" text-anchor="middle" font-size="7" style="fill:var(--text-2)">AI 哄睡对话资产 · 哄睡专享</text>
+<text x="162" y="144" font-size="6" style="fill:var(--text-3)">导入同时校验 MIME 与扩展名</text>
+</svg>
+            <p>导入时会同时校验 <strong>MIME 类型与扩展名</strong>，拒绝伪装文件；音频进入「本地音乐库」后可在聆听页切到「音乐」查看信息、歌词与曲库。</p>
+            <small>旧版 iTunes 30 秒试听已移除，在线音乐仅保留助眠 / 轻音乐 / 古典合规乐库。</small>
+          </div>
+        </div>
+
+        <h2 id="g-player">图 4 · 播放页、模式门禁与歌词</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>朗读 / 音乐对称控制舱</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="12" width="292" height="146" rx="14" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="30" cy="28" r="8" style="fill:var(--fill)"/><rect x="116" y="21" width="88" height="14" rx="7" style="fill:var(--brand-soft)"/>
+<text x="160" y="31" text-anchor="middle" font-size="7" style="fill:var(--brand)">朗读  ｜  音乐</text>
+<circle cx="292" cy="28" r="8" style="fill:var(--fill)"/>
+<rect x="126" y="44" width="72" height="72" rx="12" style="fill:#4654C9"/><rect x="136" y="56" width="52" height="6" rx="3" fill="#fff" opacity=".7"/><rect x="136" y="96" width="34" height="5" rx="2" fill="#fff" opacity=".45"/>
+<rect x="72" y="122" width="180" height="30" rx="12" style="fill:var(--fill);stroke:var(--line)"/>
+<rect x="86" y="130" width="152" height="3" rx="1.5" fill="url(#g2)"/><defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#8A8EFF"/><stop offset="1" stop-color="#E6B86E"/></linearGradient></defs>
+<circle cx="140" cy="144" r="8" style="fill:var(--brand)"/><text x="140" y="147" text-anchor="middle" font-size="7" fill="#fff">▶</text>
+<text x="44" y="58" font-size="7" style="fill:var(--text-3)">上/下一段</text><text x="256" y="58" font-size="7" style="fill:var(--text-3)">更多</text>
+<text x="44" y="76" font-size="7" style="fill:var(--text-3)">3 行渐隐</text><text x="42" y="88" font-size="6" style="fill:var(--text-3)">点歌词全屏</text>
+<text x="218" y="82" font-size="7" style="fill:var(--text-3)">字号 A- A+</text><text x="218" y="94" font-size="6" style="fill:var(--text-3)">时间偏移校准</text>
+</svg>
+            <p>顶栏固定为「收起 + 朗读｜音乐页签 + 三点」；封面 1:1 圆角 24dp 带底部光晕；底部液态玻璃控制舱包含进度条、等宽时间和上一段 / 播放 / 下一段。</p>
+            <div class="op-flow"><span class="op-pill">朗读 4 工具</span><span class="op-arrow">·</span><span class="op-pill gold">目录 / 声线 / 混音 / 定时</span></div>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>3 行渐隐与全屏歌词</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="12" width="292" height="146" rx="14" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="30" cy="28" r="8" style="fill:var(--fill)"/><rect x="116" y="21" width="88" height="14" rx="7" style="fill:var(--brand-soft)"/>
+<text x="160" y="31" text-anchor="middle" font-size="7" style="fill:var(--brand)">朗读  ｜  音乐</text>
+<circle cx="292" cy="28" r="8" style="fill:var(--fill)"/>
+<rect x="126" y="44" width="72" height="72" rx="12" style="fill:#4654C9"/><rect x="136" y="56" width="52" height="6" rx="3" fill="#fff" opacity=".7"/><rect x="136" y="96" width="34" height="5" rx="2" fill="#fff" opacity=".45"/>
+<rect x="72" y="122" width="180" height="30" rx="12" style="fill:var(--fill);stroke:var(--line)"/>
+<rect x="86" y="130" width="152" height="3" rx="1.5" fill="url(#g2)"/><defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#8A8EFF"/><stop offset="1" stop-color="#E6B86E"/></linearGradient></defs>
+<circle cx="140" cy="144" r="8" style="fill:var(--brand)"/><text x="140" y="147" text-anchor="middle" font-size="7" fill="#fff">▶</text>
+<text x="44" y="58" font-size="7" style="fill:var(--text-3)">上/下一段</text><text x="256" y="58" font-size="7" style="fill:var(--text-3)">更多</text>
+<text x="44" y="76" font-size="7" style="fill:var(--text-3)">3 行渐隐</text><text x="42" y="88" font-size="6" style="fill:var(--text-3)">点歌词全屏</text>
+<text x="218" y="82" font-size="7" style="fill:var(--text-3)">字号 A- A+</text><text x="218" y="94" font-size="6" style="fill:var(--text-3)">时间偏移校准</text>
+</svg>
+            <p>中间文字为舒朗 3 行渐隐视窗；点击中间歌词进入真全屏沉浸式歌词，支持自动居中滚动、逐字落笔高亮与底部<strong>字号 A- / A+</strong>、<strong>时间偏移校准条</strong>。音乐工具行改为「歌单」直达歌单选择页。</p>
+            <small>非通读 AI 模式只显示当前 1 句（隐私单句），不展示完整改编文稿。</small>
+          </div>
+        </div>
+
+        <h2 id="g-sound">图 5 · 声线、混音与月相睡眠定时</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>声线面板分组</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="142" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="26" y="34" font-size="8" style="fill:var(--text)">选择声线</text>
+<rect x="26" y="44" width="34" height="16" rx="8" style="fill:var(--brand-soft)"/><text x="43" y="55" text-anchor="middle" font-size="6" style="fill:var(--brand)">全部</text>
+<rect x="64" y="44" width="30" height="16" rx="8" style="fill:var(--fill)"/><text x="79" y="55" text-anchor="middle" font-size="6" style="fill:var(--text-2)">女声</text>
+<rect x="98" y="44" width="30" height="16" rx="8" style="fill:var(--fill)"/><text x="113" y="55" text-anchor="middle" font-size="6" style="fill:var(--text-2)">男声</text>
+<rect x="26" y="68" width="116" height="16" rx="8" style="fill:var(--fill)"/><text x="84" y="79" text-anchor="middle" font-size="6" style="fill:var(--text-2)">外文声线</text>
+<rect x="26" y="94" width="116" height="24" rx="8" style="fill:var(--brand-soft)"/><text x="84" y="109" text-anchor="middle" font-size="7" style="fill:var(--brand)">系统 TTS 时隐藏声线列表</text>
+<text x="26" y="140" font-size="6" style="fill:var(--text-3)">仅保留语速 / 音高</text>
+<rect x="170" y="14" width="136" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="238" cy="54" r="28" style="fill:var(--fill);stroke:var(--brand)" stroke-width="4"/><text x="238" y="58" text-anchor="middle" font-size="10" style="fill:var(--text)">30:00</text>
+<rect x="184" y="96" width="108" height="18" rx="9" style="fill:var(--brand-soft)"/><text x="238" y="108" text-anchor="middle" font-size="6" style="fill:var(--brand)">月相定时 · 可手打分钟</text>
+<text x="238" y="132" text-anchor="middle" font-size="6" style="fill:var(--text-3)">三路混音 · 平衡音量</text>
+</svg>
+            <div class="op-flow"><span class="op-pill">全部</span><span class="op-pill">中文女声</span><span class="op-pill">中文男声</span><span class="op-pill gold">外文声线</span></div>
+            <p>非系统 TTS 时显示 4 枚分组胶囊；选中「系统朗读」后内置声线列表、分组胶囊与 PRO 自定义全部隐藏，仅保留语速 / 音高，且「扮演读书」不可选。</p>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>混音与定时</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="142" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<text x="26" y="34" font-size="8" style="fill:var(--text)">选择声线</text>
+<rect x="26" y="44" width="34" height="16" rx="8" style="fill:var(--brand-soft)"/><text x="43" y="55" text-anchor="middle" font-size="6" style="fill:var(--brand)">全部</text>
+<rect x="64" y="44" width="30" height="16" rx="8" style="fill:var(--fill)"/><text x="79" y="55" text-anchor="middle" font-size="6" style="fill:var(--text-2)">女声</text>
+<rect x="98" y="44" width="30" height="16" rx="8" style="fill:var(--fill)"/><text x="113" y="55" text-anchor="middle" font-size="6" style="fill:var(--text-2)">男声</text>
+<rect x="26" y="68" width="116" height="16" rx="8" style="fill:var(--fill)"/><text x="84" y="79" text-anchor="middle" font-size="6" style="fill:var(--text-2)">外文声线</text>
+<rect x="26" y="94" width="116" height="24" rx="8" style="fill:var(--brand-soft)"/><text x="84" y="109" text-anchor="middle" font-size="7" style="fill:var(--brand)">系统 TTS 时隐藏声线列表</text>
+<text x="26" y="140" font-size="6" style="fill:var(--text-3)">仅保留语速 / 音高</text>
+<rect x="170" y="14" width="136" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<circle cx="238" cy="54" r="28" style="fill:var(--fill);stroke:var(--brand)" stroke-width="4"/><text x="238" y="58" text-anchor="middle" font-size="10" style="fill:var(--text)">30:00</text>
+<rect x="184" y="96" width="108" height="18" rx="9" style="fill:var(--brand-soft)"/><text x="238" y="108" text-anchor="middle" font-size="6" style="fill:var(--brand)">月相定时 · 可手打分钟</text>
+<text x="238" y="132" text-anchor="middle" font-size="6" style="fill:var(--text-3)">三路混音 · 平衡音量</text>
+</svg>
+            <p>混音面板含音乐 / 白噪声 / 朗读三路推子、6 条白噪声与<strong>「平衡音量（响度稳定）」</strong>开关；睡眠定时采用月相渐变圆环，预设胶囊、步进按钮与手打分钟数实时联动。</p>
+            <small>锁屏和深度休眠期间使用单调时钟，定时结束可自动渐弱或退出。</small>
+          </div>
+        </div>
+
+        <h2 id="g-discover">图 6 · 发现页、封面与后台书稿整理</h2>
+        <div class="op-guide">
+          <div class="op-step">
+            <span class="op-no">STEP 01</span>
+            <h3>发现页高级筛选与 AI 对话</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="292" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="28" y="26" width="76" height="18" rx="9" style="fill:var(--gold-soft)"/><text x="66" y="38" text-anchor="middle" font-size="7" style="fill:var(--gold)">高级搜索</text>
+<rect x="112" y="26" width="42" height="18" rx="9" style="fill:var(--fill)"/><text x="133" y="38" text-anchor="middle" font-size="6" style="fill:var(--text-2)">公版书</text>
+<rect x="158" y="26" width="42" height="18" rx="9" style="fill:var(--fill)"/><text x="179" y="38" text-anchor="middle" font-size="6" style="fill:var(--text-2)">音乐</text>
+<rect x="204" y="26" width="86" height="18" rx="9" style="fill:var(--brand-soft)"/><text x="247" y="38" text-anchor="middle" font-size="6" style="fill:var(--brand)">仅开放授权</text>
+<rect x="28" y="58" width="120" height="38" rx="10" style="fill:var(--fill)"/><text x="88" y="74" text-anchor="middle" font-size="7" style="fill:var(--text)">封面加载</text><text x="88" y="85" text-anchor="middle" font-size="6" style="fill:var(--text-3)">直连 → /api/cover 兜底</text>
+<rect x="160" y="58" width="130" height="38" rx="10" style="fill:var(--brand-soft)"/><text x="225" y="74" text-anchor="middle" font-size="7" style="fill:var(--brand)">AI 哄睡对话</text><text x="225" y="85" text-anchor="middle" font-size="6" style="fill:var(--text-2)">放在列表底部 · 不遮挡</text>
+<rect x="28" y="108" width="262" height="26" rx="9" style="fill:var(--gold-soft)"/><text x="159" y="125" text-anchor="middle" font-size="7" style="fill:var(--gold)">书稿整理：后台任务 · 暂停 / 继续 / 停止 · 实时进度</text>
+</svg>
+            <p>搜索框右侧唯一 filter 圆钮展开「高级搜索 / 筛选」内联卡片，类型 / 来源为两行紧凑胶囊，支持仅开放授权与 AI 增强；列表底部固定「AI 哄睡对话」长条且不遮挡卡片，摘要仅显示「公开读物 · 共 N 条」。</p>
+          </div>
+          <div class="op-step">
+            <span class="op-no">STEP 02</span>
+            <h3>书稿整理后台任务</h3>
+            <svg class="op-fig" viewBox="0 0 320 170" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="320" height="170" rx="14" style="fill:var(--fill)"/>
+<rect x="14" y="14" width="292" height="142" rx="12" style="fill:var(--card);stroke:var(--line)"/>
+<rect x="28" y="26" width="76" height="18" rx="9" style="fill:var(--gold-soft)"/><text x="66" y="38" text-anchor="middle" font-size="7" style="fill:var(--gold)">高级搜索</text>
+<rect x="112" y="26" width="42" height="18" rx="9" style="fill:var(--fill)"/><text x="133" y="38" text-anchor="middle" font-size="6" style="fill:var(--text-2)">公版书</text>
+<rect x="158" y="26" width="42" height="18" rx="9" style="fill:var(--fill)"/><text x="179" y="38" text-anchor="middle" font-size="6" style="fill:var(--text-2)">音乐</text>
+<rect x="204" y="26" width="86" height="18" rx="9" style="fill:var(--brand-soft)"/><text x="247" y="38" text-anchor="middle" font-size="6" style="fill:var(--brand)">仅开放授权</text>
+<rect x="28" y="58" width="120" height="38" rx="10" style="fill:var(--fill)"/><text x="88" y="74" text-anchor="middle" font-size="7" style="fill:var(--text)">封面加载</text><text x="88" y="85" text-anchor="middle" font-size="6" style="fill:var(--text-3)">直连 → /api/cover 兜底</text>
+<rect x="160" y="58" width="130" height="38" rx="10" style="fill:var(--brand-soft)"/><text x="225" y="74" text-anchor="middle" font-size="7" style="fill:var(--brand)">AI 哄睡对话</text><text x="225" y="85" text-anchor="middle" font-size="6" style="fill:var(--text-2)">放在列表底部 · 不遮挡</text>
+<rect x="28" y="108" width="262" height="26" rx="9" style="fill:var(--gold-soft)"/><text x="159" y="125" text-anchor="middle" font-size="7" style="fill:var(--gold)">书稿整理：后台任务 · 暂停 / 继续 / 停止 · 实时进度</text>
+</svg>
+            <p>在「高级与开发者 → 书稿整理」选择书籍与朗读模式后开始整理；任务在进程级后台运行，退出页面继续执行，可实时查看进度并<strong>暂停 / 继续 / 停止</strong>。</p>
+            <small>封面直连失败会自动走官方 /api/cover 白名单缓存代理；不覆盖原始 EPUB / TXT 文件。</small>
+          </div>
+        </div>
+
+        <h2 id="g-more">图 7 · 主题、缓存、音乐页与 PRO</h2>
+        <table>
+          <tr><th>操作</th><th>路径</th><th>v2.0.0 要点</th></tr>
+          <tr><td>切换主题</td><td>我的 → 设置 → 通用 → 外观</td><td>深夜枕书 / 暖纸日间 / 跟随系统 +「中国新年 · 岁朝朱金」「圣诞冬夜 · 松杉壁炉」护眼暗调</td></tr>
+          <tr><td>缓存管理</td><td>设置 → 账户与数据 → 缓存管理</td><td>AI 改编与翻译听译文缓存 + 云端语音缓存分开统计，可设自动清理</td></tr>
+          <tr><td>音乐页切换</td><td>聆听 → 音乐（或播放页三点 / 歌词 / 曲库）</td><td>顶部「信息 / 歌词·曲库」与「歌曲信息」按钮 100% 切换；空曲库显示「暂无正在播放的歌曲 + 去本地曲库」</td></tr>
+          <tr><td>PRO 赞助</td><td>我的 → NOMI PRO 卡片</td><td>黑金琥珀弹层，¥60/年（推荐）· ¥6.6/月 · 我有会员兑换码 · 先不赞助</td></tr>
+          <tr><td>自动更新</td><td>关于诺眠 → 检查更新</td><td>每 24 小时节流检测 GitHub Releases，应用内下载 + 镜像 / 浏览器兜底</td></tr>
         </table>
       `
     },
