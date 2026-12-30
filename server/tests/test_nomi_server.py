@@ -876,6 +876,7 @@ class SponsorClaimTests(ServerTestCase):
         self.assertEqual(self.api("GET", "/api/v1/admin/sponsor-claims").status, 401)
 
     def test_sponsor_copy_and_pages(self) -> None:
+        """v5 官网首页（index.html）与三栏帮助文档（docs.html）的文案、互链与 CSP 哈希。"""
         landing = self.api("GET", "/")
         self.assertEqual(landing.status, 200)
         self.assertIn("text/html", landing.headers.get("content-type", ""))
@@ -883,29 +884,43 @@ class SponsorClaimTests(ServerTestCase):
         self.assertIn("default-src 'none'", csp)
         self.assertIn("script-src 'sha256-", csp)
         html = landing.raw.decode("utf-8")
-        for text in ("自愿", "个人收款码", "备注码", "绝大部分功能", "人工核对", "不开 PRO"):
+        self.assertIn('id="scenes"', html)
+        self.assertIn('id="faq"', html)
+        self.assertIn('href="docs.html"', html)
+        for text in ("诺眠 NOMI", "本地优先", "Kokoro v1.1", "翻译听", "AI 哄睡对话",
+                     "三路混音", "平衡音量", "Jamendo", "LRCLIB", "帮助文档", "下载 APK"):
             self.assertIn(text, html)
-        # v1.1.0 copy: cloud drive / NAS import, logout isolation, discover AI & licence labels.
-        for text in ("v1.1.0", "云盘 / NAS", "退出登录", "授权待核实", "AI 增强", "其他账号无法查看"):
-            self.assertIn(text, html)
-        self.assertNotIn("卖惨", html)
-        # Landing page rewrite: real book-cover SVG (not the app icon stretched),
-        # six feature cards in an auto-playing carousel, no old English kickers/emoji.
-        self.assertIn('id="featureCarousel"', html)
-        self.assertEqual(html.count('class="card car-slide"'), 6)
-        self.assertIn('<div class="cover">\n          <svg', html)
-        self.assertNotIn('<div class="cover"><img', html)
-        for retired in ("Made for quiet moments", "Core experience", "Interface preview",
-                        "轻轻读进梦里", "今晚，换一种方式读完一本书", "🤍", "🎉"):
+        for retired in ("iTunes 试听", "免费试听片段", "约 30 秒"):
             self.assertNotIn(retired, html)
-        # The inline carousel script must match the CSP hash byte-for-byte.
-        m = re.search(r'<script>(.*?)</script>', html, re.S)
+        self.assertNotIn("卖惨", html)
+        # Home inline script hash must match CSP byte-for-byte.
+        m = re.search(r"<script>(.*?)</script>", html, re.S)
         self.assertIsNotNone(m)
         digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode("ascii")
         self.assertIn("script-src 'sha256-%s'" % digest, csp)
+        # Index page uses the real PNG logo (data URI), not the old stretched /icon.png cover.
+        self.assertNotIn('<div class="cover"><img', html)
+
+        for docs_path in ("/docs.html", "/docs/", "/docs/index.html"):
+            docs = self.api("GET", docs_path)
+            self.assertEqual(docs.status, 200, docs_path)
+            self.assertIn("text/html", docs.headers.get("content-type", ""))
+            dcsp = docs.headers.get("content-security-policy", "")
+            self.assertIn("default-src 'none'", dcsp)
+            self.assertIn("script-src 'sha256-", dcsp)
+            dhtml = docs.raw.decode("utf-8")
+            self.assertIn('href="index.html"', dhtml)
+            self.assertIn("返回官网", dhtml)
+            self.assertIn("本页目录", dhtml)
+            for text in ("帮助文档", "诺眠 NOMI", "系统 TTS", "翻译听", "AI 模型"):
+                self.assertIn(text, dhtml)
+            dm = re.search(r"<script>(.*?)</script>", dhtml, re.S)
+            self.assertIsNotNone(dm)
+            ddigest = base64.b64encode(hashlib.sha256(dm.group(1).encode("utf-8")).digest()).decode("ascii")
+            self.assertIn("script-src 'sha256-%s'" % ddigest, dcsp)
+
         admin = self.api("GET", "/admin").raw.decode("utf-8")
         self.assertIn("个人收款码赞助", admin)
-
 
 class AdminTests(ServerTestCase):
     ADMIN = "test-admin-token-123"
