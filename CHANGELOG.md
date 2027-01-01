@@ -2,13 +2,14 @@
 
 ## v2.0.1（2027-01-01，versionCode 20001 · 本地整改包）
 
-> 版本号 **2.0.1 / versionCode 20001**（`AndroidManifest.xml`、`BuildInfo.java` 同步）。本地包 `apk/nomi-2.0.1.apk`（169,009,334 字节，SHA-256 `8076E07668A679AC1F322B451E909AD700BC7247B4442E5D1D2D0F8CF5C1E009`，`apk/debug.keystore` 签名，可直接覆盖升级）；`apk/nomi-2.0.0.apk` 与 `apk/nomi-2.0.0-activity.apk` 保留不动。本版本 App 源码与 APK 仅本地构建，不提交仓库；官网与 GitHub Releases 展示版本仍为 v2.0.0。
+> 版本号 **2.0.1 / versionCode 20001**（`AndroidManifest.xml`、`BuildInfo.java` 同步）。本地包 `apk/nomi-2.0.1.apk`（169,009,334 字节，SHA-256 `1607A268C7A32B87A61C2E85A4CA34A41E3D2E719D78858429133BF085FE94BF`，`apk/debug.keystore` 签名，可直接覆盖升级）；`apk/nomi-2.0.0.apk` 与 `apk/nomi-2.0.0-activity.apk` 保留不动。本版本 App 源码与 APK 仅本地构建，不提交仓库；官网与 GitHub Releases 展示版本仍为 v2.0.0。
 
 ### 服务端与后台
 - **兑换码不可设置永久**：`POST /api/v1/admin/redeem-codes` 必须携带晚于当前时间的毫秒时间戳 `expiresAt`，缺失 / `0` / 过去时间 / 布尔值 / 非整数统一返回 `400 invalid_expires`（「必须设置兑换码有效期（毫秒时间戳），不支持永久有效」）。
 - **历史永久码自动失效**：`expires_at <= 0` 的兑换码一律按已过期处理（列表派生状态为 `expired`，兑换返回 `400 redeem_expired`）；服务启动自检与后台「校验并修复兑换记录」会将其置为当前时间失效，并在结果中返回 `expiredPermanentCodes`。
 - **后台表单**：有效天数改为必填（1–3650 天，默认 30），移除「0 = 永久」「永久有效」选项与话术，生成时始终发送 `expiresAt`；最近生成批次与列表展示有效至时间。
-- **测试与文档**：`server/tests/test_nomi_server.py` 43 项测试全部通过（新增有限有效期、历史永久码失效与 `/auth/me` 实时 PRO 状态用例）；同步更新 `server/ADMIN_GUIDE.md`、`docs/account-sync-api.md`。
+- **云同步服务端强制校验 PRO**：新增 `_pro_required()`，`GET /api/v1/sync` 与 `PUT /api/v1/sync` 每次请求都按服务器当前时间校验 `users.pro_until > now`；未登录返回 `401 unauthorized`，已登录但当前不是 PRO 返回 `403 pro_required`（「该功能为 NOMI PRO 权益，请先开通或兑换会员」），读写均拒绝且不改动云端数据；到期边界 `pro_until == now` 视为过期。兑换码、微信支付、个人收款码赞助、后台补发 / 撤销与到期均在下一次请求即时生效。
+- **测试与文档**：`server/tests/test_nomi_server.py` 44 项测试全部通过（新增 `SyncProTests.test_sync_requires_pro_confirmed_by_server`，覆盖未登录、非 PRO 读写拒绝、兑换后放行、到期边界、后台补发恢复与撤销后立即拒绝；另含有限有效期、历史永久码失效与 `/auth/me` 实时 PRO 状态用例）；同步更新 `server/ADMIN_GUIDE.md`、`docs/account-sync-api.md`。
 
 ### App 会员体验（仅已充值 / PRO 生效中用户可见差异）
 - **会员状态实时以服务端为准**：点开黑金会员卡 / 会员页（含关于页会员入口）时，已登录账号先请求 `GET /api/v1/auth/me`，由服务端按当前时间实时计算并返回 `proActive` / `proUntil`；拿到结果后更新本地缓存再渲染页面，因此后台补发、撤销、到期或其它设备开通都会立即反映。仅在网络异常时才回退显示本机缓存并提示。服务端接口测试新增 `test_auth_me_reads_current_pro_status`，验证同一有效会话在 PRO 到期后立即读取为 `proActive: false`。
@@ -16,9 +17,14 @@
 - **续费口径**：已开通用户的按钮与提示改为「续费 ¥60 / 年」「续费 ¥6.6 / 月」「我有会员兑换码（续费顺延）」「兑换并续费」，说明续费天数从当前到期时间起顺延、不自动续费 / 扣款、到期自动回到免费版；未开通用户页面与文案保持原样。
 - **整卡可点**：我的页黑金会员卡整卡可点开会员弹层；关于页会员入口对已开通用户显示「会员与续费」。
 
+### App 服务端权威 PRO 校验
+- **只认服务端 `proActive`**：`MeTab.isProActive` 及会员相关判断不再用设备本地时钟比较 `p.proUntil`，只读服务端 `/auth/me` 按当前时间计算的 `proActive`；服务端仍生效但本机时钟超前时，剩余天数至少显示 1 天。
+- **实时确认入口**：新增 `MeTab.requireServerPro`，先显示「正在向服务器确认会员状态…」并请求 `GET /auth/me`，仅当服务端返回 `proActive=true` 才放行；网络异常拒绝进入并提示「无法向服务器确认会员状态，请检查网络后重试」。已接入云盘 / NAS 导入、AI 音乐入口与打开、AI 哄睡多组对话、专属声线试听 / 选择、同步类型选择 / 保存、多模型槽位与 nomi_tts 选择 / 编辑等入口。
+- **`SyncClient` 行为**：账号云同步不再用本地缓存预拦截，直接请求 `/api/v1/sync` 由服务端裁决；收到 `403 pro_required` 时展示服务端提示并刷新 `GET /auth/me` 更新缓存。WebDAV / 自定义 HTTP 上传 / 拉取前先调用 `GET /auth/me` 由服务端确认 PRO。
+
 ### 本地验证
 - 签名校验：`apksigner verify -v --print-certs` 通过（v2 / v3 签名，证书 `CN=Zhenshu Debug, O=Zhenshu, C=CN`，SHA-256 `8cce36bf80494cae7bb30878f40d54d90bc00704cce10c3280e2d8dcdab822fa`）；`zipalign -c 4` 通过；`aapt2 dump badging` 确认 `versionCode=20001`、`versionName=2.0.1`。
-- 新文案已核验写入安装包 dex（感谢支持 / 会员使用说明 / 续费金额与续费提示等）。
+- 新文案已核验写入安装包 dex（感谢支持 / 会员使用说明 / 续费金额与续费提示等），并确认包含 `requireServerPro`、`pro_required`、「正在向服务器确认会员状态」「无法向服务器确认会员状态」等新标识与文案。
 
 ## v2.0.0（2026-12-30，versionCode 20000 · 重大版本）
 

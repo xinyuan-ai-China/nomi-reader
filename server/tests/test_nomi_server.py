@@ -396,13 +396,20 @@ class AccountFlowTests(ServerTestCase):
 
     def test_sync_roundtrip_requires_auth(self) -> None:
         self.assert_error(self.api("GET", "/api/v1/sync"), 401, "unauthorized")
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body={"version": 1}),
+            401, "unauthorized",
+        )
         token, _ = self.login_ok("sync@example.com")
         payload = {"version": 1, "prefs": {"read_theme": "dark"}, "books": {"b1": {"page": 3}}}
-        put = self.api("PUT", "/api/v1/sync", json_body=payload, token=token)
-        self.assertEqual(put.status, 200, put.body)
-        got = self.api("GET", "/api/v1/sync", token=token)
-        self.assertEqual(got.status, 200, got.body)
-        self.assertEqual(got.body["data"], payload)
+        self.assert_error(
+            self.api("GET", "/api/v1/sync", token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body=payload, token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
 
     def test_activity_text_roundtrip_auth_validation_and_delete(self) -> None:
         self.assert_error(self.api("GET", "/api/v1/account/activity"), 401, "unauthorized")
@@ -777,6 +784,104 @@ class PaymentTests(ServerTestCase):
 # ---------------------------------------------------------------------------
 # Admin + redeem codes
 # ---------------------------------------------------------------------------
+
+
+class SyncProTests(ServerTestCase):
+    """Cloud sync is a PRO entitlement enforced by the server on every request."""
+
+    ADMIN = "test-admin-token-sync"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clock = FakeClock()
+        self.start_server(clock=self.clock, pay_mock=True, admin_token=self.ADMIN)
+
+    def admin(self, method: str, path: str, **kwargs: Any) -> ApiResponse:
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers["X-Admin-Token"] = self.ADMIN
+        return self.api(method, "/api/v1/admin" + path, headers=headers, **kwargs)
+
+    def test_sync_requires_pro_confirmed_by_server(self) -> None:
+        self.assert_error(self.api("GET", "/api/v1/sync"), 401, "unauthorized")
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body={"version": 1}),
+            401, "unauthorized",
+        )
+        token, user = self.login_ok("sync-pro@example.com")
+        payload = {"version": 1, "prefs": {"read_theme": "dark"}, "books": {"b1": {"page": 3}}}
+
+        # A valid login without PRO cannot read or write cloud sync, even by calling the API directly.
+        self.assert_error(
+            self.api("GET", "/api/v1/sync", token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body=payload, token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+
+        # Redeeming a code makes the server accept sync immediately (no client-side grant).
+        created = self.admin(
+            "POST", "/redeem-codes",
+            json_body={
+                "days": 7, "count": 1, "maxUses": 1,
+                "expiresAt": self.clock.now + 86_400_000, "note": "sync test",
+            },
+        )
+        self.assertEqual(created.status, 201, created.body)
+        redeemed = self.api(
+            "POST", "/api/v1/pay/redeem",
+            json_body={"code": created.body["codes"][0]}, token=token,
+        )
+        self.assertEqual(redeemed.status, 200, redeemed.body)
+        self.assertIs(redeemed.body["user"]["proActive"], True)
+        until = int(redeemed.body["user"]["proUntil"])
+
+        put = self.api("PUT", "/api/v1/sync", json_body=payload, token=token)
+        self.assertEqual(put.status, 200, put.body)
+        got = self.api("GET", "/api/v1/sync", token=token)
+        self.assertEqual(got.status, 200, got.body)
+        self.assertEqual(got.body["data"], payload)
+
+        # Boundary: one millisecond before expiry is still PRO; at pro_until the server rejects.
+        self.clock.now = until - 1
+        self.assertEqual(self.api("GET", "/api/v1/sync", token=token).status, 200)
+        self.clock.now = until
+        self.assert_error(
+            self.api("GET", "/api/v1/sync", token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body=payload, token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+
+        # Admin grant restores access; admin revoke removes it immediately.
+        self.clock.advance(1_000)
+        granted = self.admin(
+            "POST", f"/users/{user['id']}/pro",
+            json_body={"action": "grant", "days": 1, "note": "补偿"},
+        )
+        self.assertEqual(granted.status, 200, granted.body)
+        self.assertIs(granted.body["user"]["proActive"], True)
+        self.assertEqual(self.api("GET", "/api/v1/sync", token=token).status, 200)
+        self.assertEqual(
+            self.api("PUT", "/api/v1/sync", json_body=payload, token=token).status, 200
+        )
+
+        revoked = self.admin(
+            "POST", f"/users/{user['id']}/pro", json_body={"action": "revoke"}
+        )
+        self.assertEqual(revoked.status, 200, revoked.body)
+        self.assertIs(revoked.body["user"]["proActive"], False)
+        self.assert_error(
+            self.api("GET", "/api/v1/sync", token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
+        self.assert_error(
+            self.api("PUT", "/api/v1/sync", json_body=payload, token=token),
+            403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员",
+        )
 
 
 class SponsorPausedTests(ServerTestCase):

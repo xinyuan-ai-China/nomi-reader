@@ -11,7 +11,7 @@
 - 设备头（建议所有请求携带）：`X-Device-Id`（每安装随机 ID）、`X-Device-Name`、`X-Device-Platform`、`X-Client-Version`。登录时用于设备数量限制与设备列表。
 - 成功响应包含 `"ok": true`；错误统一为 `{"ok":false,"code":"...","error":"中文提示"}` + 对应 HTTP 状态码。
 - 请求体上限：普通接口 64 KiB，`PUT /sync` 2 MiB，超出返回 `413 payload_too_large`。
-- 错误码示例：`invalid_json`、`invalid_email`、`invalid_code`、`invalid_purpose`、`unauthorized`、`device_limit`、`account_disabled`、`rate_limited`、`not_found`、`method_not_allowed`。
+- 错误码示例：`invalid_json`、`invalid_email`、`invalid_code`、`invalid_purpose`、`unauthorized`、`pro_required`、`device_limit`、`account_disabled`、`rate_limited`、`not_found`、`method_not_allowed`。
 - **客户端网络与登录流程（v1.2.0 增量）**：客户端 `AccountStore.apiRequest` 固定携带 `Connection: close`，对传输异常（连接被重置 / TLS 握手失败 / 超时 / DNS 失败）最多自动重试 3 次（350ms / 900ms 退避，每次全新连接）：第 1 次走域名 `nomi-reader.duckdns.org`，若域名解析失败或 HTTPS 握手被重置，后续重试自动改用官方服务器静态 IP（`FALLBACK_HOST_IPS`，当前 `34.55.249.222`，可同时由公共 DoH 解析刷新）直连，并携带 `Host: nomi-reader.duckdns.org` 与按域名校验证书（服务端 Nginx 单站点默认证书即该域名证书）。底层异常分类为 `dns` / `timeout` / `tls` / `connect` / `reset` / `network` 给出可定位中文提示（已修正此前中文被写成 `?` 的编码问题）；服务端业务错误（4xx/5xx JSON 的 `code` / `error`）原样透出。验证码发送成功会弹出「验证码已发送」提醒；发送失败会弹出「验证码发送失败」弹窗并说明原因与已自动重试 / 直连。
 - **设备 ID 与 3 台设备上限（v1.2.0+）**：客户端设备 ID 优先由 `ANDROID_ID + 包名` 经 MD5 派生（`a` + 23 位十六进制），同一台手机同一签名下重新安装 / 清除应用数据后仍保持不变；已有安装继续沿用本机已保存的 ID。`POST /api/v1/auth/login-code` 同时通过 `X-Device-Id`（及别名 `X-Nomi-Device-Id`）请求头与请求体 `deviceId / deviceName / platform / deviceModel` 上报设备信息，避免代理或网关过滤自定义头导致服务端无法识别同一台设备。请求体带 `"replaceOldest": true` 时，服务端在 3 台设备额度已满时**自动下线最早活跃的旧设备**并允许本次登录（不再把用户永久锁在门外）；不带该字段的旧请求仍返回 `403 device_limit`。`GET /api/v1/account/devices` 返回设备 ID 供「我的 → 登录设备」展示与手动移除。**登录弹窗**初始只提交邮箱与 6 位验证码（不提交昵称）；`POST /api/v1/auth/login-code` 的响应 `created` 字段用于客户端分流：`created=false` 已有账户直接进入应用；`created=true` 新账户会再弹出「设置昵称」步骤（`POST /api/v1/account` 修改昵称，可跳过用邮箱前缀），完成首次注册资料。
 - **官网 / 帮助文档入口**：客户端「设置 → 关于诺眠 → 前往官网 / 帮助文档」统一跳转 `https://nomi-reader.duckdns.org/#faq`（官网承载完整帮助文档与 FAQ）。
@@ -34,8 +34,8 @@
 }
 ```
 
-- `proActive` / `proUntil` 是服务端唯一权威的 PRO 状态：`proActive = proUntil > now`。`proPlan` 为最近一次方案（`month` / `year` / `admin` / `redeem` 等），`proSource` 为最近一次来源（`wechat` / `sponsor_qr` / `redeem` / `admin` 等）。
-- 客户端不得用本地计时器自行判定 PRO；离线时以最近一次缓存为准并校验 `proUntil > now`。
+- `proActive` / `proUntil` 是服务端唯一权威的 PRO 状态：`proActive = proUntil > now`（`now` 为服务器当前时间，严格大于才有效）。`proPlan` 为最近一次方案（`month` / `year` / `admin` / `redeem` 等），`proSource` 为最近一次来源（`wechat` / `sponsor_qr` / `redeem` / `admin` 等）。
+- 客户端不得用设备本地时钟或本地计时器自行判定 PRO：打开会员页 / 使用 PRO 权益前向 `GET /api/v1/auth/me` 或对应受保护接口实时确认，服务端返回的 `proActive` 是唯一依据；离线或网络异常时不得把未确认状态当作已开通。
 
 ## 1. 健康检查
 
@@ -265,15 +265,20 @@
 `POST /api/v1/pay/redeem`（Bearer）：`{ "code": "ABCD-EFGH-IJKL-MNOP" }`（不区分大小写，忽略空白与连字符）。
 
 - 服务端只保存兑换码哈希；校验存在、启用、未过期、总使用次数未达 `max_uses`、当前用户未使用过该码。兑换码必须设置有限有效期，**不支持永久码**：`expires_at <= 0` 一律视为已过期（服务启动 / 自检时会把历史永久码置为当前时间失效）。
-- 成功 `200 { "ok": true, "days": 30, "proUntil": ..., "user": {...} }`，按 `max(now, 当前到期) + days` 顺延并写 `pro_grants`。
+- 成功 `200 { "ok": true, "days": 30, "proUntil": ..., "user": {...} }`，按 `max(now, 当前到期) + days` 顺延并写 `pro_grants`；返回的 `user.proActive` 与随后 `GET /auth/me` 均由服务端实时计算，兑换成功后云同步等 PRO 接口立即放行。
 - 错误：`404 redeem_invalid`（不存在或已停用）、`400 redeem_expired`（已过期，含历史永久码）、`400 redeem_exhausted`（次数用尽）、`409 redeem_already_used`（本人已用过）。
 
-## 10. 云同步（NOMI PRO 权益）
+## 10. 云同步（NOMI PRO 权益，服务端强制校验）
 
-- `GET /api/v1/sync`（Bearer）→ `{ "ok": true, "data": {...} }`，未同步时 `data` 为 `null`。
+- `GET /api/v1/sync`（Bearer）→ `{ "ok": true, "data": {...}, "updatedAt": ... }`，未同步时 `data` 为 `null`。
 - `PUT /api/v1/sync`（Bearer）：提交同步文档 JSON 对象（上限 2 MiB），原样保存并读回。
 
-服务端仅保存同步 JSON；客户端在 `SyncClient.push/pull/sync` 统一用 `MeTab.isProActive` 门控（未开 PRO 时拦截并提示）。WebDAV / 自定义 HTTP 接口同样属于 PRO 权益。
+**服务端校验（每次请求实时计算，不信任客户端标记）**：
+
+- 只有 `users.pro_until > now`（服务器当前时间）的账号才被服务端视为 PRO；兑换码、微信支付、个人收款码赞助、后台补发 / 撤销以及到期都在下一次请求立即生效。
+- 未登录 → `401 unauthorized`；已登录但当前不是 PRO → `403 pro_required`，响应 `{"ok":false,"code":"pro_required","error":"该功能为 NOMI PRO 权益，请先开通或兑换会员"}`；读、写请求都会被拒绝，且不会修改云端数据。
+- 到期边界：`pro_until == now` 即视为已过期（必须严格大于服务器当前时间）。
+- 客户端 `SyncClient` 不以本地缓存决定账号同步是否放行：账号云同步直接请求服务端并展示服务端结果；收到 `403 pro_required` 时刷新 `GET /auth/me` 并提示服务端文案。WebDAV / 自定义 HTTP 为客户端直连，使用前先调用 `GET /auth/me` 由服务端确认 PRO 后再上传 / 拉取。
 
 ## 11. 管理后台 API（`X-Admin-Token`）
 

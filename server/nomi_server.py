@@ -2408,6 +2408,18 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             raise ApiError(403, "account_disabled", "账号已被禁用，请联系管理员")
         return user
 
+    def _pro_required(self) -> sqlite3.Row:
+        """Authenticate and enforce NOMI PRO on the server using the current server clock.
+
+        PRO entitlement is never taken from the client: every protected request reads the
+        account row (including the latest pro_until) and compares it with the server time,
+        so redemption, admin grant/revoke and expiry take effect on the very next request.
+        """
+        user = self._auth_required()
+        if not self.server.pro_active(user):
+            raise ApiError(403, "pro_required", "该功能为 NOMI PRO 权益，请先开通或兑换会员")
+        return user
+
     # -- admin web console APIs ---------------------------------------------
 
     def _admin_required(self) -> None:
@@ -3585,7 +3597,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         return 200, {"ok": True}
 
     def _handle_get_sync(self) -> tuple[int, dict[str, Any]]:
-        user = self._auth_required()
+        user = self._pro_required()
         with self.server.db.transaction(immediate=False) as conn:
             row = conn.execute(
                 "SELECT data, updated_at FROM sync_docs WHERE user_id = ?",
@@ -3605,7 +3617,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _handle_put_sync(self) -> tuple[int, dict[str, Any]]:
-        user = self._auth_required()
+        user = self._pro_required()
         obj = self._json_object_body(SYNC_BODY_LIMIT, "同步数据超过 2 MiB 上限")
         try:
             data_text = json.dumps(
