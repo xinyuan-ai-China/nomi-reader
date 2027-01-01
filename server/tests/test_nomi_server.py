@@ -685,6 +685,33 @@ class PaymentTests(ServerTestCase):
         orders = self.api("GET", "/api/v1/pay/orders", token=token)
         self.assertEqual(len(orders.body["orders"]), 2)
 
+    def test_auth_me_reads_current_pro_status(self) -> None:
+        clock = FakeClock()
+        self.start_server(clock=clock, pay_mock=True, token_days=90)
+        token, user = self.login_ok("current-pro@example.com")
+        self.assertIs(user["proActive"], False)
+        order = self.api(
+            "POST", "/api/v1/pay/orders", json_body={"plan": "month"}, token=token
+        ).body["order"]
+        paid = self.api("POST", f"/api/v1/pay/mock/{order['orderId']}", token=token)
+        self.assertEqual(paid.status, 200, paid.body)
+        until = int(paid.body["order"]["proUntil"])
+
+        me = self.api("GET", "/api/v1/auth/me", token=token).body["user"]
+        self.assertIs(me["proActive"], True)
+        self.assertEqual(me["proUntil"], until)
+        self.assertEqual(me["proPlan"], "month")
+        self.assertEqual(me["proSource"], "wechat")
+
+        # Server computes proActive against the current server clock on every read:
+        # once PRO expires the same still-valid session immediately reads as not PRO.
+        clock.advance(until - clock.now + 1)
+        expired = self.api("GET", "/api/v1/auth/me", token=token).body["user"]
+        self.assertIs(expired["proActive"], False)
+        self.assertEqual(expired["proUntil"], until)
+        self.assertEqual(expired["proPlan"], "")
+        self.assertEqual(expired["proSource"], "")
+
     def test_mock_payment_unavailable_without_flag(self) -> None:
         token, _ = self.login_ok("nopay@example.com")
         self.assert_error(
