@@ -1035,6 +1035,217 @@ class AdminTests(ServerTestCase):
         self.assertEqual(deleted.status, 200)
         self.assertEqual(len(self.admin("GET", "/redeem-codes").body["codes"]), 2)
 
+    def test_redeem_usage_visibility_and_filters(self) -> None:
+        token1, user1 = self.login_ok("redeem1@example.com", nickname="一号")
+        token2, user2 = self.login_ok("redeem2@example.com", nickname="二号")
+        token3, user3 = self.login_ok("redeem3@example.com", nickname="三号")
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 3, "maxUses": 1, "note": "活动A"})
+        self.assertEqual(created.status, 201, created.body)
+        codes = created.body["codes"]
+        ids = created.body["ids"]
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(len(set(ids)), 3)
+
+        # user1 兑换第 1 个码
+        redeem = self.api("POST", "/api/v1/pay/redeem", json_body={"code": codes[0].lower()}, token=token1)
+        self.assertEqual(redeem.status, 200, redeem.body)
+        pro_until = redeem.body["proUntil"]
+        self.assertIs(redeem.body["user"]["proActive"], True)
+
+        # 管理员用户列表：PRO 筛选 + 汇总 + 剩余天数
+        active = self.admin("GET", "/users?pro=active")
+        self.assertEqual(active.status, 200, active.body)
+        self.assertEqual(active.body["total"], 1)
+        u = active.body["users"][0]
+        self.assertEqual(u["id"], user1["id"])
+        self.assertIs(u["proActive"], True)
+        self.assertEqual(u["proRemainingDays"], 30)
+        self.assertEqual(u["proUntil"], pro_until)
+        self.assertIs(u["proExpired"], False)
+        ps = active.body["proSummary"]
+        self.assertEqual((ps["total"], ps["active"], ps["expiring7d"], ps["expired"], ps["never"]), (3, 1, 0, 0, 2))
+        self.assertEqual(self.admin("GET", "/users?pro=never").body["total"], 2)
+        self.assertEqual(self.admin("GET", "/users?pro=expired").body["total"], 0)
+        self.assertEqual(self.admin("GET", "/users?pro=expiring").body["total"], 0)
+
+        # 用户详情包含兑换记录
+        detail = self.admin("GET", f"/users/{user1['id']}")
+        self.assertEqual(detail.status, 200, detail.body)
+        rr = detail.body["user"]["redeemRedemptions"]
+        self.assertEqual(len(rr), 1)
+        self.assertEqual(rr[0]["codeId"], ids[0])
+        self.assertEqual(rr[0]["days"], 30)
+        self.assertEqual(rr[0]["hint"], codes[0][-4:])
+        self.assertEqual(rr[0]["proUntilAfter"], pro_until)
+
+        # 兑换码列表返回状态、使用人与明细
+        listed = self.admin("GET", "/redeem-codes")
+        self.assertEqual(listed.status, 200, listed.body)
+        self.assertEqual(listed.body["redemptionsTotal"], 1)
+        self.assertEqual(len(listed.body["redemptions"]), 1)
+        red = listed.body["redemptions"][0]
+        self.assertEqual(red["email"], "redeem1@example.com")
+        self.assertEqual(red["nickname"], "一号")
+        self.assertEqual(red["days"], 30)
+        self.assertEqual(red["proUntilAfter"], pro_until)
+        self.assertIs(red["userProActive"], True)
+        by_id = {c["id"]: c for c in listed.body["codes"]}
+        used = by_id[ids[0]]
+        self.assertEqual(used["status"], "used")
+        self.assertEqual(used["usedCount"], 1)
+        self.assertEqual(used["remainingUses"], 0)
+        self.assertEqual(len(used["redemptions"]), 1)
+        self.assertEqual(used["redemptions"][0]["email"], "redeem1@example.com")
+        self.assertGreater(used["lastUsedAt"], 0)
+        self.assertEqual(by_id[ids[1]]["status"], "available")
+        self.assertEqual(by_id[ids[1]]["remainingUses"], 1)
+        self.assertEqual(listed.body["summary"]["used"], 1)
+        self.assertEqual(listed.body["summary"]["available"], 2)
+        self.assertEqual(listed.body["summary"]["redemptions"], 1)
+
+        # 兑换码筛选：状态、使用人邮箱 / 尾号
+        self.assertEqual(len(self.admin("GET", "/redeem-codes?status=used").body["codes"]), 1)
+        self.assertEqual(len(self.admin("GET", "/redeem-codes?status=available").body["codes"]), 2)
+        by_user = self.admin("GET", "/redeem-codes?q=redeem1%40example.com")
+        self.assertEqual([c["id"] for c in by_user.body["codes"]], [ids[0]])
+        by_hint = self.admin("GET", f"/redeem-codes?q={codes[1][-4:]}")
+        self.assertEqual([c["id"] for c in by_hint.body["codes"]], [ids[1]])
+
+        # 统计含兑换人数与已过期人数
+        stats = self.admin("GET", "/stats").body["stats"]
+        self.assertEqual(stats["redeemUsers"], 1)
+        self.assertEqual(stats["redeemRedemptions"], 1)
+        self.assertEqual(stats["proExpired"], 0)
+
+        # 多使用次数码：两人兑换后记录两位使用人
+        multi = self.admin("POST", "/redeem-codes", json_body={"days": 7, "count": 1, "maxUses": 2, "note": "双人码"})
+        multi_code = multi.body["codes"][0]
+        multi_id = multi.body["ids"][0]
+        self.assertEqual(self.api("POST", "/api/v1/pay/redeem", json_body={"code": multi_code}, token=token2).status, 200)
+        self.assertEqual(self.api("POST", "/api/v1/pay/redeem", json_body={"code": multi_code}, token=token3).status, 200)
+        listed2 = self.admin("GET", "/redeem-codes?status=used")
+        multi_row = next(c for c in listed2.body["codes"] if c["id"] == multi_id)
+        self.assertEqual(multi_row["usedCount"], 2)
+        self.assertEqual(len(multi_row["redemptions"]), 2)
+        self.assertEqual({x["email"] for x in multi_row["redemptions"]}, {"redeem2@example.com", "redeem3@example.com"})
+
+        # 删除用户时同步回退兑换码已用次数
+        self.assertEqual(self.admin("DELETE", f"/users/{user3['id']}").status, 200)
+        partial = self.admin("GET", "/redeem-codes?status=partial")
+        row = next(c for c in partial.body["codes"] if c["id"] == multi_id)
+        self.assertEqual(row["usedCount"], 1)
+        self.assertEqual(row["remainingUses"], 1)
+        self.assertEqual(len(row["redemptions"]), 1)
+
+        # 过期用户筛选
+        with self.server.db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET pro_until = ?, pro_plan = 'redeem', pro_source = 'redeem' WHERE id = ?",
+                (self.server.now_ms() - 86_400_000, user2["id"]),
+            )
+        expired = self.admin("GET", "/users?pro=expired")
+        self.assertEqual(expired.body["total"], 1)
+        eu = expired.body["users"][0]
+        self.assertIs(eu["proActive"], False)
+        self.assertIs(eu["proExpired"], True)
+        self.assertEqual(eu["proRemainingDays"], 0)
+        self.assertEqual(eu["proPlan"], "")
+        self.assertEqual(self.admin("GET", "/stats").body["stats"]["proExpired"], 1)
+
+    def test_redeem_code_expired_status_filter(self) -> None:
+        now = self.server.now_ms()
+        created = self.admin(
+            "POST", "/redeem-codes",
+            json_body={"days": 5, "count": 1, "maxUses": 1, "expiresAt": now - 1000},
+        )
+        self.assertEqual(created.status, 201, created.body)
+        code = created.body["codes"][0]
+        cid = created.body["ids"][0]
+        expired = self.admin("GET", "/redeem-codes?status=expired")
+        self.assertEqual([c["id"] for c in expired.body["codes"]], [cid])
+        self.assertEqual(expired.body["codes"][0]["status"], "expired")
+        self.assertEqual(expired.body["summary"]["expired"], 1)
+        token, _ = self.login_ok("expired-code@example.com")
+        bad = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
+        self.assert_error(bad, 400, "redeem_expired")
+
+    def test_reconcile_redeem_records_repairs_and_is_idempotent(self) -> None:
+        token, user = self.login_ok("broken@example.com")
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 1, "maxUses": 1, "note": "修复测试"})
+        code = created.body["codes"][0]
+        code_id = created.body["ids"][0]
+        ok = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
+        self.assertEqual(ok.status, 200, ok.body)
+        expected_until = ok.body["proUntil"]
+
+        # 模拟历史异常数据：发放记录丢失、用户 PRO 被清空、used_count 归零、兑换记录缺少天数 / 到期
+        with self.server.db.transaction() as conn:
+            conn.execute("DELETE FROM pro_grants WHERE user_id = ?", (user["id"],))
+            conn.execute("UPDATE users SET pro_until = 0, pro_plan = '', pro_source = '' WHERE id = ?", (user["id"],))
+            conn.execute("UPDATE redeem_codes SET used_count = 0 WHERE id = ?", (code_id,))
+            conn.execute("UPDATE redeem_redemptions SET days = 0, pro_until_after = 0 WHERE code_id = ?", (code_id,))
+        broken = self.admin("GET", f"/users/{user['id']}").body["user"]
+        self.assertIs(broken["proActive"], False)
+
+        repaired = self.admin("POST", "/redeem-codes/reconcile", json_body={})
+        self.assertEqual(repaired.status, 200, repaired.body)
+        self.assertEqual(repaired.body["fixedUsageCounts"], 1)
+        self.assertEqual(len(repaired.body["repairedGrants"]), 1)
+        entry = repaired.body["repairedGrants"][0]
+        self.assertEqual(entry["userId"], user["id"])
+        self.assertEqual(entry["codeId"], code_id)
+        self.assertEqual(entry["days"], 30)
+        self.assertEqual(entry["afterUntil"], expected_until)
+
+        fixed = self.admin("GET", f"/users/{user['id']}").body["user"]
+        self.assertIs(fixed["proActive"], True)
+        self.assertEqual(fixed["proUntil"], expected_until)
+        self.assertEqual(fixed["proPlan"], "redeem")
+        self.assertEqual(fixed["proSource"], "redeem")
+        self.assertEqual(fixed["proRemainingDays"], 30)
+        self.assertEqual([g["source"] for g in fixed["proGrants"]], ["redeem"])
+        self.assertEqual(fixed["proGrants"][0]["operator"], "reconcile")
+        self.assertEqual(len(fixed["redeemRedemptions"]), 1)
+        self.assertEqual(fixed["redeemRedemptions"][0]["days"], 30)
+        self.assertEqual(fixed["redeemRedemptions"][0]["proUntilAfter"], expected_until)
+        used_code = self.admin("GET", "/redeem-codes?status=used").body["codes"][0]
+        self.assertEqual(used_code["id"], code_id)
+        self.assertEqual(used_code["usedCount"], 1)
+
+        # 再次执行幂等：不再重复发放
+        again = self.admin("POST", "/redeem-codes/reconcile", json_body={})
+        self.assertEqual(again.status, 200, again.body)
+        self.assertEqual(again.body["fixedUsageCounts"], 0)
+        self.assertEqual(again.body["repairedGrants"], [])
+        self.assertEqual(self.admin("GET", f"/users/{user['id']}").body["user"]["proUntil"], expected_until)
+        self.assertEqual(len(self.admin("GET", f"/users/{user['id']}").body["user"]["proGrants"]), 1)
+
+    def test_startup_reconcile_heals_missing_grant(self) -> None:
+        token, user = self.login_ok("startup@example.com")
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 10, "count": 1, "maxUses": 1})
+        code = created.body["codes"][0]
+        code_id = created.body["ids"][0]
+        ok = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
+        self.assertEqual(ok.status, 200, ok.body)
+        expected_until = ok.body["proUntil"]
+        db_path = self.server.config.db_path
+        with self.server.db.transaction() as conn:
+            conn.execute("DELETE FROM pro_grants WHERE user_id = ?", (user["id"],))
+            conn.execute("UPDATE users SET pro_until = 0, pro_plan = '', pro_source = '' WHERE id = ?", (user["id"],))
+            conn.execute("UPDATE redeem_redemptions SET days = 0, pro_until_after = 0 WHERE code_id = ?", (code_id,))
+        # 同一数据库重新启动服务：启动自检应自动补发并回填记录
+        second = self.start_server(pay_mock=True, admin_token=self.ADMIN, db_path=db_path)
+        detail = http_request(
+            second.base_url, "GET", f"/api/v1/admin/users/{user['id']}",
+            headers={"X-Admin-Token": self.ADMIN},
+        )
+        self.assertEqual(detail.status, 200, detail.body)
+        u = detail.body["user"]
+        self.assertIs(u["proActive"], True)
+        self.assertEqual(u["proUntil"], expected_until)
+        self.assertEqual(u["redeemRedemptions"][0]["days"], 10)
+        self.assertEqual(u["redeemRedemptions"][0]["proUntilAfter"], expected_until)
+
     def test_admin_orders_and_user_search_disable_delete(self) -> None:
         token, user = self.login_ok("orders@example.com", nickname="订单用户")
         order = self.api("POST", "/api/v1/pay/orders", json_body={"plan": "year"}, token=token).body["order"]
@@ -1077,6 +1288,12 @@ class AdminTests(ServerTestCase):
         self.assertIn("赞助核验", admin_html)
         self.assertIn("tab-sponsor", admin_html)
         self.assertIn("loadSponsor", admin_html)
+        for text in (
+            "proSummary", "redeemSummary", "redemptionRows", "reconcileRedeem",
+            "校验并修复兑换记录", "会员兑换记录明细", "本机保存的最近生成批次",
+            "proRemainingDays", "剩余时长",
+        ):
+            self.assertIn(text, admin_html)
 
 
 # ---------------------------------------------------------------------------

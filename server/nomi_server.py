@@ -659,12 +659,18 @@ CREATE TABLE IF NOT EXISTS redeem_codes (
 );
 
 CREATE TABLE IF NOT EXISTS redeem_redemptions (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    code_id   INTEGER NOT NULL REFERENCES redeem_codes(id) ON DELETE CASCADE,
-    user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL,
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_id         INTEGER NOT NULL REFERENCES redeem_codes(id) ON DELETE CASCADE,
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at      INTEGER NOT NULL,
+    days            INTEGER NOT NULL DEFAULT 0,
+    pro_until_after INTEGER NOT NULL DEFAULT 0,
     UNIQUE(code_id, user_id)
 );
+CREATE INDEX IF NOT EXISTS idx_redeem_redemptions_user
+    ON redeem_redemptions(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_redeem_redemptions_code
+    ON redeem_redemptions(code_id, created_at);
 
 CREATE TABLE IF NOT EXISTS devices (
     user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -752,6 +758,22 @@ class Database:
                     conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(user_id, device_id)"
+            )
+            # 旧库升级：兑换记录补充“当次增加天数 / 发放后到期时间”，便于后台核对与自检修复
+            rr_cols = {r[1] for r in conn.execute("PRAGMA table_info(redeem_redemptions)").fetchall()}
+            for name, ddl in (
+                ("days", "INTEGER NOT NULL DEFAULT 0"),
+                ("pro_until_after", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if name not in rr_cols:
+                    conn.execute(f"ALTER TABLE redeem_redemptions ADD COLUMN {name} {ddl}")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_redeem_redemptions_user "
+                "ON redeem_redemptions(user_id, created_at)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_redeem_redemptions_code "
+                "ON redeem_redemptions(code_id, created_at)"
             )
         finally:
             conn.close()
@@ -1082,6 +1104,10 @@ class NomiServer(ThreadingHTTPServer):
         self._clock = clock or now_ms
         self.db = Database(config.db_path)
         self._init_code_pepper()
+        try:
+            self.reconcile_redeem_records()
+        except Exception:  # noqa: BLE001 - 自检失败不能阻断服务启动
+            logger.exception("兑换码 / 会员记录启动自检失败")
         self._dummy_password_hash = hash_password(
             "nomi-dummy-password", max(1, int(config.pbkdf2_iterations))
         )
@@ -1261,6 +1287,76 @@ class NomiServer(ThreadingHTTPServer):
                 (user_id, order_id, plan, int(days), source, operator, note, before, after, now),
             )
         return before, after
+
+    def reconcile_redeem_records(self) -> dict[str, Any]:
+        """Self-heal redeem bookkeeping.
+
+        * Recompute ``redeem_codes.used_count`` from actual redemption rows.
+        * Replay any redemption that never produced a ``pro_grants`` row (for example
+          rows restored from an inconsistent backup) at its original redemption time,
+          so a user who redeemed a code is not left as a non-member in the admin console.
+        * Backfill ``redeem_redemptions.days`` / ``pro_until_after`` when empty.
+
+        The operation is idempotent: once a ``pro_grants`` row exists for a redemption it
+        is never granted again.
+        """
+        fixed_counts = 0
+        repaired: list[dict[str, Any]] = []
+        with self.db.transaction() as conn:
+            codes = conn.execute("SELECT id, used_count FROM redeem_codes").fetchall()
+            for c in codes:
+                actual = int(conn.execute(
+                    "SELECT COUNT(*) FROM redeem_redemptions WHERE code_id = ?", (c["id"],)
+                ).fetchone()[0])
+                if actual != int(c["used_count"] or 0):
+                    conn.execute(
+                        "UPDATE redeem_codes SET used_count = ? WHERE id = ?", (actual, c["id"])
+                    )
+                    fixed_counts += 1
+            rows = conn.execute(
+                "SELECT rr.*, c.days AS code_days, c.code_hint AS code_hint, c.plan AS code_plan "
+                "FROM redeem_redemptions rr LEFT JOIN redeem_codes c ON c.id = rr.code_id "
+                "ORDER BY rr.created_at ASC, rr.id ASC"
+            ).fetchall()
+            grants = conn.execute(
+                "SELECT user_id, note, after_until FROM pro_grants WHERE source = 'redeem' ORDER BY id ASC"
+            ).fetchall()
+            seen: dict[tuple[str, str], sqlite3.Row] = {}
+            for g in grants:
+                seen.setdefault((g["user_id"], g["note"] or ""), g)
+            for r in rows:
+                note = f"兑换码 #{r['code_id']}"
+                days = int(r["days"] or 0) or int(r["code_days"] or 0)
+                grant = seen.get((r["user_id"], note))
+                if grant is not None:
+                    if int(r["pro_until_after"] or 0) <= 0 or int(r["days"] or 0) <= 0:
+                        conn.execute(
+                            "UPDATE redeem_redemptions SET days = ?, pro_until_after = ? WHERE id = ?",
+                            (days, int(grant["after_until"] or 0), r["id"]),
+                        )
+                    continue
+                if days <= 0:
+                    continue
+                redeemed_at = int(r["created_at"] or 0)
+                before, after = self.grant_pro_days(
+                    conn, r["user_id"], days,
+                    plan=str(r["code_plan"] or "redeem"), source="redeem",
+                    now=redeemed_at, operator="reconcile", note=note,
+                )
+                conn.execute(
+                    "UPDATE redeem_redemptions SET days = ?, pro_until_after = ? WHERE id = ?",
+                    (days, after, r["id"]),
+                )
+                repaired.append({
+                    "codeId": int(r["code_id"]), "userId": r["user_id"], "days": days,
+                    "redeemedAt": redeemed_at, "beforeUntil": before, "afterUntil": after,
+                })
+        if repaired or fixed_counts:
+            logger.warning(
+                "兑换记录自检修复：补发 %d 条会员权益，校正 %d 个兑换码使用次数",
+                len(repaired), fixed_counts,
+            )
+        return {"fixedUsageCounts": fixed_counts, "repairedGrants": repaired}
 
     def find_user_by_email(self, email: str) -> sqlite3.Row | None:
         with self.db.transaction(immediate=False) as conn:
@@ -2308,6 +2404,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 status, payload = self._admin_stats()
             elif method == "GET" and path == f"{base}/users":
                 q = (query.get("q") or [""])[0]
+                pro_filter = (query.get("pro") or [""])[0]
                 try:
                     limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
                 except ValueError:
@@ -2316,7 +2413,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                     offset = max(0, int((query.get("offset") or ["0"])[0]))
                 except ValueError:
                     offset = 0
-                status, payload = self._admin_users(q, limit, offset)
+                status, payload = self._admin_users(q, limit, offset, pro_filter)
             elif method == "GET" and path == f"{base}/orders":
                 q = (query.get("q") or [""])[0]
                 st = (query.get("status") or [""])[0]
@@ -2350,10 +2447,14 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 body = self._json_object_body()
                 status, payload = self._admin_review_sponsor_claim(cid, False, body)
             elif method == "GET" and path == f"{base}/redeem-codes":
-                status, payload = self._admin_redeem_codes()
+                q = (query.get("q") or [""])[0]
+                st = (query.get("status") or [""])[0]
+                status, payload = self._admin_redeem_codes(q, st)
             elif method == "POST" and path == f"{base}/redeem-codes":
                 body = self._json_object_body()
                 status, payload = self._admin_create_redeem_codes(body)
+            elif method == "POST" and path == f"{base}/redeem-codes/reconcile":
+                status, payload = self._admin_reconcile_redeem()
             elif method == "POST" and path.startswith(f"{base}/redeem-codes/") and path.endswith("/disable"):
                 raw_id = path[len(f"{base}/redeem-codes/"):-len("/disable")].strip("/")
                 body = self._json_object_body()
@@ -2400,6 +2501,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
     def _admin_user_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]:
         now = now_ms() if now is None else now
         pro_until = int(row["pro_until"] or 0) if "pro_until" in row.keys() else 0
+        pro_active = pro_until > now
+        pro_remaining_days = 0
+        if pro_active:
+            pro_remaining_days = max(1, (pro_until - now + 86_399_999) // 86_400_000)
         return {
             "id": row["id"],
             "email": row["email"],
@@ -2409,10 +2514,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             "disabled": bool(row["disabled"]),
             "createdAt": int(row["created_at"]),
             "updatedAt": int(row["updated_at"]),
-            "proActive": pro_until > now,
+            "proActive": pro_active,
             "proUntil": pro_until,
-            "proPlan": (row["pro_plan"] or "") if pro_until > now else "",
-            "proSource": (row["pro_source"] or "") if pro_until > now else "",
+            "proRemainingDays": pro_remaining_days,
+            "proExpired": pro_until > 0 and not pro_active,
+            "proPlan": (row["pro_plan"] or "") if pro_active else "",
+            "proSource": (row["pro_source"] or "") if pro_active else "",
         }
 
     def _admin_stats(self) -> tuple[int, dict[str, Any]]:
@@ -2472,6 +2579,15 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "SELECT COUNT(*) FROM users WHERE pro_until > ? AND pro_until <= ?",
                 (now, now + 7 * 86400000),
             ).fetchone()[0]
+            pro_expired = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE pro_until > 0 AND pro_until <= ?", (now,)
+            ).fetchone()[0]
+            redeem_redemptions = conn.execute(
+                "SELECT COUNT(*) FROM redeem_redemptions"
+            ).fetchone()[0]
+            redeem_users = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM redeem_redemptions"
+            ).fetchone()[0]
             pending_sponsor_claims = conn.execute(
                 "SELECT COUNT(*) FROM sponsor_claims WHERE status = 'pending'"
             ).fetchone()[0]
@@ -2528,6 +2644,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "bookmarksSynced": bookmarks,
                 "proUsers": pro_users,
                 "proExpiring7d": expiring7,
+                "proExpired": pro_expired,
                 "paidOrders": paid_count,
                 "paidOrders7d": paid7,
                 "revenueFen": int(revenue),
@@ -2539,6 +2656,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "devices": devices,
                 "redeemCodes": redeem_total,
                 "redeemUsed": redeem_used,
+                "redeemRedemptions": redeem_redemptions,
+                "redeemUsers": redeem_users,
                 "portraitUsers": portrait_users,
                 "payConfigured": self.server.pay_provider is not None or self.server.config.pay_mock,
                 "wechatPay": self.server.pay_provider is not None,
@@ -2546,17 +2665,33 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             },
         }
 
-    def _admin_users(self, q: str, limit: int, offset: int) -> tuple[int, dict[str, Any]]:
+    def _admin_users(self, q: str, limit: int, offset: int, pro_filter: str = "") -> tuple[int, dict[str, Any]]:
         q = (q or "").strip()
         like = f"%{q}%"
-        where = ""
+        now = self.server.now_ms()
+        expiring_until = now + 7 * 86_400_000
+        where: list[str] = []
         params: list[Any] = []
         if q:
-            where = "WHERE u.email LIKE ? OR u.nickname LIKE ? OR u.id LIKE ?"
-            params = [like, like, like]
-        now = self.server.now_ms()
+            where.append("(u.email LIKE ? OR u.nickname LIKE ? OR u.id LIKE ?)")
+            params += [like, like, like]
+        pro_filter = (pro_filter or "").strip().lower()
+        if pro_filter == "active":
+            where.append("u.pro_until > ?")
+            params.append(now)
+        elif pro_filter == "expiring":
+            where.append("u.pro_until > ? AND u.pro_until <= ?")
+            params += [now, expiring_until]
+        elif pro_filter == "expired":
+            where.append("u.pro_until > 0 AND u.pro_until <= ?")
+            params.append(now)
+        elif pro_filter == "never":
+            where.append("u.pro_until <= 0")
+        else:
+            pro_filter = ""
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self.server.db.transaction(immediate=False) as conn:
-            total = conn.execute(f"SELECT COUNT(*) FROM users u {where}", params).fetchone()[0]
+            total = conn.execute(f"SELECT COUNT(*) FROM users u {clause}", params).fetchone()[0]
             rows = conn.execute(
                 f"SELECT u.*, "
                 f"(SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions, "
@@ -2565,9 +2700,18 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 f"(SELECT LENGTH(sd.data) FROM sync_docs sd WHERE sd.user_id = u.id) AS sync_bytes, "
                 f"(SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND o.status = 'paid') AS paid_orders, "
                 f"(SELECT COALESCE(SUM(o.amount_fen), 0) FROM orders o WHERE o.user_id = u.id AND o.status = 'paid') AS paid_fen "
-                f"FROM users u {where} ORDER BY u.created_at DESC LIMIT ? OFFSET ?",
+                f"FROM users u {clause} ORDER BY u.created_at DESC LIMIT ? OFFSET ?",
                 [now, *params, limit, offset],
             ).fetchall()
+            summary_row = conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN pro_until > ? THEN 1 ELSE 0 END), 0) AS active, "
+                "COALESCE(SUM(CASE WHEN pro_until > ? AND pro_until <= ? THEN 1 ELSE 0 END), 0) AS expiring, "
+                "COALESCE(SUM(CASE WHEN pro_until > 0 AND pro_until <= ? THEN 1 ELSE 0 END), 0) AS expired, "
+                "COALESCE(SUM(CASE WHEN pro_until <= 0 THEN 1 ELSE 0 END), 0) AS never "
+                "FROM users",
+                (now, now, expiring_until, now),
+            ).fetchone()
         items = []
         for r in rows:
             item = self._admin_user_row(r, now)
@@ -2579,7 +2723,18 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "paidFen": int(r["paid_fen"] or 0),
             })
             items.append(item)
-        return 200, {"ok": True, "total": total, "limit": limit, "offset": offset, "users": items}
+        return 200, {
+            "ok": True, "total": total, "limit": limit, "offset": offset,
+            "pro": pro_filter,
+            "proSummary": {
+                "total": int(summary_row["total"] or 0),
+                "active": int(summary_row["active"] or 0),
+                "expiring7d": int(summary_row["expiring"] or 0),
+                "expired": int(summary_row["expired"] or 0),
+                "never": int(summary_row["never"] or 0),
+            },
+            "users": items,
+        }
 
     def _admin_user_detail(self, uid: str) -> tuple[int, dict[str, Any]]:
         now = self.server.now_ms()
@@ -2600,6 +2755,12 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             devices = conn.execute(
                 "SELECT device_id, device_name, platform, first_seen, last_seen "
                 "FROM devices WHERE user_id = ? ORDER BY last_seen DESC", (uid,)
+            ).fetchall()
+            redemptions = conn.execute(
+                "SELECT rr.*, c.code_hint AS code_hint, c.days AS code_days, c.note AS code_note "
+                "FROM redeem_redemptions rr LEFT JOIN redeem_codes c ON c.id = rr.code_id "
+                "WHERE rr.user_id = ? ORDER BY rr.created_at DESC, rr.id DESC LIMIT 100",
+                (uid,),
             ).fetchall()
         info = self._admin_user_row(row, now)
         info["activeSessions"] = int(sessions)
@@ -2656,6 +2817,17 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "firstSeen": int(d["first_seen"]), "lastSeen": int(d["last_seen"]),
             }
             for d in devices
+        ]
+        info["redeemRedemptions"] = [
+            {
+                "id": int(r["id"]), "codeId": int(r["code_id"]),
+                "hint": r["code_hint"] or "",
+                "days": int(r["days"] or 0) or int(r["code_days"] or 0),
+                "proUntilAfter": int(r["pro_until_after"] or 0),
+                "note": r["code_note"] or "",
+                "redeemedAt": int(r["created_at"]),
+            }
+            for r in redemptions
         ]
         return 200, {"ok": True, "user": info}
 
@@ -2822,17 +2994,111 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             })
         return 200, {"ok": True, "total": total, "limit": limit, "offset": offset, "orders": items}
 
-    def _admin_redeem_codes(self) -> tuple[int, dict[str, Any]]:
+    @staticmethod
+    def _redeem_code_status(row: sqlite3.Row, now: int) -> str:
+        if row["disabled"]:
+            return "disabled"
+        expires_at = int(row["expires_at"] or 0)
+        if expires_at > 0 and expires_at <= now:
+            return "expired"
+        used = int(row["used_count"] or 0)
+        if used >= int(row["max_uses"] or 0):
+            return "used"
+        if used > 0:
+            return "partial"
+        return "available"
+
+    def _admin_redeem_codes(self, q: str = "", status: str = "") -> tuple[int, dict[str, Any]]:
+        now = self.server.now_ms()
+        q = (q or "").strip()
+        status = (status or "").strip().lower()
         with self.server.db.transaction(immediate=False) as conn:
-            rows = conn.execute("SELECT * FROM redeem_codes ORDER BY id DESC LIMIT 200").fetchall()
-        return 200, {"ok": True, "codes": [
-            {
-                "id": int(r["id"]), "hint": r["code_hint"], "plan": r["plan"], "days": int(r["days"]),
-                "maxUses": int(r["max_uses"]), "usedCount": int(r["used_count"]),
+            rows = conn.execute("SELECT * FROM redeem_codes ORDER BY id DESC LIMIT 1000").fetchall()
+            red_rows = conn.execute(
+                "SELECT rr.*, c.code_hint AS code_hint, c.note AS code_note, c.days AS code_days, "
+                "u.email AS user_email, u.nickname AS user_nickname, u.pro_until AS user_pro_until "
+                "FROM redeem_redemptions rr "
+                "LEFT JOIN redeem_codes c ON c.id = rr.code_id "
+                "LEFT JOIN users u ON u.id = rr.user_id "
+                "ORDER BY rr.created_at DESC, rr.id DESC LIMIT 1000"
+            ).fetchall()
+            total_redemptions = int(
+                conn.execute("SELECT COUNT(*) FROM redeem_redemptions").fetchone()[0]
+            )
+
+        def red_json(r: sqlite3.Row) -> dict[str, Any]:
+            code_days = int(r["code_days"] or 0)
+            user_pro_until = int(r["user_pro_until"] or 0)
+            return {
+                "codeId": int(r["code_id"]),
+                "hint": r["code_hint"] or "",
+                "codeNote": r["code_note"] or "",
+                "userId": r["user_id"],
+                "email": r["user_email"] or "",
+                "nickname": r["user_nickname"] or "",
+                "days": int(r["days"] or 0) or code_days,
+                "redeemedAt": int(r["created_at"]),
+                "proUntilAfter": int(r["pro_until_after"] or 0),
+                "userProUntil": user_pro_until,
+                "userProActive": user_pro_until > now,
+            }
+
+        by_code: dict[int, list[dict[str, Any]]] = {}
+        for r in red_rows:
+            by_code.setdefault(int(r["code_id"]), []).append(red_json(r))
+        for lst in by_code.values():
+            lst.reverse()  # 按兑换时间正序展示
+
+        summary = {
+            "totalCodes": len(rows), "available": 0, "partial": 0, "used": 0,
+            "expired": 0, "disabled": 0,
+            "usedCount": sum(int(r["used_count"] or 0) for r in rows),
+            "redemptions": total_redemptions,
+        }
+        codes: list[dict[str, Any]] = []
+        ql = q.lower()
+        for r in rows:
+            st = self._redeem_code_status(r, now)
+            summary[st] = summary.get(st, 0) + 1
+            cid = int(r["id"])
+            reds = by_code.get(cid, [])
+            if status in ("available", "partial", "used", "expired", "disabled") and st != status:
+                continue
+            used = int(r["used_count"] or 0)
+            max_uses = int(r["max_uses"] or 0)
+            if ql:
+                hay = " ".join([
+                    str(cid), r["code_hint"] or "", r["note"] or "",
+                    *(f"{x['email']} {x['nickname']} {x['userId']}" for x in reds),
+                ]).lower()
+                if ql not in hay:
+                    continue
+            if len(codes) >= 200:
+                continue
+            codes.append({
+                "id": cid, "hint": r["code_hint"], "plan": r["plan"], "days": int(r["days"]),
+                "maxUses": max_uses, "usedCount": used,
+                "remainingUses": max(0, max_uses - used),
+                "status": st,
                 "expiresAt": int(r["expires_at"]), "disabled": bool(r["disabled"]),
                 "note": r["note"], "createdAt": int(r["created_at"]),
-            } for r in rows
-        ]}
+                "lastUsedAt": max((x["redeemedAt"] for x in reds), default=0),
+                "redemptions": reds,
+                "redemptionsTotal": len(reds),
+            })
+        return 200, {
+            "ok": True,
+            "codes": codes,
+            "total": len(codes),
+            "redemptions": [red_json(r) for r in red_rows[:200]],
+            "redemptionsTotal": total_redemptions,
+            "summary": summary,
+            "now": now,
+        }
+
+    def _admin_reconcile_redeem(self) -> tuple[int, dict[str, Any]]:
+        result = self.server.reconcile_redeem_records()
+        return 200, {"ok": True, **result}
 
     def _admin_create_redeem_codes(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         days_raw = body.get("days")
@@ -2854,6 +3120,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         now = self.server.now_ms()
         created: list[str] = []
+        created_ids: list[int] = []
         with self.server.db.transaction() as conn:
             for _ in range(count_raw):
                 raw_code = "".join(secrets.choice(alphabet) for _ in range(16))
@@ -2865,7 +3132,11 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                     (code_hash, groups[-4:], plan_name, days_raw, max_uses_raw, expires_at, note_text, now),
                 )
                 created.append(groups)
-        return 201, {"ok": True, "codes": created, "days": days_raw, "maxUses": max_uses_raw, "expiresAt": expires_at}
+                created_ids.append(int(cur.lastrowid))
+        return 201, {
+            "ok": True, "codes": created, "ids": created_ids,
+            "days": days_raw, "maxUses": max_uses_raw, "expiresAt": expires_at,
+        }
 
     def _admin_disable_redeem_code(self, raw_id: str, disabled: bool) -> tuple[int, dict[str, Any]]:
         try:
@@ -2913,7 +3184,16 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             conn.execute("DELETE FROM devices WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM orders WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM pro_grants WHERE user_id = ?", (uid,))
+            affected_codes = conn.execute(
+                "SELECT code_id, COUNT(*) AS n FROM redeem_redemptions WHERE user_id = ? GROUP BY code_id",
+                (uid,),
+            ).fetchall()
             conn.execute("DELETE FROM redeem_redemptions WHERE user_id = ?", (uid,))
+            for a in affected_codes:
+                conn.execute(
+                    "UPDATE redeem_codes SET used_count = MAX(0, used_count - ?) WHERE id = ?",
+                    (int(a["n"] or 0), int(a["code_id"])),
+                )
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))
         return 200, {"ok": True, "deleted": uid}
 
@@ -3704,7 +3984,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "UPDATE redeem_codes SET used_count = used_count + 1 WHERE id = ?",
                 (row["id"],),
             )
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO redeem_redemptions(code_id, user_id, created_at) VALUES (?, ?, ?)",
                 (row["id"], user["id"], now),
             )
@@ -3712,6 +3992,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 conn, user["id"], int(row["days"]),
                 plan=str(row["plan"] or "redeem"), source="redeem", now=now,
                 note=f"兑换码 #{row['id']}",
+            )
+            conn.execute(
+                "UPDATE redeem_redemptions SET days = ?, pro_until_after = ? WHERE id = ?",
+                (int(row["days"]), after, cur.lastrowid),
             )
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
         assert updated is not None
@@ -5752,6 +6036,14 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
 .chip{padding:3px 9px;border-radius:999px;font-size:11.5px;background:rgba(108,108,245,.16);border:1px solid rgba(108,108,245,.35);color:#c8c9ff}
 .codebox{margin-top:12px;background:#0e1320;border:1px dashed rgba(232,200,155,.5);border-radius:12px;padding:12px 14px}
 .codebox code{display:block;font-size:14px;letter-spacing:.06em;color:var(--gold);padding:3px 0;font-family:ui-monospace,Consolas,monospace;user-select:all}
+.codebox .coderow{display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px dashed rgba(37,44,64,.6)}
+.codebox .coderow:last-of-type{border-bottom:0}
+.codebox .coderow code{display:inline-block;font-size:14px;letter-spacing:.06em;color:var(--gold);padding:0;font-family:ui-monospace,Consolas,monospace;user-select:all}
+.codebox .coderow .muted{flex:1}
+details.batch{margin-top:8px;border:1px solid var(--line);border-radius:12px;padding:6px 12px;background:var(--panel2)}
+details.batch summary{font-weight:600}
+.chip.link{cursor:pointer}
+.chip.link:hover{filter:brightness(1.15)}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:760px){.split{grid-template-columns:1fr}header{padding:12px 14px;flex-wrap:wrap}nav{order:3;width:100%;overflow:auto}.wrap{padding:16px 12px 50px}}
 .bar input[type=text],.bar input[type=search]{min-width:240px;flex:1;max-width:420px}
@@ -5791,8 +6083,16 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
     </section>
 
     <section class="tab" id="tab-users">
-      <div class="bar">
+      <div class="chips" id="proSummary" style="margin-top:16px"></div>
+      <div class="bar" style="margin-top:8px">
         <input id="q" type="search" placeholder="搜索邮箱 / 昵称 / 用户 ID" onkeydown="if(event.key==='Enter'){uOffset=0;loadUsers()}">
+        <select id="upro" onchange="uOffset=0;loadUsers()">
+          <option value="">全部会员状态</option>
+          <option value="active">PRO 生效中</option>
+          <option value="expiring">7 天内到期</option>
+          <option value="expired">已过期</option>
+          <option value="never">从未开通</option>
+        </select>
         <button onclick="uOffset=0;loadUsers()">搜索用户</button>
         <span class="muted" id="userCount"></span>
       </div>
@@ -5841,13 +6141,39 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
           <label class="muted">每码可用次数 <input id="rMax" type="number" min="1" max="1000" value="1" style="width:80px"></label>
           <label class="muted">有效天数（0 = 永久） <input id="rExp" type="number" min="0" value="0" style="width:90px"></label>
           <input id="rNote" type="text" placeholder="备注（如：活动赠送）" style="flex:1;min-width:180px">
-          <button class="gold" onclick="createRedeem()">生成兑换码</button>
+          <button class="gold" id="rCreateBtn" onclick="createRedeem()">生成兑换码</button>
         </div>
         <div id="newCodes"></div>
+        <div id="recentBatches"></div>
+      </div>
+      <div class="panel" style="padding:16px 18px 14px">
+        <div class="row sp">
+          <h3 style="margin:0">会员兑换码使用情况</h3>
+          <div class="row">
+            <button class="ghost small" onclick="reconcileRedeem()">校验并修复兑换记录</button>
+            <button class="ghost small" onclick="rOffset=0;loadRedeem()">刷新</button>
+          </div>
+        </div>
+        <div class="chips" id="redeemSummary" style="margin-top:10px"></div>
+        <div class="bar" style="margin-top:10px">
+          <input id="rq" type="search" placeholder="搜索兑换码 ID / 尾号 / 备注 / 使用人邮箱 / 昵称 / 用户 ID" onkeydown="if(event.key==='Enter'){rOffset=0;loadRedeem()}">
+          <select id="rstatus" onchange="rOffset=0;loadRedeem()">
+            <option value="">全部状态</option>
+            <option value="available">可用（未使用）</option>
+            <option value="partial">部分使用</option>
+            <option value="used">已用完</option>
+            <option value="expired">已过期</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <button onclick="rOffset=0;loadRedeem()">筛选</button>
+          <span class="muted" id="redeemCount"></span>
+        </div>
+        <table><thead><tr><th>ID</th><th>尾号</th><th>天数</th><th>已用 / 上限</th><th>状态</th><th>使用人 / 兑换明细</th><th>最近使用</th><th>有效期至</th><th>备注</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="redeemRows"></tbody></table>
+        <div class="pager"><button class="ghost small" id="rPrev" onclick="rPage(-1)">上一页</button><span class="muted" id="rPageInfo"></span><button class="ghost small" id="rNext" onclick="rPage(1)">下一页</button></div>
       </div>
       <div class="panel" style="padding:6px 10px 14px">
-        <h3 style="padding:10px 8px 0">兑换码列表（最近 200 个）</h3>
-        <table><thead><tr><th>ID</th><th>尾号</th><th>天数</th><th>已用 / 上限</th><th>有效期至</th><th>状态</th><th>备注</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="redeemRows"></tbody></table>
+        <h3 style="padding:10px 8px 0">会员兑换记录明细（最近 200 条）</h3>
+        <table><thead><tr><th>兑换时间</th><th>兑换码</th><th>使用人</th><th>增加天数</th><th>发放后到期</th><th>当前会员状态</th><th>备注</th></tr></thead><tbody id="redemptionRows"></tbody></table>
       </div>
     </section>
   </div>
@@ -5857,7 +6183,7 @@ details{margin-top:8px}summary{cursor:pointer;font-size:12.5px;color:#cfd4e3;fon
 
 <script>
 let token=localStorage.getItem('nomi_admin_token')||'';
-let uOffset=0,oOffset=0,sOffset=0,uTotal=0,oTotal=0,sTotal=0;const PAGE=50;
+let uOffset=0,oOffset=0,sOffset=0,rOffset=0,uTotal=0,oTotal=0,sTotal=0,rTotal=0;const PAGE=50,RPAGE=30;let rRedemptions=[],rFilter='';
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmt(t){if(!t)return '—';try{return new Date(Number(t)).toLocaleString('zh-CN',{hour12:false})}catch(e){return '—'}}
@@ -5866,13 +6192,13 @@ async function api(path,opt){opt=opt||{};opt.headers=Object.assign({'X-Admin-Tok
 function saveToken(){const t=$('token').value.trim();if(!t){$('loginErr').textContent='请输入管理员令牌';return}token=t;localStorage.setItem('nomi_admin_token',t);enter()}
 function logout(){localStorage.removeItem('nomi_admin_token');token='';location.reload()}
 async function enter(){$('loginErr').textContent='';if(!token){$('login').style.display='block';$('app').style.display='none';return}try{await api('/stats');$('login').style.display='none';$('app').style.display='block';await loadAll()}catch(e){$('loginErr').textContent=e.message;$('login').style.display='block';$('app').style.display='none'}}
-function showTab(name){['overview','users','orders','sponsor','redeem'].forEach(n=>{const t=$('tab-'+n),b=$('nav-'+n);if(t)t.classList.toggle('on',n===name);if(b)b.classList.toggle('on',n===name)});if(name==='orders')loadOrders();if(name==='sponsor')loadSponsor();if(name==='redeem')loadRedeem();if(name==='users')loadUsers()}
+function showTab(name){['overview','users','orders','sponsor','redeem'].forEach(n=>{const t=$('tab-'+n),b=$('nav-'+n);if(t)t.classList.toggle('on',n===name);if(b)b.classList.toggle('on',n===name)});if(name==='orders')loadOrders();if(name==='sponsor')loadSponsor();if(name==='redeem'){renderRecentBatches();loadRedeem()}if(name==='users')loadUsers()}
 async function loadAll(){try{await Promise.all([loadStats(),loadUsers()])}catch(e){alert(e.message)}}
 
 // ---------------- 概览 ----------------
 async function loadStats(){const j=await api('/stats');const s=j.stats;
   const primary=[
-    ['PRO 会员',s.proUsers,'当前有效 '+s.proUsers+' 人 · 7 天内到期 '+s.proExpiring7d+' 人',true],
+    ['PRO 会员',s.proUsers,'当前有效 '+s.proUsers+' 人 · 7 天内到期 '+s.proExpiring7d+' 人'+(s.proExpired?' · 已过期 '+s.proExpired+' 人':''),true],
     ['累计收入',money(s.revenueFen),'已支付订单 '+s.paidOrders+' 笔',true],
     ['近 7 天收入',money(s.revenue7dFen),'近 7 天支付 '+s.paidOrders7d+' 笔',true],
     ['待支付订单',s.pendingOrders,'支付渠道：'+(s.wechatPay?'微信支付已配置':(s.payConfigured?'模拟支付（开发模式）':'未配置')),false]
@@ -5884,7 +6210,7 @@ async function loadStats(){const j=await api('/stats');const s=j.stats;
     ['登录设备',s.devices,'单账号上限 '+s.maxDevices+' 台'],
     ['已收集画像',s.portraitUsers,'用户偏好 / 标签（已授权）'],
     ['今日验证码',s.todayCodes,'上限 '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],
-    ['兑换码',s.redeemCodes,'累计兑换 '+s.redeemUsed+' 次'],
+    ['兑换码',s.redeemCodes,'累计兑换 '+(s.redeemRedemptions!=null?s.redeemRedemptions:s.redeemUsed)+' 次 · '+(s.redeemUsers||0)+' 人已兑换'],
     ['赞助核验',s.pendingSponsorClaims,'待核对 · 累计通过 '+s.sponsorClaimsApproved+' 笔'],
     ['已禁用用户',s.disabledUsers,'—']
   ];
@@ -5895,9 +6221,13 @@ async function loadStats(){const j=await api('/stats');const s=j.stats;
 }
 
 // ---------------- 用户 ----------------
-async function loadUsers(){try{const q=encodeURIComponent($('q').value.trim());const j=await api('/users?limit='+PAGE+'&offset='+uOffset+'&q='+q);uTotal=j.total;
-  $('userCount').textContent='共 '+j.total+' 位用户';
-  $('rows').innerHTML=j.users.length?j.users.map(u=>'<tr onclick="showUser(\''+esc(u.id)+'\')"><td><b>'+esc(u.nickname||'—')+'</b><div class="muted">'+esc(u.id)+'</div></td><td>'+esc(u.email)+'</td><td>'+(u.proActive?'<span class="tag gold">PRO · '+esc(u.proPlan||'')+'</span><div class="muted" style="margin-top:4px">至 '+esc(fmt(u.proUntil))+'</div>':(u.proUntil?'<span class="tag">已过期</span><div class="muted" style="margin-top:4px">'+esc(fmt(u.proUntil))+'</div>':'<span class="tag">未开通</span>'))+'</td><td>'+(u.paidFen?'<span class="tag ok">'+esc(money(u.paidFen))+'</span><div class="muted">'+esc(u.paidOrders)+' 笔</div>':'<span class="muted">—</span>')+'</td><td>'+(u.activeSessions?'<span class="tag">'+esc(u.activeSessions)+' 会话</span>':'<span class="muted">未登录</span>')+'</td><td>'+esc(fmt(u.createdAt))+'</td></tr>').join(''):'<tr><td colspan="6" class="empty">没有找到用户</td></tr>';
+function setUserProFilter(v){$('upro').value=v;uOffset=0;loadUsers()}
+function proBadge(u){if(u.proActive){let r=u.proRemainingDays!=null?'剩余 '+esc(u.proRemainingDays)+' 天 · ':'',t='<span class="tag gold">PRO'+(u.proPlan?' · '+esc(u.proPlan):'')+'</span>';return t+'<div class="muted" style="margin-top:4px">'+r+'至 '+esc(fmt(u.proUntil))+'</div>'}if(u.proUntil)return '<span class="tag bad">已过期</span><div class="muted" style="margin-top:4px">'+esc(fmt(u.proUntil))+'</div>';return '<span class="tag">未开通</span>'}
+async function loadUsers(){try{const q=encodeURIComponent($('q').value.trim());const pro=$('upro').value;const j=await api('/users?limit='+PAGE+'&offset='+uOffset+'&q='+q+'&pro='+encodeURIComponent(pro));uTotal=j.total;
+  const ps=j.proSummary||{};
+  $('proSummary').innerHTML='<span class="chip link" onclick="setUserProFilter(\'\')">全部用户 '+(ps.total||0)+'</span><span class="chip link" onclick="setUserProFilter(\'active\')">PRO 生效中 '+(ps.active||0)+'</span><span class="chip link" onclick="setUserProFilter(\'expiring\')">7 天内到期 '+(ps.expiring7d||0)+'</span><span class="chip link" onclick="setUserProFilter(\'expired\')">已过期 '+(ps.expired||0)+'</span><span class="chip link" onclick="setUserProFilter(\'never\')">从未开通 '+(ps.never||0)+'</span>';
+  $('userCount').textContent='共 '+j.total+' 位用户'+(pro?'（已按会员状态筛选）':'');
+  $('rows').innerHTML=j.users.length?j.users.map(u=>'<tr onclick="showUser(\''+esc(u.id)+'\')"><td><b>'+esc(u.nickname||'—')+'</b><div class="muted">'+esc(u.id)+'</div></td><td>'+esc(u.email)+'</td><td>'+proBadge(u)+'</td><td>'+(u.paidFen?'<span class="tag ok">'+esc(money(u.paidFen))+'</span><div class="muted">'+esc(u.paidOrders)+' 笔</div>':'<span class="muted">—</span>')+'</td><td>'+(u.activeSessions?'<span class="tag">'+esc(u.activeSessions)+' 会话</span>':'<span class="muted">未登录</span>')+'</td><td>'+esc(fmt(u.createdAt))+'</td></tr>').join(''):'<tr><td colspan="6" class="empty">没有找到用户</td></tr>';
   $('uPageInfo').textContent=(uOffset+1)+'–'+Math.min(uOffset+PAGE,uTotal)+' / '+uTotal;$('uPrev').disabled=uOffset<=0;$('uNext').disabled=uOffset+PAGE>=uTotal;
 }catch(e){alert(e.message)}}
 function uPage(d){uOffset=Math.max(0,uOffset+d*PAGE);loadUsers()}
@@ -5907,6 +6237,7 @@ async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(i
   const portraitKeys=Object.keys(p);
   const portraitHtml=portraitKeys.length?portraitKeys.map(k=>{const v=p[k];if(Array.isArray(v))return '<div class="muted" style="margin-top:6px">'+esc(k)+'</div><div class="chips">'+chips(v)+'</div>';return '<div class="kv"><span>'+esc(k)+'</span><span>'+esc(typeof v==='boolean'?(v?'是':'否'):v)+'</span></div>'}).join(''):'<span class="muted">尚未填写内容偏好</span>';
   const orders=(u.orders||[]).map(o=>'<tr style="cursor:default"><td>'+esc(o.orderId)+'</td><td>'+esc(o.plan)+' · '+esc(money(o.amountFen))+' · +'+esc(o.days)+'天</td><td>'+(o.status==='paid'?'<span class="tag ok">已支付</span>':'<span class="tag">'+esc(o.status)+'</span>')+'</td><td>'+esc(fmt(o.paidAt))+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">暂无订单</td></tr>';
+  const reds=(u.redeemRedemptions||[]).map(r=>'<tr style="cursor:default"><td>'+esc(fmt(r.redeemedAt))+'</td><td><code>••••-'+esc(r.hint||'—')+'</code> <span class="muted">#'+esc(r.codeId)+'</span></td><td>+'+esc(r.days)+' 天</td><td>'+esc(fmt(r.proUntilAfter))+'</td><td>'+esc(r.note||'—')+'</td></tr>').join('')||'<tr><td colspan="5" class="muted">暂无兑换码兑换记录</td></tr>';
   const grants=(u.proGrants||[]).map(g=>'<tr style="cursor:default"><td>'+esc(fmt(g.createdAt))+'</td><td>'+esc(g.source)+' · +'+esc(g.days)+' 天</td><td>'+esc(g.note||'—')+'</td><td>'+esc(fmt(g.afterUntil))+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">暂无发放记录</td></tr>';
   const devs=(u.devices||[]).map(d=>'<div class="kv"><span>'+esc(d.name||'未知设备')+' <span class="muted">'+esc(d.deviceId)+'</span></span><span>'+esc(fmt(d.lastSeen))+' <button class="ghost small" onclick="removeDevice(\''+esc(u.id)+'\',\''+esc(d.deviceId)+'\')">移除</button></span></div>').join('')||'<span class="muted">暂无设备记录</span>';
   $('detailBody').innerHTML='<div class="row sp"><div><h2 style="margin:0;font-size:19px">'+esc(u.nickname||'未命名')+' '+(u.proActive?'<span class="tag gold">NOMI PRO</span>':'')+'</h2><div class="muted" style="margin-top:4px">'+esc(u.email)+' · '+esc(u.id)+'</div></div><button class="ghost" onclick="closeDetail()">关闭</button></div>'+
@@ -5915,6 +6246,7 @@ async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(i
       '<div class="box"><h4>NOMI PRO 权益</h4>'+
         '<div class="kv"><span>当前状态</span><span>'+(u.proActive?'<span class="tag gold">生效中</span>':'<span class="tag">未开通 / 已过期</span>')+'</span></div>'+
         '<div class="kv"><span>到期时间</span><span>'+esc(fmt(u.proUntil))+'</span></div>'+
+        '<div class="kv"><span>剩余时长</span><span>'+(u.proActive?esc(u.proRemainingDays)+' 天':'—')+'</span></div>'+
         '<div class="kv"><span>套餐 / 来源</span><span>'+esc(u.proPlan||'—')+' / '+esc(u.proSource||'—')+'</span></div>'+
         '<div class="row" style="margin-top:10px"><input id="grantDays" type="number" min="1" max="3650" value="30" style="width:86px"><input id="grantNote" type="text" placeholder="补发备注（可选）" style="flex:1;min-width:120px"><button class="gold" onclick="grantPro(\''+esc(u.id)+'\')">补发 PRO</button><button class="danger" onclick="revokePro(\''+esc(u.id)+'\')">撤销 PRO</button></div>'+
         '<details><summary>PRO 发放记录（'+esc((u.proGrants||[]).length)+'）</summary><table><tbody>'+grants+'</tbody></table></details>'+
@@ -5922,6 +6254,7 @@ async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(i
       '<div class="box"><h4>用户画像（AI 推荐偏好）</h4>'+portraitHtml+'<div class="muted" style="margin-top:8px">最近更新：'+esc(fmt(u.portraitUpdatedAt))+'</div></div>'+
     '</div>'+
     '<div class="box" style="margin-top:12px"><h4>登录设备</h4>'+devs+'</div>'+
+    '<div class="box" style="margin-top:12px"><h4>兑换码兑换记录（'+(u.redeemRedemptions||[]).length+'）</h4><table><thead><tr><th>兑换时间</th><th>兑换码</th><th>增加天数</th><th>发放后到期</th><th>备注</th></tr></thead><tbody>'+reds+'</tbody></table></div>'+
     '<div class="box" style="margin-top:12px"><h4>支付订单（'+(u.orders||[]).length+'）</h4><table><thead><tr><th>订单号</th><th>内容</th><th>状态</th><th>支付时间</th></tr></thead><tbody>'+orders+'</tbody></table></div>'+
     '<div class="box" style="margin-top:12px"><h4>云同步概况</h4><div class="row"><span class="tag">书籍进度 '+esc(sum.books)+'</span><span class="tag">书签 '+esc(sum.bookmarks)+'</span><span class="tag">历史 '+esc(sum.history)+'</span><span class="tag">'+esc((u.syncBytes/1024).toFixed(1))+' KB</span><span class="muted">最近同步 '+esc(fmt(u.syncUpdatedAt))+'</span></div>'+
       '<details><summary>阅读偏好（prefs）</summary><pre>'+esc(JSON.stringify(u.prefs||{},null,2))+'</pre></details>'+
@@ -5956,8 +6289,41 @@ function sPage(d){sOffset=Math.max(0,sOffset+d*PAGE);loadSponsor()}
 async function reviewSponsor(id,approve){const tip=approve?'请先核对微信收款记录。可填写核对备注（仅内部记录）：':'拒绝原因（会显示给用户，选填）：';const note=prompt(tip,approve?'已核对收款':'未核对到对应备注码的款项');if(note===null)return;try{const j=await api('/sponsor-claims/'+encodeURIComponent(id)+'/'+(approve?'approve':'reject'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:note.trim()})});alert(approve?'已通过，NOMI PRO 已发放：'+money(j.claim.amountFen)+' / +'+j.claim.days+' 天':'已拒绝该赞助记录');await loadSponsor();loadStats()}catch(e){alert(e.message)}}
 
 // ---------------- 兑换码 ----------------
-async function loadRedeem(){try{const j=await api('/redeem-codes');$('redeemRows').innerHTML=j.codes.length?j.codes.map(c=>'<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+'</td><td>'+(c.expiresAt?esc(fmt(c.expiresAt)):'永久')+'</td><td>'+(c.disabled?'<span class="tag bad">已停用</span>':(c.usedCount>=c.maxUses?'<span class="tag">已用完</span>':'<span class="tag ok">可用</span>'))+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>').join(''):'<tr><td colspan="9" class="empty">还没有兑换码</td></tr>'}catch(e){alert(e.message)}}
-async function createRedeem(){const days=parseInt($('rDays').value,10),count=parseInt($('rCount').value,10),maxUses=parseInt($('rMax').value,10),expDays=parseInt($('rExp').value,10)||0;const body={days:days,count:count,maxUses:maxUses,note:$('rNote').value.trim()};if(expDays>0)body.expiresAt=Date.now()+expDays*86400000;try{const j=await api('/redeem-codes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});$('newCodes').innerHTML='<div class="codebox"><div class="muted" style="margin-bottom:6px">已生成 '+j.codes.length+' 个兑换码（每个 '+esc(j.days)+' 天，可用 '+esc(j.maxUses)+' 次）。兑换码只显示这一次，请立即复制保存：</div><code>'+j.codes.map(esc).join('</code><code>')+'</code><div style="margin-top:10px"><button class="ghost small" onclick="copyCodes(this)">复制全部</button></div></div>';await loadRedeem()}catch(e){alert(e.message)}}
+const REDEEM_STATUS={available:'<span class="tag ok">可用</span>',partial:'<span class="tag warn">部分使用</span>',used:'<span class="tag">已用完</span>',expired:'<span class="tag bad">已过期</span>',disabled:'<span class="tag bad">已停用</span>'};
+function redeemStatusBadge(st){return REDEEM_STATUS[st]||'<span class="tag">'+esc(st)+'</span>'}
+function copyText(text,btn,okText){const done=()=>{if(!btn)return;const old=btn.dataset.old||btn.textContent;btn.dataset.old=old;btn.textContent=okText||'已复制';setTimeout(()=>{btn.textContent=old},1500)};const fallback=()=>{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}ta.remove();done()};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,fallback)}else fallback()}
+function copyOne(btn){const codeEl=btn.closest('.coderow').querySelector('code');copyText(codeEl.dataset.code||codeEl.textContent,btn,'已复制')}
+function copyAllCodes(btn){const box=btn.closest('.codebox');const codes=Array.from(box.querySelectorAll('.coderow code')).map(c=>c.dataset.code||c.textContent);copyText(codes.join(String.fromCharCode(10)),btn,'已复制全部')}
+function redeemBatches(){try{const raw=JSON.parse(localStorage.getItem('nomi_admin_redeem_batches')||'[]');return Array.isArray(raw)?raw:[]}catch(e){return []}}
+function saveRedeemBatch(b){try{const list=redeemBatches();list.unshift(b);localStorage.setItem('nomi_admin_redeem_batches',JSON.stringify(list.slice(0,20)))}catch(e){}}
+function clearRedeemBatches(){if(!confirm('清空本机保存的兑换码批次记录？已生成的兑换码仍然有效，此操作不会删除兑换码。'))return;try{localStorage.removeItem('nomi_admin_redeem_batches')}catch(e){}renderRecentBatches()}
+function renderCodeBatch(box,codes,meta){box.innerHTML='<div class="muted" style="margin-bottom:4px">'+esc(meta)+'</div>'+(codes||[]).map(c=>'<div class="coderow"><code data-code="'+esc(c)+'">'+esc(c)+'</code><span class="muted">尾号 '+esc(String(c).slice(-4))+'</span><button class="ghost small" onclick="copyOne(this)">复制</button></div>').join('')+'<div class="row" style="margin-top:10px"><button class="ghost small" onclick="copyAllCodes(this)">复制全部</button></div>'}
+function renderRecentBatches(){const list=redeemBatches();if(!list.length){$('recentBatches').innerHTML='';return}
+  $('recentBatches').innerHTML='<div class="section-title">本机保存的最近生成批次（最多 20 批） <button class="ghost small" onclick="clearRedeemBatches()">清空本机记录</button></div>'+list.map((b,idx)=>'<details class="batch"><summary>'+esc(fmt(b.at))+' · '+esc((b.codes||[]).length)+' 个兑换码 · 每个 '+esc(b.days)+' 天 · 可用 '+esc(b.maxUses)+' 次'+(b.note?' · 备注：'+esc(b.note):'')+'</summary><div class="codebox" id="batchBox'+idx+'"></div></details>').join('');
+  list.forEach((b,idx)=>{const el=$('batchBox'+idx);if(el)renderCodeBatch(el,Array.isArray(b.codes)?b.codes:[],'兑换码仅保存在本浏览器；是否已被使用，请在下方「会员兑换码使用情况」按尾号 / 使用人搜索核对。')})}
+async function loadRedeem(){try{const q=encodeURIComponent($('rq').value.trim()),st=encodeURIComponent($('rstatus').value);const j=await api('/redeem-codes?q='+q+'&status='+st);rRedemptions=j.redemptions||[];rFilter=$('rq').value.trim().toLowerCase();const s=j.summary||{};
+  const codes=j.codes||[];rTotal=codes.length;if(rOffset>=rTotal)rOffset=rTotal?Math.floor((rTotal-1)/RPAGE)*RPAGE:0;
+  $('redeemSummary').innerHTML='<span class="chip">兑换码总数 '+(s.totalCodes||0)+'</span><span class="chip">可用 '+(s.available||0)+'</span><span class="chip">部分使用 '+(s.partial||0)+'</span><span class="chip">已用完 '+(s.used||0)+'</span><span class="chip">已过期 '+(s.expired||0)+'</span><span class="chip">已停用 '+(s.disabled||0)+'</span><span class="chip">累计兑换 '+(s.redemptions||0)+' 次</span>';
+  $('redeemCount').textContent='筛选结果 '+rTotal+' 个兑换码 · 全部兑换记录 '+esc(j.redemptionsTotal||0)+' 条';
+  const start=rOffset,end=Math.min(rOffset+RPAGE,rTotal),page=codes.slice(start,end);
+  $('redeemRows').innerHTML=page.length?page.map(c=>{const reds=c.redemptions||[];let usersHtml='<span class="muted">—</span>';if(reds.length){const first=reds[reds.length-1];const list=reds.slice().reverse().map(x=>'<tr style="cursor:default"><td>'+esc(fmt(x.redeemedAt))+'</td><td>'+esc(x.nickname||'—')+'<div class="muted">'+esc(x.email||x.userId)+'</div></td><td>+'+esc(x.days)+' 天</td><td>'+esc(fmt(x.proUntilAfter))+'</td><td>'+(x.userProActive?'<span class="tag ok">会员生效中</span>':'<span class="tag bad">当前非会员</span>')+'</td></tr>').join('');usersHtml='<div><b>'+esc(first.nickname||first.email||first.userId)+'</b>'+(reds.length>1?' <span class="muted">等 '+esc(reds.length)+' 人</span>':'')+'</div><div class="muted">'+esc(first.email||first.userId)+'</div><details style="margin-top:4px"><summary>兑换明细（'+esc(reds.length)+'）</summary><table><thead><tr><th>时间</th><th>使用人</th><th>天数</th><th>发放后到期</th><th>当前状态</th></tr></thead><tbody>'+list+'</tbody></table></details>'}return '<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+(c.maxUses>1?'<div class="muted">剩 '+esc(c.remainingUses)+' 次</div>':'')+'</td><td>'+redeemStatusBadge(c.status)+'</td><td>'+usersHtml+'</td><td>'+(c.lastUsedAt?esc(fmt(c.lastUsedAt)):'<span class="muted">—</span>')+'</td><td>'+(c.expiresAt?esc(fmt(c.expiresAt)):'永久')+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>'}).join(''):'<tr><td colspan="11" class="empty">'+(q||st?'没有符合条件的兑换码':'还没有兑换码')+'</td></tr>';
+  $('rPageInfo').textContent=(rTotal?start+1:0)+'–'+end+' / '+rTotal;$('rPrev').disabled=rOffset<=0;$('rNext').disabled=end>=rTotal;
+  renderRedemptions();
+}catch(e){alert(e.message)}}
+function rPage(d){rOffset=Math.max(0,rOffset+d*RPAGE);loadRedeem()}
+function renderRedemptions(){const rows=(rRedemptions||[]).filter(x=>{if(!rFilter)return true;return [x.hint,x.codeNote,x.email,x.nickname,x.userId,String(x.codeId)].join(' ').toLowerCase().indexOf(rFilter)>=0});
+  $('redemptionRows').innerHTML=rows.length?rows.map(x=>'<tr style="cursor:default" onclick="showUser(\''+esc(x.userId)+'\')"><td>'+esc(fmt(x.redeemedAt))+'</td><td><code>••••-'+esc(x.hint||'—')+'</code> <span class="muted">#'+esc(x.codeId)+'</span></td><td>'+esc(x.nickname||'—')+'<div class="muted">'+esc(x.email||x.userId)+' · '+esc(x.userId)+'</div></td><td>+'+esc(x.days)+' 天</td><td>'+esc(fmt(x.proUntilAfter))+'</td><td>'+(x.userProActive?'<span class="tag ok">会员生效中</span><div class="muted" style="margin-top:4px">至 '+esc(fmt(x.userProUntil))+'</div>':'<span class="tag bad">当前非会员</span>'+(x.userProUntil?'<div class="muted" style="margin-top:4px">已于 '+esc(fmt(x.userProUntil))+' 到期</div>':''))+'</td><td>'+esc(x.codeNote||'—')+'</td></tr>').join(''):'<tr><td colspan="7" class="empty">'+(rFilter?'没有匹配的兑换记录':'暂无兑换记录')+'</td></tr>'}
+async function createRedeem(){const days=parseInt($('rDays').value,10),count=parseInt($('rCount').value,10),maxUses=parseInt($('rMax').value,10),expDays=parseInt($('rExp').value,10)||0;const note=$('rNote').value.trim();
+  if(!(days>=1&&days<=3650)){alert('会员天数需为 1–3650 的整数');return}if(!(count>=1&&count<=50)){alert('一次最多生成 50 个兑换码');return}if(!(maxUses>=1&&maxUses<=1000)){alert('每码可用次数需为 1–1000 的整数');return}
+  const body={days:days,count:count,maxUses:maxUses,note:note};if(expDays>0)body.expiresAt=Date.now()+expDays*86400000;
+  const btn=$('rCreateBtn');btn.disabled=true;
+  try{const j=await api('/redeem-codes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const batch={at:Date.now(),days:j.days,maxUses:j.maxUses,expiresAt:j.expiresAt||0,note:note,codes:j.codes,ids:j.ids||[]};saveRedeemBatch(batch);
+    const box=document.createElement('div');box.className='codebox';$('newCodes').innerHTML='';$('newCodes').appendChild(box);
+    renderCodeBatch(box,j.codes,'已生成 '+j.codes.length+' 个兑换码（每个 '+j.days+' 天，可用 '+j.maxUses+' 次'+(j.expiresAt?'，有效至 '+fmt(j.expiresAt):'，永久有效')+'）。兑换码只显示这一次，请立即复制保存：');
+    renderRecentBatches();await loadRedeem();
+  }catch(e){alert(e.message)}finally{btn.disabled=false}}
+async function reconcileRedeem(){if(!confirm('将重算每个兑换码的已用次数，并为有兑换记录但未发放会员的用户补发对应天数 PRO。是否继续？'))return;try{const j=await api('/redeem-codes/reconcile',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});alert('校验完成：校正 '+(j.fixedUsageCounts||0)+' 个兑换码的使用次数，补发 '+((j.repairedGrants||[]).length)+' 条会员权益。');await loadRedeem();await loadStats()}catch(e){alert(e.message)}}
 function copyCodes(btn){const box=btn.closest('.codebox');const text=Array.from(box.querySelectorAll('code')).map(c=>c.textContent).join('\n');if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(()=>{btn.textContent='已复制'},()=>{})}else{const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}ta.remove();btn.textContent='已复制'}}
 async function disableRedeem(id,disabled){try{await api('/redeem-codes/'+id+'/disable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({disabled:disabled})});await loadRedeem()}catch(e){alert(e.message)}}
 async function deleteRedeem(id){if(!confirm('删除该兑换码？已兑换的用户不受影响。'))return;try{await api('/redeem-codes/'+id,{method:'DELETE'});await loadRedeem()}catch(e){alert(e.message)}}
