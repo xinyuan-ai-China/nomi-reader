@@ -264,9 +264,9 @@
 
 `POST /api/v1/pay/redeem`（Bearer）：`{ "code": "ABCD-EFGH-IJKL-MNOP" }`（不区分大小写，忽略空白与连字符）。
 
-- 服务端只保存兑换码哈希；校验存在、启用、未过期、总使用次数未达 `max_uses`、当前用户未使用过该码。
-- 成功 `200 { "ok": true, "days": 30, "user": {...} }`，按 `max(now, 当前到期) + days` 顺延并写 `pro_grants`。
-- 错误：`404 redeem_invalid`（不存在 / 停用 / 过期）、`400 redeem_exhausted`（次数用尽或本人已用过）。
+- 服务端只保存兑换码哈希；校验存在、启用、未过期、总使用次数未达 `max_uses`、当前用户未使用过该码。兑换码必须设置有限有效期，**不支持永久码**：`expires_at <= 0` 一律视为已过期（服务启动 / 自检时会把历史永久码置为当前时间失效）。
+- 成功 `200 { "ok": true, "days": 30, "proUntil": ..., "user": {...} }`，按 `max(now, 当前到期) + days` 顺延并写 `pro_grants`。
+- 错误：`404 redeem_invalid`（不存在或已停用）、`400 redeem_expired`（已过期，含历史永久码）、`400 redeem_exhausted`（次数用尽）、`409 redeem_already_used`（本人已用过）。
 
 ## 10. 云同步（NOMI PRO 权益）
 
@@ -285,7 +285,7 @@
 - `POST /users/<id>/pro`：`{"action":"grant","days":30,"note":"..."}` 补发 PRO 天数，或 `{"action":"revoke"}` 立即撤销 PRO。
 - `GET /orders?status=&q=&limit=&offset=`：订单列表 / 按订单号、用户 ID、邮箱搜索。
 - `GET /sponsor-claims?status=&q=&limit=&offset=`、`POST /sponsor-claims/<claimId>/approve`、`POST /sponsor-claims/<claimId>/reject`：个人收款码赞助记录列表 / 通过并自动发放 PRO / 拒绝，契约见第 8.5 节。
-- `GET /redeem-codes`、`POST /redeem-codes`（`{"days":30,"count":1,"maxUses":1,"note":""}`，明文仅在创建时返回一次，列表只返回脱敏信息）、`POST /redeem-codes/<id>/disable`（`{"disabled":true/false}`）、`DELETE /redeem-codes/<id>`。
+- `GET /redeem-codes`、`POST /redeem-codes`（`{"days":30,"count":1,"maxUses":1,"expiresAt":<毫秒时间戳>,"note":""}`，`expiresAt` 必填且必须晚于当前时间，不支持永久码，缺失 / `0` / 已过期 / 非整数返回 `400 invalid_expires`；明文仅在创建时返回一次，列表只返回脱敏信息）、`POST /redeem-codes/reconcile`（修复并失效历史永久码，幂等）、`POST /redeem-codes/<id>/disable`（`{"disabled":true/false}`）、`DELETE /redeem-codes/<id>`。
 
 ## 12. 微信支付配置摘要
 

@@ -117,8 +117,8 @@ nomi.example.com {
 | `POST /api/v1/admin/sponsor-claims/<claimId>/approve` | body `{"note":"已核对收款"}` 通过并自动发放 PRO（重复通过幂等，不重复发放） |
 | `POST /api/v1/admin/sponsor-claims/<claimId>/reject` | body `{"note":"未核对到对应款项"}` 拒绝（不发放，`note` 展示给用户），拒绝后不可再通过 |
 | `GET /api/v1/admin/redeem-codes?q=&status=` | 兑换码列表（脱敏，不含明文）；返回派生状态 `status`（available / partial / used / expired / disabled）、`remainingUses`、`lastUsedAt`、每个码的 `redemptions` 使用明细、全局最近 200 条 `redemptions`、`summary` 汇总；`status` 可按状态筛选，`q` 可搜索 ID / 尾号 / 备注 / 使用人邮箱、昵称、用户 ID |
-| `POST /api/v1/admin/redeem-codes` | body `{"days":30,"count":1,"maxUses":1,"note":"活动"}` 生成兑换码（明文仅返回一次，`codes` 为明文列表、`ids` 为对应兑换码 ID） |
-| `POST /api/v1/admin/redeem-codes/reconcile` | 校验并修复兑换记录：重算 `used_count`、为缺失发放记录的兑换补发 PRO、回填兑换记录天数 / 到期；幂等 |
+| `POST /api/v1/admin/redeem-codes` | body `{"days":30,"count":1,"maxUses":1,"expiresAt":1799999999000,"note":"活动"}` 生成兑换码（明文仅返回一次，`codes` 为明文列表、`ids` 为对应兑换码 ID）。`expiresAt` 为必填的毫秒时间戳且必须晚于当前时间，**不支持永久兑换码**（缺失 / `0` / 已过期 / 非整数一律返回 `400 invalid_expires`） |
+| `POST /api/v1/admin/redeem-codes/reconcile` | 校验并修复兑换记录：重算 `used_count`、为缺失发放记录的兑换补发 PRO、回填兑换记录天数 / 到期、把历史永久码（`expires_at <= 0`）置为当前时间失效；幂等 |
 | `POST /api/v1/admin/redeem-codes/<id>/disable` | body `{"disabled":true/false}` 停用 / 启用 |
 | `DELETE /api/v1/admin/redeem-codes/<id>` | 删除兑换码 |
 
@@ -147,7 +147,8 @@ nomi.example.com {
   ```
 - **查看日志**：`docker compose logs -f nomi-server` 或 `journalctl -u nomi -f`；生产环境 `NOMI_DEV_MODE=0`，切勿把验证码打印到日志。
 - **更新服务端**：备份数据库 → 拉取新代码 → `docker compose up -d --build` 或重启 systemd 服务。
-- **兑换记录启动自检**：服务启动时会自动执行 `reconcile_redeem_records()`（重算兑换码已用次数、为缺失 `pro_grants` 的兑换记录补发 PRO、回填兑换记录天数 / 发放后到期）。若有修复，日志会输出「兑换记录自检修复：补发 N 条会员权益，校正 M 个兑换码使用次数」；也可在后台「兑换码」页点击「校验并修复兑换记录」手动触发（幂等）。
+- **兑换码不可永久**：后台生成兑换码时「有效天数」为必填（1–3650 天），创建接口必须携带未来的 `expiresAt`；旧版本留下的永久兑换码（`expires_at <= 0`）会按已过期处理且不可兑换，并在服务启动 / 执行自检时置为当前时间失效。
+- **兑换记录启动自检**：服务启动时会自动执行 `reconcile_redeem_records()`（重算兑换码已用次数、为缺失 `pro_grants` 的兑换记录补发 PRO、回填兑换记录天数 / 发放后到期、把历史永久兑换码置为当前时间失效）。若有修复，日志会输出「兑换记录自检修复：补发 N 条会员权益，校正 M 个兑换码使用次数，失效 K 个历史永久兑换码」；也可在后台「兑换码」页点击「校验并修复兑换记录」手动触发（幂等）。
 - **令牌安全**：`NOMI_ADMIN_TOKEN` 使用至少 32 位随机串，定期更换；不要把 `.env`、数据库文件提交到 Git。
 - **SMTP 风控**：同一邮箱同一用途有 60 秒发送冷却与每日 SMTP 限额，请使用独立发件账号并关注退信率。
 - **合规提示**：运营方作为账号服务与云同步数据的处理者，应按《用户协议》《隐私政策》取得用户同意，仅在必要范围保存数据，及时响应用户查阅 / 删除请求；如服务器在中国大陆，需完成 ICP 备案及公安联网备案（按当地要求）。

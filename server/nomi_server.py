@@ -1315,13 +1315,23 @@ class NomiServer(ThreadingHTTPServer):
           rows restored from an inconsistent backup) at its original redemption time,
           so a user who redeemed a code is not left as a non-member in the admin console.
         * Backfill ``redeem_redemptions.days`` / ``pro_until_after`` when empty.
+        * Expire legacy permanent codes (``expires_at <= 0``): redeem codes can no longer
+          be permanent, so any historical permanent code is set to expire now and can no
+          longer be redeemed.
 
         The operation is idempotent: once a ``pro_grants`` row exists for a redemption it
         is never granted again.
         """
         fixed_counts = 0
+        expired_permanent = 0
         repaired: list[dict[str, Any]] = []
+        now = self.now_ms()
         with self.db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE redeem_codes SET expires_at = ? WHERE expires_at IS NULL OR expires_at <= 0",
+                (now,),
+            )
+            expired_permanent = max(0, int(cur.rowcount or 0))
             codes = conn.execute("SELECT id, used_count FROM redeem_codes").fetchall()
             for c in codes:
                 actual = int(conn.execute(
@@ -1370,12 +1380,16 @@ class NomiServer(ThreadingHTTPServer):
                     "codeId": int(r["code_id"]), "userId": r["user_id"], "days": days,
                     "redeemedAt": redeemed_at, "beforeUntil": before, "afterUntil": after,
                 })
-        if repaired or fixed_counts:
+        if repaired or fixed_counts or expired_permanent:
             logger.warning(
-                "兑换记录自检修复：补发 %d 条会员权益，校正 %d 个兑换码使用次数",
-                len(repaired), fixed_counts,
+                "兑换记录自检修复：补发 %d 条会员权益，校正 %d 个兑换码使用次数，失效 %d 个历史永久兑换码",
+                len(repaired), fixed_counts, expired_permanent,
             )
-        return {"fixedUsageCounts": fixed_counts, "repairedGrants": repaired}
+        return {
+            "fixedUsageCounts": fixed_counts,
+            "repairedGrants": repaired,
+            "expiredPermanentCodes": expired_permanent,
+        }
 
     def find_user_by_email(self, email: str) -> sqlite3.Row | None:
         with self.db.transaction(immediate=False) as conn:
@@ -3054,7 +3068,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         if row["disabled"]:
             return "disabled"
         expires_at = int(row["expires_at"] or 0)
-        if expires_at > 0 and expires_at <= now:
+        # 兑换码不允许永久有效：expires_at <= 0 一律视为已过期
+        if expires_at <= 0 or expires_at <= now:
             return "expired"
         used = int(row["used_count"] or 0)
         if used >= int(row["max_uses"] or 0):
@@ -3165,15 +3180,15 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         max_uses_raw = body.get("maxUses", 1)
         if isinstance(max_uses_raw, bool) or not isinstance(max_uses_raw, int) or not 1 <= max_uses_raw <= 1000:
             raise ApiError(400, "invalid_max_uses", "每个兑换码可用次数需为 1–1000")
-        expires_at = body.get("expiresAt", 0)
-        if isinstance(expires_at, bool) or not isinstance(expires_at, int) or expires_at < 0:
-            raise ApiError(400, "invalid_expires", "过期时间需为毫秒时间戳")
+        now = self.server.now_ms()
+        expires_at = body.get("expiresAt")
+        if isinstance(expires_at, bool) or not isinstance(expires_at, int) or expires_at <= now:
+            raise ApiError(400, "invalid_expires", "必须设置兑换码有效期（毫秒时间戳），不支持永久有效")
         note = body.get("note")
         note_text = note.strip()[:200] if isinstance(note, str) else ""
         plan_raw = body.get("plan")
         plan_name = plan_raw.strip()[:32] if isinstance(plan_raw, str) and plan_raw.strip() else "redeem"
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        now = self.server.now_ms()
         created: list[str] = []
         created_ids: list[int] = []
         with self.server.db.transaction() as conn:
@@ -4077,7 +4092,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             ).fetchone()
             if row is None or row["disabled"]:
                 raise ApiError(404, "redeem_invalid", "兑换码无效或已失效")
-            if int(row["expires_at"] or 0) > 0 and int(row["expires_at"]) <= now:
+            if int(row["expires_at"] or 0) <= now:
+                # 永不过期（expires_at <= 0）不再被接受，统一按已过期处理
                 raise ApiError(400, "redeem_expired", "兑换码已过期")
             if int(row["used_count"]) >= int(row["max_uses"]):
                 raise ApiError(400, "redeem_exhausted", "兑换码已被使用完")
@@ -6246,10 +6262,11 @@ details.batch summary{font-weight:600}
           <label class="muted">会员天数 <input id="rDays" type="number" min="1" max="3650" value="30" style="width:90px"></label>
           <label class="muted">数量 <input id="rCount" type="number" min="1" max="50" value="1" style="width:70px"></label>
           <label class="muted">每码可用次数 <input id="rMax" type="number" min="1" max="1000" value="1" style="width:80px"></label>
-          <label class="muted">有效天数（0 = 永久） <input id="rExp" type="number" min="0" value="0" style="width:90px"></label>
+          <label class="muted">有效天数（必填，1–3650 天） <input id="rExp" type="number" min="1" max="3650" value="30" style="width:90px"></label>
           <input id="rNote" type="text" placeholder="备注（如：活动赠送）" style="flex:1;min-width:180px">
           <button class="gold" id="rCreateBtn" onclick="createRedeem()">生成兑换码</button>
         </div>
+        <p class="muted" style="margin:8px 0 0">兑换码必须设置有效期，不支持永久有效；到期后自动失效。</p>
         <div id="newCodes"></div>
         <div id="recentBatches"></div>
       </div>
@@ -6409,28 +6426,28 @@ function saveRedeemBatch(b){try{const list=redeemBatches();list.unshift(b);local
 function clearRedeemBatches(){if(!confirm('清空本机保存的兑换码批次记录？已生成的兑换码仍然有效，此操作不会删除兑换码。'))return;try{localStorage.removeItem('nomi_admin_redeem_batches')}catch(e){}renderRecentBatches()}
 function renderCodeBatch(box,codes,meta){box.innerHTML='<div class="muted" style="margin-bottom:4px">'+esc(meta)+'</div>'+(codes||[]).map(c=>'<div class="coderow"><code data-code="'+esc(c)+'">'+esc(c)+'</code><span class="muted">尾号 '+esc(String(c).slice(-4))+'</span><button class="ghost small" onclick="copyOne(this)">复制</button></div>').join('')+'<div class="row" style="margin-top:10px"><button class="ghost small" onclick="copyAllCodes(this)">复制全部</button></div>'}
 function renderRecentBatches(){const list=redeemBatches();if(!list.length){$('recentBatches').innerHTML='';return}
-  $('recentBatches').innerHTML='<div class="section-title">本机保存的最近生成批次（最多 20 批） <button class="ghost small" onclick="clearRedeemBatches()">清空本机记录</button></div>'+list.map((b,idx)=>'<details class="batch"><summary>'+esc(fmt(b.at))+' · '+esc((b.codes||[]).length)+' 个兑换码 · 每个 '+esc(b.days)+' 天 · 可用 '+esc(b.maxUses)+' 次'+(b.note?' · 备注：'+esc(b.note):'')+'</summary><div class="codebox" id="batchBox'+idx+'"></div></details>').join('');
+  $('recentBatches').innerHTML='<div class="section-title">本机保存的最近生成批次（最多 20 批） <button class="ghost small" onclick="clearRedeemBatches()">清空本机记录</button></div>'+list.map((b,idx)=>'<details class="batch"><summary>'+esc(fmt(b.at))+' · '+esc((b.codes||[]).length)+' 个兑换码 · 每个 '+esc(b.days)+' 天 · 可用 '+esc(b.maxUses)+' 次'+(b.expiresAt?' · 有效至 '+esc(fmt(b.expiresAt)):'')+(b.note?' · 备注：'+esc(b.note):'')+'</summary><div class="codebox" id="batchBox'+idx+'"></div></details>').join('');
   list.forEach((b,idx)=>{const el=$('batchBox'+idx);if(el)renderCodeBatch(el,Array.isArray(b.codes)?b.codes:[],'兑换码仅保存在本浏览器；是否已被使用，请在下方「会员兑换码使用情况」按尾号 / 使用人搜索核对。')})}
 async function loadRedeem(){try{const q=encodeURIComponent($('rq').value.trim()),st=encodeURIComponent($('rstatus').value);const j=await api('/redeem-codes?q='+q+'&status='+st);rRedemptions=j.redemptions||[];rFilter=$('rq').value.trim().toLowerCase();const s=j.summary||{};
   const codes=j.codes||[];rTotal=codes.length;if(rOffset>=rTotal)rOffset=rTotal?Math.floor((rTotal-1)/RPAGE)*RPAGE:0;
   $('redeemSummary').innerHTML='<span class="chip">兑换码总数 '+(s.totalCodes||0)+'</span><span class="chip">可用 '+(s.available||0)+'</span><span class="chip">部分使用 '+(s.partial||0)+'</span><span class="chip">已用完 '+(s.used||0)+'</span><span class="chip">已过期 '+(s.expired||0)+'</span><span class="chip">已停用 '+(s.disabled||0)+'</span><span class="chip">累计兑换 '+(s.redemptions||0)+' 次</span>';
   $('redeemCount').textContent='筛选结果 '+rTotal+' 个兑换码 · 全部兑换记录 '+esc(j.redemptionsTotal||0)+' 条';
   const start=rOffset,end=Math.min(rOffset+RPAGE,rTotal),page=codes.slice(start,end);
-  $('redeemRows').innerHTML=page.length?page.map(c=>{const reds=c.redemptions||[];let usersHtml='<span class="muted">—</span>';if(reds.length){const first=reds[reds.length-1];const list=reds.slice().reverse().map(x=>'<tr style="cursor:default"><td>'+esc(fmt(x.redeemedAt))+'</td><td>'+esc(x.nickname||'—')+'<div class="muted">'+esc(x.email||x.userId)+'</div></td><td>+'+esc(x.days)+' 天</td><td>'+esc(fmt(x.proUntilAfter))+'</td><td>'+(x.userProActive?'<span class="tag ok">会员生效中</span>':'<span class="tag bad">当前非会员</span>')+'</td></tr>').join('');usersHtml='<div><b>'+esc(first.nickname||first.email||first.userId)+'</b>'+(reds.length>1?' <span class="muted">等 '+esc(reds.length)+' 人</span>':'')+'</div><div class="muted">'+esc(first.email||first.userId)+'</div><details style="margin-top:4px"><summary>兑换明细（'+esc(reds.length)+'）</summary><table><thead><tr><th>时间</th><th>使用人</th><th>天数</th><th>发放后到期</th><th>当前状态</th></tr></thead><tbody>'+list+'</tbody></table></details>'}return '<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+(c.maxUses>1?'<div class="muted">剩 '+esc(c.remainingUses)+' 次</div>':'')+'</td><td>'+redeemStatusBadge(c.status)+'</td><td>'+usersHtml+'</td><td>'+(c.lastUsedAt?esc(fmt(c.lastUsedAt)):'<span class="muted">—</span>')+'</td><td>'+(c.expiresAt?esc(fmt(c.expiresAt)):'永久')+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>'}).join(''):'<tr><td colspan="11" class="empty">'+(q||st?'没有符合条件的兑换码':'还没有兑换码')+'</td></tr>';
+  $('redeemRows').innerHTML=page.length?page.map(c=>{const reds=c.redemptions||[];let usersHtml='<span class="muted">—</span>';if(reds.length){const first=reds[reds.length-1];const list=reds.slice().reverse().map(x=>'<tr style="cursor:default"><td>'+esc(fmt(x.redeemedAt))+'</td><td>'+esc(x.nickname||'—')+'<div class="muted">'+esc(x.email||x.userId)+'</div></td><td>+'+esc(x.days)+' 天</td><td>'+esc(fmt(x.proUntilAfter))+'</td><td>'+(x.userProActive?'<span class="tag ok">会员生效中</span>':'<span class="tag bad">当前非会员</span>')+'</td></tr>').join('');usersHtml='<div><b>'+esc(first.nickname||first.email||first.userId)+'</b>'+(reds.length>1?' <span class="muted">等 '+esc(reds.length)+' 人</span>':'')+'</div><div class="muted">'+esc(first.email||first.userId)+'</div><details style="margin-top:4px"><summary>兑换明细（'+esc(reds.length)+'）</summary><table><thead><tr><th>时间</th><th>使用人</th><th>天数</th><th>发放后到期</th><th>当前状态</th></tr></thead><tbody>'+list+'</tbody></table></details>'}return '<tr style="cursor:default"><td>'+esc(c.id)+'</td><td><code>••••-'+esc(c.hint)+'</code></td><td>'+esc(c.days)+' 天</td><td>'+esc(c.usedCount)+' / '+esc(c.maxUses)+(c.maxUses>1?'<div class="muted">剩 '+esc(c.remainingUses)+' 次</div>':'')+'</td><td>'+redeemStatusBadge(c.status)+'</td><td>'+usersHtml+'</td><td>'+(c.lastUsedAt?esc(fmt(c.lastUsedAt)):'<span class="muted">—</span>')+'</td><td>'+(c.expiresAt>0?esc(fmt(c.expiresAt)):'<span class="muted">—</span>')+'</td><td>'+esc(c.note||'—')+'</td><td>'+esc(fmt(c.createdAt))+'</td><td class="row"><button class="ghost small" onclick="disableRedeem('+esc(c.id)+','+(c.disabled?'false':'true')+')">'+(c.disabled?'启用':'停用')+'</button><button class="danger small" onclick="deleteRedeem('+esc(c.id)+')">删除</button></td></tr>'}).join(''):'<tr><td colspan="11" class="empty">'+(q||st?'没有符合条件的兑换码':'还没有兑换码')+'</td></tr>';
   $('rPageInfo').textContent=(rTotal?start+1:0)+'–'+end+' / '+rTotal;$('rPrev').disabled=rOffset<=0;$('rNext').disabled=end>=rTotal;
   renderRedemptions();
 }catch(e){alert(e.message)}}
 function rPage(d){rOffset=Math.max(0,rOffset+d*RPAGE);loadRedeem()}
 function renderRedemptions(){const rows=(rRedemptions||[]).filter(x=>{if(!rFilter)return true;return [x.hint,x.codeNote,x.email,x.nickname,x.userId,String(x.codeId)].join(' ').toLowerCase().indexOf(rFilter)>=0});
   $('redemptionRows').innerHTML=rows.length?rows.map(x=>'<tr style="cursor:default" onclick="showUser(\''+esc(x.userId)+'\')"><td>'+esc(fmt(x.redeemedAt))+'</td><td><code>••••-'+esc(x.hint||'—')+'</code> <span class="muted">#'+esc(x.codeId)+'</span></td><td>'+esc(x.nickname||'—')+'<div class="muted">'+esc(x.email||x.userId)+' · '+esc(x.userId)+'</div></td><td>+'+esc(x.days)+' 天</td><td>'+esc(fmt(x.proUntilAfter))+'</td><td>'+(x.userProActive?'<span class="tag ok">会员生效中</span><div class="muted" style="margin-top:4px">至 '+esc(fmt(x.userProUntil))+'</div>':'<span class="tag bad">当前非会员</span>'+(x.userProUntil?'<div class="muted" style="margin-top:4px">已于 '+esc(fmt(x.userProUntil))+' 到期</div>':''))+'</td><td>'+esc(x.codeNote||'—')+'</td></tr>').join(''):'<tr><td colspan="7" class="empty">'+(rFilter?'没有匹配的兑换记录':'暂无兑换记录')+'</td></tr>'}
-async function createRedeem(){const days=parseInt($('rDays').value,10),count=parseInt($('rCount').value,10),maxUses=parseInt($('rMax').value,10),expDays=parseInt($('rExp').value,10)||0;const note=$('rNote').value.trim();
-  if(!(days>=1&&days<=3650)){alert('会员天数需为 1–3650 的整数');return}if(!(count>=1&&count<=50)){alert('一次最多生成 50 个兑换码');return}if(!(maxUses>=1&&maxUses<=1000)){alert('每码可用次数需为 1–1000 的整数');return}
-  const body={days:days,count:count,maxUses:maxUses,note:note};if(expDays>0)body.expiresAt=Date.now()+expDays*86400000;
+async function createRedeem(){const days=parseInt($('rDays').value,10),count=parseInt($('rCount').value,10),maxUses=parseInt($('rMax').value,10),expDays=parseInt($('rExp').value,10);const note=$('rNote').value.trim();
+  if(!(days>=1&&days<=3650)){alert('会员天数需为 1–3650 的整数');return}if(!(count>=1&&count<=50)){alert('一次最多生成 50 个兑换码');return}if(!(maxUses>=1&&maxUses<=1000)){alert('每码可用次数需为 1–1000 的整数');return}if(!(expDays>=1&&expDays<=3650)){alert('有效天数需为 1–3650 的整数（不支持永久有效）');return}
+  const body={days:days,count:count,maxUses:maxUses,expiresAt:Date.now()+expDays*86400000,note:note};
   const btn=$('rCreateBtn');btn.disabled=true;
   try{const j=await api('/redeem-codes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const batch={at:Date.now(),days:j.days,maxUses:j.maxUses,expiresAt:j.expiresAt||0,note:note,codes:j.codes,ids:j.ids||[]};saveRedeemBatch(batch);
     const box=document.createElement('div');box.className='codebox';$('newCodes').innerHTML='';$('newCodes').appendChild(box);
-    renderCodeBatch(box,j.codes,'已生成 '+j.codes.length+' 个兑换码（每个 '+j.days+' 天，可用 '+j.maxUses+' 次'+(j.expiresAt?'，有效至 '+fmt(j.expiresAt):'，永久有效')+'）。兑换码只显示这一次，请立即复制保存：');
+    renderCodeBatch(box,j.codes,'已生成 '+j.codes.length+' 个兑换码（每个 '+j.days+' 天，可用 '+j.maxUses+' 次，有效至 '+fmt(j.expiresAt)+'）。兑换码只显示这一次，请立即复制保存：');
     renderRecentBatches();await loadRedeem();
   }catch(e){alert(e.message)}finally{btn.disabled=false}}
 async function reconcileRedeem(){if(!confirm('将重算每个兑换码的已用次数，并为有兑换记录但未发放会员的用户补发对应天数 PRO。是否继续？'))return;try{const j=await api('/redeem-codes/reconcile',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});alert('校验完成：校正 '+(j.fixedUsageCounts||0)+' 个兑换码的使用次数，补发 '+((j.repairedGrants||[]).length)+' 条会员权益。');await loadRedeem();await loadStats()}catch(e){alert(e.message)}}

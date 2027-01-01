@@ -1014,6 +1014,9 @@ class AdminTests(ServerTestCase):
         headers["X-Admin-Token"] = self.ADMIN
         return self.api(method, "/api/v1/admin" + path, headers=headers, **kwargs)
 
+    def future_ms(self, days: int = 30) -> int:
+        return self.server.now_ms() + days * 86_400_000
+
     def test_admin_auth(self) -> None:
         self.assert_error(self.api("GET", "/api/v1/admin/stats"), 401, "admin_unauthorized")
         self.assert_error(
@@ -1074,7 +1077,7 @@ class AdminTests(ServerTestCase):
         token, user = self.login_ok("redeem@example.com")
         created = self.admin(
             "POST", "/redeem-codes",
-            json_body={"days": 30, "count": 2, "maxUses": 1, "note": "测试活动"},
+            json_body={"days": 30, "count": 2, "maxUses": 1, "expiresAt": self.future_ms(), "note": "测试活动"},
         )
         self.assertEqual(created.status, 201, created.body)
         codes = created.body["codes"]
@@ -1100,7 +1103,7 @@ class AdminTests(ServerTestCase):
 
         # Disable / delete a freshly created single-use code
         fresh = self.admin(
-            "POST", "/redeem-codes", json_body={"days": 7, "count": 1, "maxUses": 1}
+            "POST", "/redeem-codes", json_body={"days": 7, "count": 1, "maxUses": 1, "expiresAt": self.future_ms(7)}
         )
         fresh_code = fresh.body["codes"][0]
         all_codes = self.admin("GET", "/redeem-codes").body["codes"]
@@ -1119,7 +1122,7 @@ class AdminTests(ServerTestCase):
         token1, user1 = self.login_ok("redeem1@example.com", nickname="一号")
         token2, user2 = self.login_ok("redeem2@example.com", nickname="二号")
         token3, user3 = self.login_ok("redeem3@example.com", nickname="三号")
-        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 3, "maxUses": 1, "note": "活动A"})
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 3, "maxUses": 1, "expiresAt": self.future_ms(), "note": "活动A"})
         self.assertEqual(created.status, 201, created.body)
         codes = created.body["codes"]
         ids = created.body["ids"]
@@ -1198,7 +1201,7 @@ class AdminTests(ServerTestCase):
         self.assertEqual(stats["proExpired"], 0)
 
         # 多使用次数码：两人兑换后记录两位使用人
-        multi = self.admin("POST", "/redeem-codes", json_body={"days": 7, "count": 1, "maxUses": 2, "note": "双人码"})
+        multi = self.admin("POST", "/redeem-codes", json_body={"days": 7, "count": 1, "maxUses": 2, "expiresAt": self.future_ms(7), "note": "双人码"})
         multi_code = multi.body["codes"][0]
         multi_id = multi.body["ids"][0]
         self.assertEqual(self.api("POST", "/api/v1/pay/redeem", json_body={"code": multi_code}, token=token2).status, 200)
@@ -1233,14 +1236,19 @@ class AdminTests(ServerTestCase):
         self.assertEqual(self.admin("GET", "/stats").body["stats"]["proExpired"], 1)
 
     def test_redeem_code_expired_status_filter(self) -> None:
-        now = self.server.now_ms()
         created = self.admin(
             "POST", "/redeem-codes",
-            json_body={"days": 5, "count": 1, "maxUses": 1, "expiresAt": now - 1000},
+            json_body={"days": 5, "count": 1, "maxUses": 1, "expiresAt": self.future_ms(5)},
         )
         self.assertEqual(created.status, 201, created.body)
         code = created.body["codes"][0]
         cid = created.body["ids"][0]
+        # 模拟兑换码后来到期：直接把数据库中的 expires_at 改为过去
+        with self.server.db.transaction() as conn:
+            conn.execute(
+                "UPDATE redeem_codes SET expires_at = ? WHERE id = ?",
+                (self.server.now_ms() - 1000, cid),
+            )
         expired = self.admin("GET", "/redeem-codes?status=expired")
         self.assertEqual([c["id"] for c in expired.body["codes"]], [cid])
         self.assertEqual(expired.body["codes"][0]["status"], "expired")
@@ -1249,9 +1257,90 @@ class AdminTests(ServerTestCase):
         bad = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
         self.assert_error(bad, 400, "redeem_expired")
 
+    def test_redeem_code_requires_finite_expiry(self) -> None:
+        base = {"days": 30, "count": 1, "maxUses": 1}
+        for bad_expiry in (
+            None,          # 未提供 expiresAt
+            0,             # 旧的「0 = 永久」写法
+            self.server.now_ms() - 1000,  # 已过去
+            True,          # 布尔值不是合法时间戳
+            "9999999999999",
+        ):
+            body = dict(base)
+            if bad_expiry is not None:
+                body["expiresAt"] = bad_expiry
+            res = self.admin("POST", "/redeem-codes", json_body=body)
+            self.assert_error(res, 400, "invalid_expires")
+        self.assertEqual(self.admin("GET", "/redeem-codes").body["codes"], [])
+
+        expires = self.future_ms(10)
+        ok = self.admin("POST", "/redeem-codes", json_body={**base, "expiresAt": expires})
+        self.assertEqual(ok.status, 201, ok.body)
+        self.assertEqual(ok.body["expiresAt"], expires)
+        listed = self.admin("GET", "/redeem-codes").body["codes"]
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["expiresAt"], expires)
+        self.assertEqual(listed[0]["status"], "available")
+
+    def test_legacy_permanent_redeem_codes_are_expired(self) -> None:
+        # 1) 历史永久码（expires_at <= 0）即使尚未重建，也按已过期展示且不可兑换
+        created = self.admin(
+            "POST", "/redeem-codes",
+            json_body={"days": 30, "count": 2, "maxUses": 1, "expiresAt": self.future_ms(30)},
+        )
+        self.assertEqual(created.status, 201, created.body)
+        legacy_code = created.body["codes"][0]
+        legacy_id = created.body["ids"][0]
+        restart_code = created.body["codes"][1]
+        restart_id = created.body["ids"][1]
+        with self.server.db.transaction() as conn:
+            conn.execute("UPDATE redeem_codes SET expires_at = 0 WHERE id IN (?, ?)", (legacy_id, restart_id))
+
+        listed = self.admin("GET", "/redeem-codes?status=expired")
+        self.assertEqual({c["id"] for c in listed.body["codes"]}, {legacy_id, restart_id})
+        self.assertEqual(listed.body["summary"]["expired"], 2)
+
+        token, _ = self.login_ok("legacy-permanent@example.com")
+        bad = self.api("POST", "/api/v1/pay/redeem", json_body={"code": legacy_code}, token=token)
+        self.assert_error(bad, 400, "redeem_expired")
+
+        # 2) 手动触发自检：历史永久码被置为当前时间到期，重复执行幂等
+        reconciled = self.admin("POST", "/redeem-codes/reconcile", json_body={})
+        self.assertEqual(reconciled.status, 200, reconciled.body)
+        self.assertEqual(reconciled.body["expiredPermanentCodes"], 2)
+        with self.server.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT id, expires_at FROM redeem_codes WHERE id IN (?, ?)", (legacy_id, restart_id)
+            ).fetchall()
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertGreater(int(row["expires_at"]), 0)
+        self.assertEqual(self.admin("POST", "/redeem-codes/reconcile", json_body={}).body["expiredPermanentCodes"], 0)
+        bad = self.api("POST", "/api/v1/pay/redeem", json_body={"code": legacy_code}, token=token)
+        self.assert_error(bad, 400, "redeem_expired")
+
+        # 3) 启动自检同样会失效历史永久码
+        with self.server.db.transaction() as conn:
+            conn.execute("UPDATE redeem_codes SET expires_at = 0 WHERE id = ?", (restart_id,))
+        db_path = self.server.config.db_path
+        second = self.start_server(pay_mock=True, admin_token=self.ADMIN, db_path=db_path)
+        with second.server.db.transaction(immediate=False) as conn:
+            row = conn.execute("SELECT expires_at FROM redeem_codes WHERE id = ?", (restart_id,)).fetchone()
+        self.assertGreater(int(row["expires_at"]), 0)
+        at_restart = http_request(
+            second.base_url, "GET", "/api/v1/admin/redeem-codes?status=expired",
+            headers={"X-Admin-Token": self.ADMIN},
+        )
+        self.assertIn(restart_id, [c["id"] for c in at_restart.body["codes"]])
+        bad_restart = http_request(
+            second.base_url, "POST", "/api/v1/pay/redeem",
+            json_body={"code": restart_code}, token=token,
+        )
+        self.assert_error(bad_restart, 400, "redeem_expired")
+
     def test_reconcile_redeem_records_repairs_and_is_idempotent(self) -> None:
         token, user = self.login_ok("broken@example.com")
-        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 1, "maxUses": 1, "note": "修复测试"})
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 30, "count": 1, "maxUses": 1, "expiresAt": self.future_ms(), "note": "修复测试"})
         code = created.body["codes"][0]
         code_id = created.body["ids"][0]
         ok = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
@@ -1302,7 +1391,7 @@ class AdminTests(ServerTestCase):
 
     def test_startup_reconcile_heals_missing_grant(self) -> None:
         token, user = self.login_ok("startup@example.com")
-        created = self.admin("POST", "/redeem-codes", json_body={"days": 10, "count": 1, "maxUses": 1})
+        created = self.admin("POST", "/redeem-codes", json_body={"days": 10, "count": 1, "maxUses": 1, "expiresAt": self.future_ms(10)})
         code = created.body["codes"][0]
         code_id = created.body["ids"][0]
         ok = self.api("POST", "/api/v1/pay/redeem", json_body={"code": code}, token=token)
@@ -1417,8 +1506,14 @@ class AdminTests(ServerTestCase):
             "proSummary", "redeemSummary", "redemptionRows", "reconcileRedeem",
             "校验并修复兑换记录", "会员兑换记录明细", "本机保存的最近生成批次",
             "proRemainingDays", "剩余时长", "用户行为数据", "activitySummary", "已收集行为",
+            "有效天数（必填", "不支持永久有效", 'id="rExp" type="number" min="1" max="3650"',
         ):
             self.assertIn(text, admin_html)
+        # 兑换码不再支持永久有效：后台表单与生成结果中不得再出现旧的「永久」选项 / 话术
+        self.assertNotIn("0 = 永久", admin_html)
+        self.assertNotIn("，永久有效", admin_html)
+        self.assertNotIn("body.expiresAt=Date.now()", admin_html)  # 必须总是携带 expiresAt
+        self.assertIn("expiresAt:Date.now()+expDays*86400000", admin_html)
 
 
 # ---------------------------------------------------------------------------
