@@ -73,6 +73,7 @@ DEFAULT_CODE_COOLDOWN_SECONDS = 60
 
 JSON_BODY_LIMIT = 64 * 1024
 SYNC_BODY_LIMIT = 2 * 1024 * 1024  # 2 MiB
+ACTIVITY_BODY_LIMIT = 256 * 1024  # 256 KiB text JSON for collected user activity
 _MAX_DRAIN_BYTES = 8 * 1024 * 1024  # drain up to 8 MiB past the limit for 413
 SMTP_TIMEOUT_SECONDS = 15
 
@@ -214,6 +215,18 @@ def validate_signature(value: Any) -> str:
     if len(value) > MAX_SIGNATURE_LENGTH:
         raise ApiError(400, "invalid_signature", "签名最多 100 个字符")
     return value
+
+
+def validate_activity(raw: Any) -> dict[str, Any]:
+    """Validate collected user-activity JSON (stored as compact text, 256 KiB max)."""
+    if not isinstance(raw, dict):
+        raise ApiError(400, "invalid_activity", "行为数据必须是 JSON 对象")
+    for key in ("favorites", "comments", "collections", "ratings"):
+        if key in raw and not isinstance(raw[key], list):
+            raise ApiError(400, "invalid_activity", "行为数据字段格式不正确")
+    if "likes" in raw and not isinstance(raw["likes"], dict):
+        raise ApiError(400, "invalid_activity", "行为数据字段格式不正确")
+    return raw
 
 
 def validate_portrait(raw: Any) -> dict[str, Any]:
@@ -699,6 +712,12 @@ CREATE INDEX IF NOT EXISTS idx_email_codes_lookup
 CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id);
 
 CREATE TABLE IF NOT EXISTS sync_docs (
+    user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    data       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_activity (
     user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     data       TEXT NOT NULL,
     updated_at INTEGER NOT NULL
@@ -1709,6 +1728,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("DELETE", f"{API_PREFIX}/account/devices"): "_handle_remove_device",
     ("GET", f"{API_PREFIX}/account/portrait"): "_handle_get_portrait",
     ("POST", f"{API_PREFIX}/account/portrait"): "_handle_put_portrait",
+    ("GET", f"{API_PREFIX}/account/activity"): "_handle_get_activity",
+    ("PUT", f"{API_PREFIX}/account/activity"): "_handle_put_activity",
     ("GET", f"{API_PREFIX}/sync"): "_handle_get_sync",
     ("PUT", f"{API_PREFIX}/sync"): "_handle_put_sync",
     # NOMI PRO / 微信支付
@@ -2538,6 +2559,10 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
             sync_docs = conn.execute("SELECT COUNT(*) FROM sync_docs").fetchone()[0]
             sync_bytes = conn.execute("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM sync_docs").fetchone()[0]
             sync_rows = conn.execute("SELECT data FROM sync_docs").fetchall()
+            activity_users = conn.execute("SELECT COUNT(*) FROM user_activity").fetchone()[0]
+            activity_bytes = conn.execute(
+                "SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM user_activity"
+            ).fetchone()[0]
             codes = conn.execute("SELECT COUNT(*) FROM email_codes").fetchone()[0]
             today_signups = conn.execute(
                 "SELECT COUNT(*) FROM users WHERE created_at >= ?", (day_start,)
@@ -2659,6 +2684,8 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "redeemRedemptions": redeem_redemptions,
                 "redeemUsers": redeem_users,
                 "portraitUsers": portrait_users,
+                "activityUsers": activity_users,
+                "activityBytes": int(activity_bytes),
                 "payConfigured": self.server.pay_provider is not None or self.server.config.pay_mock,
                 "wechatPay": self.server.pay_provider is not None,
                 "maxDevices": int(self.server.config.max_devices),
@@ -2746,6 +2773,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?", (uid, now)
             ).fetchone()[0]
             sd = conn.execute("SELECT data, updated_at FROM sync_docs WHERE user_id = ?", (uid,)).fetchone()
+            act = conn.execute(
+                "SELECT data, updated_at FROM user_activity WHERE user_id = ?", (uid,)
+            ).fetchone()
             orders = conn.execute(
                 "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50", (uid,)
             ).fetchall()
@@ -2793,6 +2823,31 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
         info["syncSummary"] = summary
         info["prefs"] = prefs
         info["syncData"] = sync_data
+        activity_data: Any = None
+        activity_summary = {
+            "favorites": 0, "comments": 0, "likedComments": 0,
+            "likedCollections": 0, "ratings": 0, "collections": 0,
+        }
+        info["activityUpdatedAt"] = int(act["updated_at"]) if act is not None else 0
+        info["activityBytes"] = len(act["data"].encode("utf-8")) if act is not None else 0
+        if act is not None:
+            try:
+                activity_data = json.loads(act["data"])
+            except (ValueError, TypeError):
+                activity_data = None
+            if isinstance(activity_data, dict):
+                def _count(v: Any) -> int:
+                    return len(v) if isinstance(v, list) else 0
+                activity_summary["favorites"] = _count(activity_data.get("favorites"))
+                activity_summary["comments"] = _count(activity_data.get("comments"))
+                likes = activity_data.get("likes")
+                if isinstance(likes, dict):
+                    activity_summary["likedComments"] = _count(likes.get("comments"))
+                    activity_summary["likedCollections"] = _count(likes.get("collections"))
+                activity_summary["ratings"] = _count(activity_data.get("ratings"))
+                activity_summary["collections"] = _count(activity_data.get("collections"))
+        info["activity"] = activity_data if isinstance(activity_data, dict) else None
+        info["activitySummary"] = activity_summary
         info["orders"] = [
             {
                 "orderId": o["id"], "plan": o["plan"], "amountFen": int(o["amount_fen"]),
@@ -3180,6 +3235,7 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 raise ApiError(404, "user_not_found", "用户不存在")
             conn.execute("DELETE FROM email_codes WHERE email = ? OR user_id = ?", (row["email"], uid))
             conn.execute("DELETE FROM sync_docs WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM user_activity WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM devices WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM orders WHERE user_id = ?", (uid,))
@@ -3499,6 +3555,9 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 "DELETE FROM sync_docs WHERE user_id = ?", (user["id"],)
             )
             conn.execute(
+                "DELETE FROM user_activity WHERE user_id = ?", (user["id"],)
+            )
+            conn.execute(
                 "DELETE FROM sessions WHERE user_id = ?", (user["id"],)
             )
             conn.execute("DELETE FROM devices WHERE user_id = ?", (user["id"],))
@@ -3642,6 +3701,54 @@ class NomiRequestHandler(BaseHTTPRequestHandler):
                 (json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")), now, user["id"]),
             )
         return 200, {"ok": True, "portrait": cleaned, "updatedAt": now}
+
+    def _handle_get_activity(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute(
+                "SELECT data, updated_at FROM user_activity WHERE user_id = ?",
+                (user["id"],),
+            ).fetchone()
+        if row is None:
+            return 200, {"ok": True, "data": None, "updatedAt": 0}
+        try:
+            data = json.loads(row["data"])
+        except (ValueError, RecursionError):
+            logger.error("用户行为数据损坏：user_id=%s", user["id"])
+            raise ApiError(500, "internal_error", "服务器内部错误") from None
+        return 200, {
+            "ok": True,
+            "data": data,
+            "updatedAt": int(row["updated_at"]),
+        }
+
+    def _handle_put_activity(self) -> tuple[int, dict[str, Any]]:
+        user = self._auth_required()
+        self._rate_limit("activity_put", 120, 60.0)
+        obj = self._json_object_body(ACTIVITY_BODY_LIMIT, "行为数据超过 256 KiB 上限")
+        cleaned = validate_activity(obj)
+        try:
+            data_text = json.dumps(
+                cleaned, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            )
+        except (TypeError, ValueError, RecursionError):
+            raise ApiError(400, "invalid_json", "行为数据无法序列化为 JSON") from None
+        size = len(data_text.encode("utf-8"))
+        if size > ACTIVITY_BODY_LIMIT:
+            raise ApiError(413, "payload_too_large", "行为数据超过 256 KiB 上限")
+        now = self.server.now_ms()
+        try:
+            with self.server.db.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO user_activity(user_id, data, updated_at) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET "
+                    "data = excluded.data, updated_at = excluded.updated_at",
+                    (user["id"], data_text, now),
+                )
+        except sqlite3.IntegrityError:
+            raise ApiError(401, "unauthorized", "登录已失效，请重新登录") from None
+        return 200, {"ok": True, "updatedAt": now, "bytes": size}
 
     def _handle_pay_plans(self) -> tuple[int, dict[str, Any]]:
         plans = [
@@ -6209,6 +6316,7 @@ async function loadStats(){const j=await api('/stats');const s=j.stats;
     ['云端同步用户',s.syncUsers,'共同步 '+s.booksSynced+' 本书 · '+(s.syncBytes/1024).toFixed(1)+' KB'],
     ['登录设备',s.devices,'单账号上限 '+s.maxDevices+' 台'],
     ['已收集画像',s.portraitUsers,'用户偏好 / 标签（已授权）'],
+    ['已收集行为',s.activityUsers!=null?s.activityUsers:0,'收藏 / 点赞 / 评论 · '+((s.activityBytes||0)/1024).toFixed(1)+' KB'],
     ['今日验证码',s.todayCodes,'上限 '+(s.dailyCodeLimit>0?s.dailyCodeLimit:'不限')],
     ['兑换码',s.redeemCodes,'累计兑换 '+(s.redeemRedemptions!=null?s.redeemRedemptions:s.redeemUsed)+' 次 · '+(s.redeemUsers||0)+' 人已兑换'],
     ['赞助核验',s.pendingSponsorClaims,'待核对 · 累计通过 '+s.sponsorClaimsApproved+' 笔'],
@@ -6233,7 +6341,8 @@ async function loadUsers(){try{const q=encodeURIComponent($('q').value.trim());c
 function uPage(d){uOffset=Math.max(0,uOffset+d*PAGE);loadUsers()}
 
 function chips(list){if(!list||!list.length)return '<span class="muted">未填写</span>';return list.map(x=>'<span class="chip">'+esc(x)+'</span>').join('')}
-async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(id));const u=j.user,p=u.portrait||{},sum=u.syncSummary||{};
+async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(id));const u=j.user,p=u.portrait||{},sum=u.syncSummary||{},asum=u.activitySummary||{};
+  const actHtml=u.activity?'<div class="row"><span class="tag">收藏 '+esc(asum.favorites||0)+'</span><span class="tag">评论 '+esc(asum.comments||0)+'</span><span class="tag">赞评论 '+esc(asum.likedComments||0)+'</span><span class="tag">赞集锦 '+esc(asum.likedCollections||0)+'</span><span class="tag">评分 '+esc(asum.ratings||0)+'</span><span class="tag">集锦 '+esc(asum.collections||0)+'</span><span class="tag">'+esc(((u.activityBytes||0)/1024).toFixed(1))+' KB</span></div><div class="muted" style="margin-top:6px">最近收集：'+esc(fmt(u.activityUpdatedAt))+'</div><details style="margin-top:6px"><summary>行为数据（JSON 文本）</summary><pre>'+esc(JSON.stringify(u.activity,null,2))+'</pre></details>':'<span class="muted">尚未收集到行为数据（登录后自动上报）</span>';
   const portraitKeys=Object.keys(p);
   const portraitHtml=portraitKeys.length?portraitKeys.map(k=>{const v=p[k];if(Array.isArray(v))return '<div class="muted" style="margin-top:6px">'+esc(k)+'</div><div class="chips">'+chips(v)+'</div>';return '<div class="kv"><span>'+esc(k)+'</span><span>'+esc(typeof v==='boolean'?(v?'是':'否'):v)+'</span></div>'}).join(''):'<span class="muted">尚未填写内容偏好</span>';
   const orders=(u.orders||[]).map(o=>'<tr style="cursor:default"><td>'+esc(o.orderId)+'</td><td>'+esc(o.plan)+' · '+esc(money(o.amountFen))+' · +'+esc(o.days)+'天</td><td>'+(o.status==='paid'?'<span class="tag ok">已支付</span>':'<span class="tag">'+esc(o.status)+'</span>')+'</td><td>'+esc(fmt(o.paidAt))+'</td></tr>').join('')||'<tr><td colspan="4" class="muted">暂无订单</td></tr>';
@@ -6259,6 +6368,7 @@ async function showUser(id){try{const j=await api('/users/'+encodeURIComponent(i
     '<div class="box" style="margin-top:12px"><h4>云同步概况</h4><div class="row"><span class="tag">书籍进度 '+esc(sum.books)+'</span><span class="tag">书签 '+esc(sum.bookmarks)+'</span><span class="tag">历史 '+esc(sum.history)+'</span><span class="tag">'+esc((u.syncBytes/1024).toFixed(1))+' KB</span><span class="muted">最近同步 '+esc(fmt(u.syncUpdatedAt))+'</span></div>'+
       '<details><summary>阅读偏好（prefs）</summary><pre>'+esc(JSON.stringify(u.prefs||{},null,2))+'</pre></details>'+
       '<details><summary>同步数据（syncData）</summary><pre>'+esc(JSON.stringify(u.syncData,null,2))+'</pre></details></div>'+
+    '<div class="box" style="margin-top:12px"><h4>用户行为数据（收藏 / 点赞 / 评论）</h4>'+actHtml+'</div>'+
     '<div class="row" style="margin-top:16px"><button class="'+(u.disabled?'':'danger')+'" onclick="toggleDisable(\''+esc(u.id)+'\','+(u.disabled?'false':'true')+')">'+(u.disabled?'恢复账号':'禁用账号并踢下线')+'</button><button class="danger" onclick="delUser(\''+esc(u.id)+'\')">删除用户及云端数据</button></div>';
   $('detail').style.display='flex';
 }catch(e){alert(e.message)}}

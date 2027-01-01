@@ -34,6 +34,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import server.nomi_server as nomi_server  # noqa: E402
 from server.nomi_server import (  # noqa: E402
+    ACTIVITY_BODY_LIMIT,
     Config,
     NomiServer,
     validate_portrait,
@@ -402,6 +403,85 @@ class AccountFlowTests(ServerTestCase):
         got = self.api("GET", "/api/v1/sync", token=token)
         self.assertEqual(got.status, 200, got.body)
         self.assertEqual(got.body["data"], payload)
+
+    def test_activity_text_roundtrip_auth_validation_and_delete(self) -> None:
+        self.assert_error(self.api("GET", "/api/v1/account/activity"), 401, "unauthorized")
+        self.assert_error(
+            self.api("PUT", "/api/v1/account/activity", json_body={"favorites": []}),
+            401, "unauthorized",
+        )
+        token, user = self.login_ok("activity@example.com")
+        other_token, _ = self.login_ok("activity-other@example.com")
+        empty = self.api("GET", "/api/v1/account/activity", token=token)
+        self.assertEqual(empty.status, 200, empty.body)
+        self.assertEqual(empty.body, {"ok": True, "data": None, "updatedAt": 0})
+
+        payload = {
+            "schema": 1,
+            "favorites": [{"id": "book-1", "title": "小王子"}],
+            "likes": {
+                "comments": [{"resourceId": "book-1", "commentId": "c1", "text": "好听"}],
+                "collections": [],
+            },
+            "comments": [{"resourceId": "book-1", "id": "c1", "text": "好听", "rating": 5}],
+            "ratings": [{"resourceId": "book-1", "stars": 5}],
+            "collections": [],
+        }
+        put = self.api("PUT", "/api/v1/account/activity", json_body=payload, token=token)
+        self.assertEqual(put.status, 200, put.body)
+        self.assertIs(put.body["ok"], True)
+        self.assertGreater(put.body["updatedAt"], 0)
+        compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        self.assertEqual(put.body["bytes"], len(compact.encode("utf-8")))
+        got = self.api("GET", "/api/v1/account/activity", token=token)
+        self.assertEqual(got.status, 200, got.body)
+        self.assertEqual(got.body["data"], payload)
+        self.assertEqual(got.body["updatedAt"], put.body["updatedAt"])
+        # Stored as a single text JSON document in user_activity.
+        with self.server.db.transaction(immediate=False) as conn:
+            row = conn.execute(
+                "SELECT data FROM user_activity WHERE user_id = ?", (user["id"],)
+            ).fetchone()
+        self.assertEqual(row["data"], compact)
+        # Another account cannot see this user's activity.
+        other = self.api("GET", "/api/v1/account/activity", token=other_token)
+        self.assertEqual(other.status, 200, other.body)
+        self.assertIsNone(other.body["data"])
+        # Subsequent upload replaces the text document.
+        updated = {"schema": 1, "favorites": [], "comments": [], "collections": []}
+        put2 = self.api("PUT", "/api/v1/account/activity", json_body=updated, token=token)
+        self.assertEqual(put2.status, 200, put2.body)
+        self.assertEqual(
+            self.api("GET", "/api/v1/account/activity", token=token).body["data"], updated
+        )
+        # Validation: known collection fields must keep their JSON types.
+        self.assert_error(
+            self.api("PUT", "/api/v1/account/activity", json_body={"favorites": "bad"}, token=token),
+            400, "invalid_activity",
+        )
+        self.assert_error(
+            self.api("PUT", "/api/v1/account/activity", json_body={"likes": []}, token=token),
+            400, "invalid_activity",
+        )
+        # Size cap: 256 KiB text JSON.
+        huge = {"comments": [{"text": "x" * (ACTIVITY_BODY_LIMIT + 1024)}]}
+        self.assert_error(
+            self.api("PUT", "/api/v1/account/activity", json_body=huge, token=token),
+            413, "payload_too_large",
+        )
+        # Account deletion removes the stored activity document.
+        code = self.request_code("activity@example.com", "delete", token=token)
+        self.assertEqual(code.status, 200, code.body)
+        deleted = self.api(
+            "DELETE", "/api/v1/account",
+            json_body={"code": code.body["devCode"]}, token=token,
+        )
+        self.assertEqual(deleted.status, 200, deleted.body)
+        with self.server.db.transaction(immediate=False) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM user_activity WHERE user_id = ?", (user["id"],)
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1246,6 +1326,51 @@ class AdminTests(ServerTestCase):
         self.assertEqual(u["redeemRedemptions"][0]["days"], 10)
         self.assertEqual(u["redeemRedemptions"][0]["proUntilAfter"], expected_until)
 
+    def test_admin_user_detail_shows_collected_activity(self) -> None:
+        token, user = self.login_ok("activity-admin@example.com")
+        payload = {
+            "schema": 1,
+            "favorites": [{"id": "book-1", "title": "小王子"}],
+            "likes": {
+                "comments": [{"resourceId": "book-1", "commentId": "c1"}],
+                "collections": [{"id": "k1", "text": "句子"}],
+            },
+            "comments": [{"resourceId": "book-1", "id": "c1", "text": "好听"}],
+            "ratings": [{"resourceId": "book-1", "stars": 5}, {"resourceId": "book-2", "stars": 4}],
+            "collections": [{"id": "k1", "text": "句子"}],
+        }
+        put = self.api("PUT", "/api/v1/account/activity", json_body=payload, token=token)
+        self.assertEqual(put.status, 200, put.body)
+
+        stats = self.admin("GET", "/stats").body["stats"]
+        self.assertEqual(stats["activityUsers"], 1)
+        self.assertEqual(stats["activityBytes"], put.body["bytes"])
+
+        detail = self.admin("GET", f"/users/{user['id']}")
+        self.assertEqual(detail.status, 200, detail.body)
+        u = detail.body["user"]
+        self.assertEqual(u["activity"], payload)
+        self.assertEqual(u["activityUpdatedAt"], put.body["updatedAt"])
+        self.assertEqual(u["activityBytes"], put.body["bytes"])
+        self.assertEqual(
+            u["activitySummary"],
+            {
+                "favorites": 1, "comments": 1, "likedComments": 1,
+                "likedCollections": 1, "ratings": 2, "collections": 1,
+            },
+        )
+        # A user with no activity still returns an empty summary.
+        _, other = self.login_ok("activity-empty@example.com")
+        other_detail = self.admin("GET", f"/users/{other['id']}").body["user"]
+        self.assertIsNone(other_detail["activity"])
+        self.assertEqual(other_detail["activityUpdatedAt"], 0)
+        self.assertEqual(other_detail["activitySummary"]["favorites"], 0)
+
+        deleted = self.admin("DELETE", f"/users/{user['id']}")
+        self.assertEqual(deleted.status, 200, deleted.body)
+        with self.server.db.transaction(immediate=False) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_activity").fetchone()[0], 0)
+
     def test_admin_orders_and_user_search_disable_delete(self) -> None:
         token, user = self.login_ok("orders@example.com", nickname="订单用户")
         order = self.api("POST", "/api/v1/pay/orders", json_body={"plan": "year"}, token=token).body["order"]
@@ -1291,7 +1416,7 @@ class AdminTests(ServerTestCase):
         for text in (
             "proSummary", "redeemSummary", "redemptionRows", "reconcileRedeem",
             "校验并修复兑换记录", "会员兑换记录明细", "本机保存的最近生成批次",
-            "proRemainingDays", "剩余时长",
+            "proRemainingDays", "剩余时长", "用户行为数据", "activitySummary", "已收集行为",
         ):
             self.assertIn(text, admin_html)
 
