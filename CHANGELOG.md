@@ -1,5 +1,24 @@
 # 更新日志
 
+## v2.0.1（2027-01-01，versionCode 20001 · 本地整改包）
+
+> 版本号 **2.0.1 / versionCode 20001**（`AndroidManifest.xml`、`BuildInfo.java` 同步）。本地包 `apk/nomi-2.0.1.apk`（169,009,334 字节，SHA-256 `323FAD856E1746FA2E59F6C8B89DC2BE43B997E1AD572F81EAC39BF35C01A665`，`apk/debug.keystore` 签名，可直接覆盖升级）；`apk/nomi-2.0.0.apk` 与 `apk/nomi-2.0.0-activity.apk` 保留不动。本版本 App 源码与 APK 仅本地构建，不提交仓库；官网与 GitHub Releases 展示版本仍为 v2.0.0。
+
+### 服务端与后台
+- **兑换码不可设置永久**：`POST /api/v1/admin/redeem-codes` 必须携带晚于当前时间的毫秒时间戳 `expiresAt`，缺失 / `0` / 过去时间 / 布尔值 / 非整数统一返回 `400 invalid_expires`（「必须设置兑换码有效期（毫秒时间戳），不支持永久有效」）。
+- **历史永久码自动失效**：`expires_at <= 0` 的兑换码一律按已过期处理（列表派生状态为 `expired`，兑换返回 `400 redeem_expired`）；服务启动自检与后台「校验并修复兑换记录」会将其置为当前时间失效，并在结果中返回 `expiredPermanentCodes`。
+- **后台表单**：有效天数改为必填（1–3650 天，默认 30），移除「0 = 永久」「永久有效」选项与话术，生成时始终发送 `expiresAt`；最近生成批次与列表展示有效至时间。
+- **测试与文档**：`server/tests/test_nomi_server.py` 42 项测试全部通过（新增有限有效期与历史永久码失效用例）；同步更新 `server/ADMIN_GUIDE.md`、`docs/account-sync-api.md`。
+
+### App 会员体验（仅已充值 / PRO 生效中用户可见差异）
+- **会员页对已开通用户**：进入「我的」或关于页会员入口后，黑金卡与会员弹层标题显示「感谢支持 · NOMI PRO 生效中」，先感谢支持并展示有效期、剩余天数与来源；随后展示「会员使用说明」5 条（账号云同步与备份、云盘 · NAS 导入、专属 TTS 声线、AI 音乐、续费与到期），隐藏原 2×2 权益营销卡。
+- **续费口径**：已开通用户的按钮与提示改为「续费 ¥60 / 年」「续费 ¥6.6 / 月」「我有会员兑换码（续费顺延）」「兑换并续费」，说明续费天数从当前到期时间起顺延、不自动续费 / 扣款、到期自动回到免费版；未开通用户页面与文案保持原样。
+- **整卡可点**：我的页黑金会员卡整卡可点开会员弹层；关于页会员入口对已开通用户显示「会员与续费」。
+
+### 本地验证
+- 签名校验：`apksigner verify -v --print-certs` 通过（v2 / v3 签名，证书 `CN=Zhenshu Debug, O=Zhenshu, C=CN`，SHA-256 `8cce36bf80494cae7bb30878f40d54d90bc00704cce10c3280e2d8dcdab822fa`）；`zipalign -c 4` 通过；`aapt2 dump badging` 确认 `versionCode=20001`、`versionName=2.0.1`。
+- 新文案已核验写入安装包 dex（感谢支持 / 会员使用说明 / 续费金额与续费提示等）。
+
 ## v2.0.0（2026-12-30，versionCode 20000 · 重大版本）
 
 > 版本号 **2.0.0 / versionCode 20000**（`AndroidManifest.xml`、`BuildInfo.java` 同步），本地正式包 `apk/nomi-2.0.0.apk`（`apk/debug.keystore` 签名，可覆盖升级）；旧 `apk/nomi-1.2.0.apk`、`apk/nomi-1.9.9.apk` 等历史包保留不动。
