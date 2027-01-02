@@ -349,6 +349,51 @@ class HealthAndLoginTests(ServerTestCase):
         self.assert_error(response, 503, "mail_not_configured")
 
 
+class MailerHeaderTests(unittest.TestCase):
+    """Sender header must expose the official name, never the mailbox local part."""
+
+    def _message(self, **overrides: Any) -> Any:
+        params: dict[str, Any] = {
+            "smtp_host": "smtp-relay.brevo.com",
+            "smtp_user": "login@example.com",
+            "smtp_from": "noreply@example.com",
+        }
+        params.update(overrides)
+        mailer = nomi_server.SmtpMailer(Config(**params))
+        return mailer._build_message("user@example.com", "login", "123456", 600)
+
+    def test_from_header_uses_official_display_name(self) -> None:
+        # Default: the configured address stays as addr-spec, hidden behind the brand name.
+        message = self._message()
+        sender = message["From"].addresses[0]
+        self.assertEqual(sender.display_name, "NOMI（诺眠）官方")
+        self.assertEqual(sender.addr_spec, "noreply@example.com")
+        self.assertIn("=?utf-8?", message.as_string().lower())
+
+        # Custom display name.
+        custom = self._message(smtp_from_name="诺眠官方")
+        self.assertEqual(custom["From"].addresses[0].display_name, "诺眠官方")
+        self.assertEqual(custom["From"].addresses[0].addr_spec, "noreply@example.com")
+
+        # "Name <addr>" form in NOMI_SMTP_FROM keeps its own name and address.
+        embedded = self._message(smtp_from="客服 <support@example.com>", smtp_from_name="ignored")
+        self.assertEqual(embedded["From"].addresses[0].display_name, "客服")
+        self.assertEqual(embedded["From"].addresses[0].addr_spec, "support@example.com")
+
+        # Config defaults and environment override.
+        self.assertEqual(
+            Config.from_env({"NOMI_SMTP_FROM": "noreply@example.com"}).smtp_from_name,
+            "NOMI（诺眠）官方",
+        )
+        self.assertEqual(
+            Config.from_env({
+                "NOMI_SMTP_FROM": "noreply@example.com",
+                "NOMI_SMTP_FROM_NAME": "诺眠官方",
+            }).smtp_from_name,
+            "诺眠官方",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Account management
 # ---------------------------------------------------------------------------

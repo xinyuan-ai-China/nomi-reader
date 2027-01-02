@@ -10,7 +10,8 @@
 - **会员状态实时以服务端为准**：点开会员卡 / 会员页时已登录账号先请求 `/api/v1/auth/me`，按服务端当前时间计算的 `proActive` / `proUntil` 更新本地缓存后渲染；后台补发、撤销、到期即时生效，仅网络异常时回退本地缓存并提示。
 - **会员页区分已开通用户**：PRO 生效中用户打开会员卡 / 会员页先看到感谢支持与有效期 / 来源，随后是「会员使用说明」5 条（云同步与备份、云盘 · NAS 导入、专属 TTS 声线、AI 音乐、续费与到期），隐藏营销权益卡；购买 / 兑换口径改为「续费」「顺延」。未开通用户保持原布局与文案。
 - **PRO 由服务端确认与强制校验**：服务端 `_pro_required()` 对 `GET/PUT /api/v1/sync` 每次按服务器时间校验 `pro_until > now`，未登录 `401`、非 PRO `403 pro_required`；客户端只认服务端 `/auth/me` 返回的 `proActive`，不再用设备本地时钟判定，并以 `MeTab.requireServerPro` 在云盘导入、AI 音乐、多组哄睡对话、专属声线、同步配置等入口实时确认；`SyncClient` 账号同步直接交给服务端裁决，`403 pro_required` 时刷新会员状态。
-- **本地验证**：44 项服务端测试通过；`apksigner verify` 与 `zipalign -c 4` 通过。完整记录见 `CHANGELOG.md`。
+- **验证码发件人显示为官方名称**：验证码邮件 `From` 头为 `NOMI（诺眠）官方 <发件邮箱>`，新增 `NOMI_SMTP_FROM_NAME` 可自定义显示名；隐藏邮箱地址本身并去掉「代发」标记需在 Brevo 验证自有域名后改用该域名发件地址。
+- **本地验证**：45 项服务端测试通过；`apksigner verify` 与 `zipalign -c 4` 通过。完整记录见 `CHANGELOG.md`。
 
 ## v2.0.0（重大版本 · versionCode 20000）
 

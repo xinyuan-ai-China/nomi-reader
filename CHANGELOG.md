@@ -9,7 +9,8 @@
 - **历史永久码自动失效**：`expires_at <= 0` 的兑换码一律按已过期处理（列表派生状态为 `expired`，兑换返回 `400 redeem_expired`）；服务启动自检与后台「校验并修复兑换记录」会将其置为当前时间失效，并在结果中返回 `expiredPermanentCodes`。
 - **后台表单**：有效天数改为必填（1–3650 天，默认 30），移除「0 = 永久」「永久有效」选项与话术，生成时始终发送 `expiresAt`；最近生成批次与列表展示有效至时间。
 - **云同步服务端强制校验 PRO**：新增 `_pro_required()`，`GET /api/v1/sync` 与 `PUT /api/v1/sync` 每次请求都按服务器当前时间校验 `users.pro_until > now`；未登录返回 `401 unauthorized`，已登录但当前不是 PRO 返回 `403 pro_required`（「该功能为 NOMI PRO 权益，请先开通或兑换会员」），读写均拒绝且不改动云端数据；到期边界 `pro_until == now` 视为过期。兑换码、微信支付、个人收款码赞助、后台补发 / 撤销与到期均在下一次请求即时生效。
-- **测试与文档**：`server/tests/test_nomi_server.py` 44 项测试全部通过（新增 `SyncProTests.test_sync_requires_pro_confirmed_by_server`，覆盖未登录、非 PRO 读写拒绝、兑换后放行、到期边界、后台补发恢复与撤销后立即拒绝；另含有限有效期、历史永久码失效与 `/auth/me` 实时 PRO 状态用例）；同步更新 `server/ADMIN_GUIDE.md`、`docs/account-sync-api.md`。
+- **验证码发件人显示为官方名称**：验证码邮件 `From` 头改为 `NOMI（诺眠）官方 <发件邮箱>`（RFC 2047 编码），避免收件箱直接显示邮箱用户名；新增 `NOMI_SMTP_FROM_NAME` 可自定义显示名，`NOMI_SMTP_FROM` 支持 `显示名 <邮箱>` 写法。要隐藏邮箱地址本身并去掉部分邮箱的「代发」标记，仍需在 Brevo 验证自有域名并改用该域名发件地址。
+- **测试与文档**：`server/tests/test_nomi_server.py` 45 项测试全部通过（新增 `SyncProTests.test_sync_requires_pro_confirmed_by_server`，覆盖未登录、非 PRO 读写拒绝、兑换后放行、到期边界、后台补发恢复与撤销后立即拒绝；新增 `MailerHeaderTests` 校验发件人显示名与地址；另含有限有效期、历史永久码失效与 `/auth/me` 实时 PRO 状态用例）；同步更新 `server/ADMIN_GUIDE.md`、`server/.env.example`、`server/README.md`、`docs/account-sync-api.md`。
 
 ### App 会员体验（仅已充值 / PRO 生效中用户可见差异）
 - **会员状态实时以服务端为准**：点开黑金会员卡 / 会员页（含关于页会员入口）时，已登录账号先请求 `GET /api/v1/auth/me`，由服务端按当前时间实时计算并返回 `proActive` / `proUntil`；拿到结果后更新本地缓存再渲染页面，因此后台补发、撤销、到期或其它设备开通都会立即反映。仅在网络异常时才回退显示本机缓存并提示。服务端接口测试新增 `test_auth_me_reads_current_pro_status`，验证同一有效会话在 PRO 到期后立即读取为 `proActive: false`。

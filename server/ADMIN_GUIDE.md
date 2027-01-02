@@ -220,11 +220,13 @@ NOMI_SMTP_PORT=587
 NOMI_SMTP_USER=你的Brevo登录邮箱
 NOMI_SMTP_PASS=xsmtpsib-你的SMTP-key
 NOMI_SMTP_FROM=已验证的发件邮箱
+NOMI_SMTP_FROM_NAME=NOMI（诺眠）官方
 NOMI_SMTP_SSL=0
 NOMI_SMTP_STARTTLS=1
 ```
 
 4. 重启：`docker compose up -d --build`；后台日志应显示 `mailConfigured=True`。
+5. **发件人显示名与隐私**：服务会把 `From` 写成「NOMI（诺眠）官方 <发件邮箱>」，收件箱默认显示官方名称而不是邮箱用户名；可用 `NOMI_SMTP_FROM_NAME` 自定义，或直接把 `NOMI_SMTP_FROM` 写成 `显示名 <邮箱>`。仅改显示名不会隐藏邮箱地址本身，也不会去掉部分邮箱（QQ / Gmail 等）因发件域不匹配显示的「代发」标记；要彻底隐藏地址并去掉「代发」，需在 Brevo 的 **Senders, Domains & Dedicated IPs → Domains** 验证自有域名并配置 SPF / DKIM / DMARC，再把 `NOMI_SMTP_FROM` 改为该域名下的发件地址（如 `noreply@你的域名`）。使用 Brevo 共享的 `brevosend.com` 地址无法去掉地址与「代发」标记。
 
 ### 9.3 每日注册与验证码额度（已内置）
 在 `.env` 中设置：

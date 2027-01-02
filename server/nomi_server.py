@@ -36,6 +36,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, NamedTuple
@@ -76,6 +77,9 @@ SYNC_BODY_LIMIT = 2 * 1024 * 1024  # 2 MiB
 ACTIVITY_BODY_LIMIT = 256 * 1024  # 256 KiB text JSON for collected user activity
 _MAX_DRAIN_BYTES = 8 * 1024 * 1024  # drain up to 8 MiB past the limit for 413
 SMTP_TIMEOUT_SECONDS = 15
+# Visible sender name in verification emails. Keeps the mailbox address out of the
+# inbox's primary sender label; override with NOMI_SMTP_FROM_NAME if needed.
+DEFAULT_SMTP_FROM_NAME = "NOMI（诺眠）官方"
 
 # Login / register are unified into "login" (email code; unknown emails are auto-registered).
 # Passwords are no longer accepted for login, password reset or account deletion.
@@ -387,6 +391,7 @@ class Config:
     smtp_user: str = ""
     smtp_pass: str = ""
     smtp_from: str = ""
+    smtp_from_name: str = DEFAULT_SMTP_FROM_NAME
     smtp_ssl: bool = True
     smtp_starttls: bool = False
 
@@ -468,6 +473,9 @@ class Config:
         smtp_from = (source.get("NOMI_SMTP_FROM") or "").strip()
         if not smtp_from:
             smtp_from = smtp_user.strip() or "noreply@localhost"
+        smtp_from_name = (source.get("NOMI_SMTP_FROM_NAME") or "").strip()
+        if not smtp_from_name:
+            smtp_from_name = DEFAULT_SMTP_FROM_NAME
 
         ssl_raw = source.get("NOMI_SMTP_SSL")
         starttls_raw = source.get("NOMI_SMTP_STARTTLS")
@@ -538,6 +546,7 @@ class Config:
             smtp_user=smtp_user,
             smtp_pass=smtp_pass,
             smtp_from=smtp_from,
+            smtp_from_name=smtp_from_name,
             smtp_ssl=smtp_ssl,
             smtp_starttls=smtp_starttls,
             token_days=token_days,
@@ -833,8 +842,20 @@ class SmtpMailer:
         self.port = int(config.smtp_port)
         self.user = config.smtp_user
         self.password = config.smtp_pass
-        from_addr = (config.smtp_from or self.user or "noreply@localhost").strip()
-        self.from_addr = from_addr or "noreply@localhost"
+        raw_from = (config.smtp_from or self.user or "noreply@localhost").strip()
+        raw_from = raw_from or "noreply@localhost"
+        embedded_name, embedded_addr = parseaddr(raw_from)
+        from_addr = (embedded_addr or raw_from).strip() or "noreply@localhost"
+        self.from_addr = from_addr
+        from_name = (
+            embedded_name.strip()
+            or (config.smtp_from_name or "").strip()
+            or DEFAULT_SMTP_FROM_NAME
+        )
+        self.from_name = from_name
+        # RFC 2047 encodes the Chinese display name as =?utf-8?...?= <addr>; mail
+        # clients show "NOMI（诺眠）官方" instead of the raw mailbox local part.
+        self.from_header = formataddr((from_name, from_addr))
         self.use_ssl = bool(config.smtp_ssl)
         self.use_starttls = bool(config.smtp_starttls) and not self.use_ssl
         self.timeout = SMTP_TIMEOUT_SECONDS
@@ -846,7 +867,7 @@ class SmtpMailer:
         action = _CODE_ACTIONS.get(purpose, "进行账号安全验证")
         message = EmailMessage()
         message["Subject"] = "【诺眠】邮箱验证码"
-        message["From"] = self.from_addr
+        message["From"] = self.from_header
         message["To"] = to_email
         message.set_content(
             "您好：\n\n"

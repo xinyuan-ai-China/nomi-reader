@@ -39,7 +39,8 @@ NOMI_DEV_MODE=1 NOMI_PAY_MOCK=1 python server/nomi_server.py
 | `NOMI_DEV_MODE` | 关闭 | `1` 开发模式（限流自动关闭；无 SMTP 时返回 `devCode`） |
 | `NOMI_TRUST_PROXY` | `0` | 反向代理后设为 `1`，用 `X-Forwarded-For` 做按 IP 限流 |
 | `NOMI_RATE_LIMIT` | 生产开启 | `1` 开启应用层 IP 限流；`0` 关闭 |
-| `NOMI_SMTP_HOST` / `PORT` / `USER` / `PASS` / `FROM` | 空 / 465 / 空 | SMTP 发信；`NOMI_SMTP_SSL=1`（默认，465）或 `NOMI_SMTP_SSL=0` + `NOMI_SMTP_STARTTLS=1`（587） |
+| `NOMI_SMTP_HOST` / `PORT` / `USER` / `PASS` / `FROM` | 空 / 465 / 空 | SMTP 发信；`NOMI_SMTP_SSL=1`（默认，465）或 `NOMI_SMTP_SSL=0` + `NOMI_SMTP_STARTTLS=1`（587）；`NOMI_SMTP_FROM` 也支持 `显示名 <邮箱>` |
+| `NOMI_SMTP_FROM_NAME` | `NOMI（诺眠）官方` | 验证码发件人显示名（RFC 2047 编码）；`NOMI_SMTP_FROM` 带显示名时以其为准 |
 | `NOMI_TOKEN_DAYS` | `30` | 会话有效天数 |
 | `NOMI_CODE_TTL_SECONDS` | `600` | 验证码有效期 |
 | `NOMI_CODE_COOLDOWN_SECONDS` | `60` | 同邮箱同用途发送冷却（秒） |
